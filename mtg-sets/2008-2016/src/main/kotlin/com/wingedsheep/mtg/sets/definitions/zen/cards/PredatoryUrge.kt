@@ -67,4 +67,12 @@ val PredatoryUrge = card("Predatory Urge") {
         ruling("2009-10-01", "On the other hand, if the enchanted creature leaves the battlefield before the ability resolves, the ability continues to resolve. The enchanted creature deals damage to the targeted creature equal to the power the enchanted creature had as it last existed on the battlefield.")
         ruling("2009-10-01", "You may have the enchanted creature target itself with its own ability. If you do, it will deal damage to itself equal to its power, then immediately do it again.")
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "f6175cca-0e19-4db8-a175-3369fb650f24",
+        metadata = definition.metadata.copy(
+            scryfallId = "d7f8adaa-2852-4e9c-b91d-ce80a21859c9",
+            releaseDate = "2009-10-02",
+        ),
+    )
 }

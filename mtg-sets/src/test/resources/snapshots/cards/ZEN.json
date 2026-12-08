@@ -9387,11 +9387,14 @@
             }
         }
     },
+    "oracleId": "f6175cca-0e19-4db8-a175-3369fb650f24",
     "metadata": {
         "collectorNumber": "175",
         "rarity": "RARE",
         "artist": "Scott Chou",
         "imageUri": "https://cards.scryfall.io/normal/front/d/7/d7f8adaa-2852-4e9c-b91d-ce80a21859c9.jpg?1783942133",
+        "scryfallId": "d7f8adaa-2852-4e9c-b91d-ce80a21859c9",
+        "releaseDate": "2009-10-02",
         "rulings": [
             {
                 "date": "2009-10-01",
