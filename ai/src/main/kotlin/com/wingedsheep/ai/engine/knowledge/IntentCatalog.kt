@@ -19,6 +19,7 @@ import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.scripting.AbilityCost
 import com.wingedsheep.sdk.scripting.AbilityId
+import com.wingedsheep.sdk.scripting.ControlEnchantedPermanent
 import com.wingedsheep.sdk.scripting.ActivatedAbility
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
@@ -92,7 +93,8 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
 
     /**
      * The intent of casting the card called [cardName] the way [cast] does: for a modal spell with
-     * its modes chosen, what *those* modes do ([CardIntentAnalyzer.analyzeModes]); otherwise the
+     * its modes chosen, what *those* modes do ([CardIntentAnalyzer.analyzeModes]); for a face cast
+     * alone (a split half, an Adventure, a Room door), that face alone ([CardIntentAnalyzer.analyzeCastFace]); otherwise the
      * card's own reading, exactly [forName]. The reading every "is this the window?" question about
      * a materialized cast should ask — a charm's union of modes answers "what is it worth in hand",
      * not "what does this cast do".
@@ -101,6 +103,10 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
         val definition = registry?.getCard(cardName) ?: return null
         if (cast.faceIndex == null && !cast.castFused) {
             CardIntentAnalyzer.analyzeModes(definition, cast.chosenModes)?.let { return it }
+        }
+        // A face cast alone (a split half, CR 709.3; an Adventure; a Room door) is the spell on the stack.
+        if (!cast.castFused) {
+            cast.faceIndex?.let { definition.cardFaces.getOrNull(it) }?.let { return CardIntentAnalyzer.analyzeCastFace(definition, it) }
         }
         return CardIntentAnalyzer.analyze(definition)
     }
@@ -158,6 +164,18 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
             .filter { RoomFaceId(it.name) in room.unlocked }
             .map { CardIntentAnalyzer.analyzeFace(definition, it) }
     }
+
+    /**
+     * Whether [cardName]'s printed script says "this creature can block any number of creatures"
+     * (Palace Guard). The engine reads that static off the definition at declare-blockers time
+     * rather than projecting it, so a board reader can't find it on the projected statics.
+     * Callers skip face-down permanents and ones that lost all abilities.
+     */
+    fun blocksAnyNumber(cardName: String): Boolean =
+        registry?.getCard(cardName)?.staticAbilities?.any {
+            it is com.wingedsheep.sdk.scripting.CanBlockAnyNumber &&
+                it.filter.scope == com.wingedsheep.sdk.scripting.filters.unified.Scope.Self
+        } == true
 
     /** The intent of a definition already in hand. Always answers, even on [NONE]. */
     fun forCard(card: CardDefinition): CardIntent = CardIntentAnalyzer.analyze(card)
@@ -342,7 +360,8 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
 
     /**
      * The per-candidate side of the Aura called [cardName] when what it does turns on the
-     * creature type of what it enchants (Sea Legs) — see [HostSplit]. Null for every other card.
+     * creature or card type of what it enchants (Sea Legs, Armament of Nyx) — see [HostSplit]. Null
+     * for every other card.
      */
     fun spellHostSplit(cardName: String): HostSplit? =
         registry?.getCard(cardName)?.let { TargetPolarityAnalyzer.hostSplit(it, ::tokenDefinition) }
@@ -357,6 +376,30 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
     fun abilityHostPolarity(cardName: String, abilityId: AbilityId): TargetPolarity {
         val ability = activatedAbility(cardName, abilityId) ?: return TargetPolarity.UNKNOWN
         return TargetPolarityAnalyzer.forAttachedHost(ability.effect, ::tokenDefinition)
+    }
+
+    private val auraHostPolarities = java.util.concurrent.ConcurrentHashMap<String, TargetPolarity>()
+
+    /**
+     * What the Aura called [cardName] does to the permanent it enchants, for whoever controls that
+     * permanent — the reading its enchant slot gets when it is cast ([spellTargetPolarities]), asked
+     * of the Aura once it is on the battlefield. Stay Hidden, Stay Silent is
+     * [TargetPolarity.HARMFUL]: on our own creature it is a liability, not an asset.
+     *
+     * [TargetPolarity.UNKNOWN] when the catalog is off, the card is no plain Aura, or it takes
+     * control of what it enchants (Control Magic's host sits on its controller's side *because* the
+     * Aura works). Memoized per catalog: the board evaluator asks at every leaf.
+     */
+    fun auraHostPolarity(cardName: String): TargetPolarity {
+        if (registry == null) return TargetPolarity.UNKNOWN
+        return auraHostPolarities.getOrPut(cardName) {
+            val definition = registry.getCard(cardName)
+            when {
+                definition == null || definition.script.auraTarget == null -> TargetPolarity.UNKNOWN
+                ControlEnchantedPermanent in definition.script.staticAbilities -> TargetPolarity.UNKNOWN
+                else -> TargetPolarityAnalyzer.forSpell(definition, ::tokenDefinition).singleOrNull() ?: TargetPolarity.UNKNOWN
+            }
+        }
     }
 
     /** A definition the polarity reader needs by name — a Role token a card creates. */

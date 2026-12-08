@@ -1,5 +1,7 @@
 package com.wingedsheep.ai.engine.knowledge
 
+import com.wingedsheep.sdk.scripting.predicates.StatePredicate
+import com.wingedsheep.sdk.scripting.predicates.ControllerPredicate
 import com.wingedsheep.engine.handlers.effects.composite.asConditional
 import com.wingedsheep.engine.handlers.effects.composite.asMayDecide
 import com.wingedsheep.sdk.scripting.GameObjectFilter
@@ -19,15 +21,19 @@ import com.wingedsheep.sdk.scripting.effects.ChooseActionEffect
 import com.wingedsheep.sdk.scripting.effects.CardSource
 import com.wingedsheep.sdk.scripting.effects.CompositeEffect
 import com.wingedsheep.sdk.scripting.effects.FilterCollectionEffect
+import com.wingedsheep.sdk.scripting.effects.FlipCoinEffect
 import com.wingedsheep.sdk.scripting.effects.GatherCardsEffect
 import com.wingedsheep.sdk.scripting.effects.MoveCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.SelectFromCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.ConditionalOnCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.ChooseColorThenEffect
+import com.wingedsheep.sdk.scripting.effects.ChooseNumberThenEffect
 import com.wingedsheep.sdk.scripting.effects.ConniveEffect
 import com.wingedsheep.sdk.scripting.effects.LearnEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.effects.ForEachEffect
+import com.wingedsheep.sdk.scripting.effects.SecretChoice
+import com.wingedsheep.sdk.scripting.effects.SecretChoiceEffect
 import com.wingedsheep.sdk.scripting.effects.IterationSpace
 import com.wingedsheep.sdk.scripting.effects.GatedEffect
 import com.wingedsheep.sdk.scripting.effects.MoveToZoneEffect
@@ -60,6 +66,8 @@ import com.wingedsheep.sdk.scripting.targets.TargetRequirement
  *  - **A choice made at resolution that only parameterises its body.** [ChooseColorThenEffect]
  *    ("choose a color, then …") picks the color and runs `then` with it; what the card does is the
  *    body (Center Soul's protection grant), so the walk reads `then`.
+ *    [ChooseNumberThenEffect] ("move any number of +1/+1 counters", Bioshift, Scrounging Bandar)
+ *    is the same shape for a number: the body is the card, the number only sizes it.
  *  - **Everything else is a leaf**, including [ConditionalOnCollectionEffect] (which
  *    [payoffLeaves] and the rater's fold open onto both branches), [com.wingedsheep.sdk.scripting.effects.ModalEffect]
  *    modes, `ForEach` bodies and pipeline stages. Each consumer opens those in its own leaf instead:
@@ -138,6 +146,7 @@ object EffectWalker {
         if (effect is ConniveEffect) return fold(effect.body, f)
         if (effect is LearnEffect) return fold(effect.body, f)
         if (effect is ChooseColorThenEffect) return fold(effect.then, f)
+        if (effect is ChooseNumberThenEffect) return fold(effect.then, f)
         return f.leaf(effect)
     }
 
@@ -203,6 +212,8 @@ object EffectWalker {
         val activationManaValue: Int = 0,
         /** A trigger that fires at the start of its controller's turn — see [firesWithItsTurnAhead]. */
         val turnAhead: Boolean = false,
+        /** A trigger whose triggering entity is always an opponent's creature — see [triggersOnOpposingCreature]. */
+        val opposingTriggeringEntity: Boolean = false,
     )
 
     /**
@@ -252,7 +263,7 @@ object EffectWalker {
     fun slots(script: CardScript): List<Slot> = buildList {
         script.spellEffect?.let { add(Slot(it, Origin.SPELL, script.targetRequirements)) }
         script.triggeredAbilities.forEach {
-            add(Slot(readableEffect(it), Origin.TRIGGERED, listOfNotNull(it.targetRequirement) + it.additionalTargetRequirements, turnAhead = firesWithItsTurnAhead(it)))
+            add(Slot(readableEffect(it), Origin.TRIGGERED, listOfNotNull(it.targetRequirement) + it.additionalTargetRequirements, turnAhead = firesWithItsTurnAhead(it), opposingTriggeringEntity = triggersOnOpposingCreature(it)))
         }
         script.sagaChapters.sortedBy { it.chapter }.forEach {
             add(Slot(it.effect, Origin.TRIGGERED, chapterTargets(it), turnAhead = true))
@@ -260,6 +271,37 @@ object EffectWalker {
         script.activatedAbilities
             .filterNot { it.isManaAbility }
             .forEach { add(Slot(it.effect, Origin.ACTIVATED, it.targetRequirements, activationManaValue(it.cost))) }
+    }
+
+    /**
+     * The spell's alternate effect for a cast that paid its optional additional cost — kicker or
+     * bargain's [CardScript.kickerSpellEffect], which replaces [CardScript.spellEffect] wholesale
+     * ("if this spell was kicked, it deals 5 damage to target player or planeswalker", Unstable
+     * Footing) — with the targets that cast declares. Kept out of [slots]: the rater sums those, and
+     * the two branches are alternatives, never both. A reader asking "does this card do X
+     * anywhere?" ([CardIntentAnalyzer]) adds it on top.
+     */
+    fun kickerSlot(script: CardScript): Slot? = script.kickerSpellEffect?.let {
+        Slot(it, Origin.SPELL, script.kickerTargetRequirements.ifEmpty { script.targetRequirements })
+    }
+
+    /**
+     * Whether [trigger]'s triggering entity is always a creature an opponent controls: "whenever a
+     * creature attacks you or a planeswalker you control" (Lost in the Woods) — only an opponent's
+     * creature can attack us — or an attack or block trigger filtered to an opponent's creatures.
+     * An effect aimed at "that creature" then lands on the opponent's side, as one aimed at a
+     * target creature an opponent controls would.
+     */
+    fun triggersOnOpposingCreature(trigger: TriggeredAbility): Boolean {
+        if (trigger.binding != TriggerBinding.ANY && trigger.binding != TriggerBinding.OTHER) return false
+        val filter = when (val pattern = trigger.trigger) {
+            is EventPattern.AttackEvent -> pattern.filter
+            is EventPattern.BlockEvent -> pattern.filter.takeUnless { pattern.batch }
+            else -> null
+        } ?: return false
+        return filter.controllerPredicate == ControllerPredicate.ControlledByOpponent ||
+            (trigger.trigger is EventPattern.AttackEvent &&
+                StatePredicate.IsAttackingYouOrYourPlaneswalkers in filter.statePredicates)
     }
 
     /**
@@ -279,6 +321,7 @@ object EffectWalker {
      * Events whose captured set the stand-in can't name are left as they were.
      */
     fun readableEffect(trigger: TriggeredAbility): Effect {
+        diedObjectReturn(trigger)?.let { return it }
         val standIn = capturedStandIn(trigger.trigger) ?: return trigger.effect
         if (leaves(trigger.effect).none(::readsCaptured)) return trigger.effect
         return CompositeEffect(
@@ -286,6 +329,21 @@ object EffectWalker {
             // The stand-in is the readers' spelling, not the card's: describe what the card says.
             descriptionOverride = trigger.effect.description,
         )
+    }
+
+    /**
+     * "When enchanted land dies, return that card to its owner's hand" (the Zendikons), "when this
+     * creature dies, return it to its owner's hand": a dies trigger's triggering object is already a
+     * card in the graveyard when the move resolves, so the move is a regrowth of it, not a bounce of
+     * a permanent. Spelled with its graveyard origin, the readers see [IntentTag.RECURSION] where
+     * the bare move ([MoveToZoneEffect] of [EffectTarget.TriggeringEntity]) read as removal.
+     */
+    private fun diedObjectReturn(trigger: TriggeredAbility): Effect? {
+        val dies = trigger.trigger as? EventPattern.ZoneChangeEvent ?: return null
+        if (dies.from != Zone.BATTLEFIELD || dies.to != Zone.GRAVEYARD) return null
+        val move = trigger.effect as? MoveToZoneEffect ?: return null
+        if (move.target != EffectTarget.TriggeringEntity || move.fromZone != null) return null
+        return move.copy(fromZone = Zone.GRAVEYARD)
     }
 
     /** What [pattern]'s captured collection holds, as a gather source; null when it can't say. */
@@ -339,6 +397,10 @@ object EffectWalker {
      * doing a thing N times is for what the thing is for, and N is only how much. So does a
      * do-while ([RepeatWhileEffect], Ad Nauseam's "you may repeat this process"): whether it goes
      * round again is the loop's condition, what each round does is the card's payoff.
+     * A coin flip ([FlipCoinEffect], Volatile Rig, Skittish Valesk) opens onto both its won and
+     * lost branches the same way: the coin only picks which one happens. So does a secret number
+     * choice read in its own context ([SecretChoice.Number]'s matched and unmatched branches,
+     * Expert-Level Safe).
      *
      * The static readers that ask what a card is *for* ([CardIntentAnalyzer], [TargetPolarityAnalyzer])
      * read this walk. [leaves] keeps stopping at the gate, because widening it would move the rater's
@@ -353,12 +415,33 @@ object EffectWalker {
                 listOfNotNull(leaf.ifNotEmpty, leaf.ifEmpty).flatMap { payoffLeaves(it) }
             leaf is RepeatDynamicTimesEffect -> payoffLeaves(leaf.body)
             leaf is RepeatWhileEffect -> payoffLeaves(leaf.body)
+            leaf is FlipCoinEffect -> listOfNotNull(leaf.wonEffect, leaf.lostEffect).flatMap { payoffLeaves(it) }
+            leaf is SecretChoiceEffect && secretBranches(leaf).isNotEmpty() ->
+                secretBranches(leaf).flatMap { payoffLeaves(it) }
             leaf is ChooseActionEffect && choosesOwnBranch(leaf) ->
                 leaf.choices.flatMap { payoffLeaves(it.effect) }
             leaf !is GatedEffect || leaf.decisionMaker != null -> listOf(leaf)
             else -> listOfNotNull(leaf.then, leaf.otherwise).flatMap { payoffLeaves(it) }
         }
     }
+
+    /** The branches a secret number choice runs once for its controller, and what follows them. */
+    private fun secretBranches(choice: SecretChoiceEffect): List<Effect> =
+        (choice.choice as? SecretChoice.Number)?.let {
+            if (it.highestEffect != null || it.lowestEffect != null || it.tiedEffect != null) return emptyList()
+            listOfNotNull(it.matchedEffect, it.unmatchedEffect)
+        }.orEmpty().let { branches -> if (branches.isEmpty()) branches else branches + listOfNotNull(choice.then) }
+
+    /**
+     * [leaves] plus what every delayed trigger among them does when it fires, recursively — for a
+     * reader that follows a collection the scheduling ability gathers into the delayed trigger
+     * that moves it (`carryCollections`): "return that card … at the beginning of your next
+     * upkeep" (Rescue from the Underworld) is still a return of the gathered card.
+     */
+    fun leavesThroughDelayed(effect: Effect, walk: (Effect) -> List<Effect> = ::leaves): List<Effect> =
+        walk(effect).flatMap { leaf ->
+            if (leaf is CreateDelayedTriggerEffect) listOf(leaf) + leavesThroughDelayed(leaf.effect, walk) else listOf(leaf)
+        }
 
     /**
      * Whether the card's controller picks a [ChooseActionEffect]'s branch. Then every branch is

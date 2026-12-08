@@ -68,7 +68,7 @@ import { counterManaClass, counterSvgIcon } from '@/assets/icons/keywords'
 import { SvgGlyph } from '@/assets/icons/SvgGlyph'
 import { RenderProfiler } from '@/utils/renderProfiler'
 import { useCardInteractionState } from './useCardInteractionState'
-import { buildActionOptions, playCostRange } from '@/utils/actionOptions.ts'
+import { buildActionOptions, handCostRange } from '@/utils/actionOptions.ts'
 import { getRemainingCostAfterConvoke, parseManaCost, pickConvokeColor, totalManaNeeded } from '@/utils/manaCost.ts'
 
 /** Shared empty list for cards that can never be played from where they are — see GameCardImpl. */
@@ -76,6 +76,35 @@ const NO_LEGAL_ACTIONS: readonly LegalActionInfo[] = Object.freeze([])
 
 /** A chip inside the bottom-right stat cluster: the cluster's column lays it out, not its own corner offsets. */
 const STAT_CLUSTER_ITEM: React.CSSProperties = { position: 'static', top: undefined, right: undefined, bottom: undefined, left: undefined }
+
+/**
+ * Accent shared by the toughness-damage chip and the toughness figure it comes from, so the eye
+ * links the two: "this creature hits for its toughness" (Tapestry Warden, Doran the Siege Tower).
+ */
+const TOUGHNESS_DAMAGE_ACCENT = '#ffb27a'
+
+/** Crossed swords — the "combat damage" glyph on the toughness-damage chip. */
+function DamageSwordIcon({ size }: { size: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      aria-hidden
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      style={{ display: 'block', flexShrink: 0 }}
+    >
+      {/* blades */}
+      <path d="M2.5 2.5 L10.5 10.5 M13.5 2.5 L5.5 10.5" strokeWidth={1.9} />
+      {/* crossguards */}
+      <path d="M8.6 12.2 L12.2 8.6 M3.8 8.6 L7.4 12.2" strokeWidth={1.6} />
+      {/* grips */}
+      <path d="M11.4 11.4 L13.6 13.6 M4.6 11.4 L2.4 13.6" strokeWidth={1.9} />
+    </svg>
+  )
+}
 
 /** Soft halo colors for the chosen-color gem, keyed by MTG color (see grantedColors). */
 const COLOR_GLOW: Record<Color, string> = {
@@ -526,8 +555,8 @@ function GameCardImpl({
   const showCastCostOverlay = inHand || enableDragToCast
   const handCostInfo = useMemo(() => {
     if (!showCastCostOverlay || faceDown || !card.manaCost) return null
-    const range = playCostRange(buildActionOptions(card, playableActions))
-    // Nothing here plays the card (cycling-only, say) — the printed cost is all we can honestly say.
+    const range = handCostRange(card, buildActionOptions(card, playableActions))
+    // Nothing plays the card and the server's current price matches the printed cost.
     if (!range) return { cost: card.manaCost, floor: null, isReduced: false, isIncreased: false }
     // The tint compares the *cheapest* way to play the card against the printed cost, so it says
     // "cheaper or dearer than the card claims". Judging the dear end instead would paint a kicker red
@@ -1487,6 +1516,27 @@ function GameCardImpl({
               </div>
             )}
 
+            {/* Combat damage by toughness — Tapestry Warden / Doran have this creature assign
+                combat damage equal to its toughness, not its power. Power stays the real number
+                (the ruling is explicit that nothing else changes), so rather than rewrite the P/T
+                box this chip states the damage it will deal, and the toughness figure below takes
+                the same accent so the two read as cause and effect. The hover preview names the
+                permanent responsible. */}
+            {battlefield && card.toughnessCombatDamage && card.power !== null && (
+              <div
+                data-testid="toughness-damage-chip"
+                style={{
+                  ...styles.toughnessDamageChip,
+                  ...STAT_CLUSTER_ITEM,
+                  fontSize: responsive.badges.counterTextFontSize,
+                  padding: responsive.badges.badgePadding,
+                }}
+              >
+                <DamageSwordIcon size={Math.round(responsive.badges.counterTextFontSize * 1.15)} />
+                <span style={{ fontWeight: 800 }}>{card.toughnessCombatDamage.amount}</span>
+              </div>
+            )}
+
             {/* P/T overlay for creatures on battlefield (server sends 2/2 for face-down creatures) */}
             {battlefield && card.power !== null && card.toughness !== null && (
               <div style={{
@@ -1513,6 +1563,10 @@ function GameCardImpl({
                       : getPTColor(card.power, card.toughness, card.basePower, card.baseToughness),
                   fontWeight: 700,
                   fontSize: responsive.badges.ptFontSize,
+                  // Tie the toughness figure to the damage chip above it.
+                  ...(card.toughnessCombatDamage
+                    ? { textDecoration: 'underline', textDecorationColor: TOUGHNESS_DAMAGE_ACCENT, textDecorationThickness: 2, textUnderlineOffset: 2 }
+                    : {}),
                 }}>
                   {card.damage != null && card.damage > 0
                     ? card.toughness - card.damage
@@ -1788,34 +1842,6 @@ function GameCardImpl({
           <i className={`ms ms-${counterManaClass.TRAP}`} style={{ fontSize: responsive.badges.counterIconFontSize }} />
           <span style={{ fontWeight: 700 }}>
             {getTrapCounters(card)}
-          </span>
-        </div>
-      )}
-
-      {/* Stun counter badge */}
-      {battlefield && getStunCounters(card) > 0 && (
-        <div style={{
-          ...styles.stunCounterBadge,
-          fontSize: responsive.badges.counterTextFontSize,
-          padding: responsive.badges.badgePadding,
-        }}>
-          <i className={`ms ms-${counterManaClass.STUN}`} style={{ fontSize: responsive.badges.counterIconFontSize }} />
-          <span style={{ fontWeight: 700 }}>
-            {getStunCounters(card)}
-          </span>
-        </div>
-      )}
-
-      {/* Shield counter badge (CR 122.1c) */}
-      {battlefield && getShieldCounters(card) > 0 && (
-        <div style={{
-          ...styles.shieldCounterBadge,
-          fontSize: responsive.badges.counterTextFontSize,
-          padding: responsive.badges.badgePadding,
-        }}>
-          <i className={`ms ms-${counterManaClass.SHIELD}`} style={{ fontSize: responsive.badges.counterIconFontSize }} />
-          <span style={{ fontWeight: 700 }}>
-            {getShieldCounters(card)}
           </span>
         </div>
       )}
@@ -2269,13 +2295,41 @@ function GameCardImpl({
         const showGrantedColors = battlefield && !faceDown && !!card.grantedColors && card.grantedColors.length > 0
         const showCopyOf = !faceDown && !!card.copyOf
         const showKeywords = battlefield && !hideKeywordIcons && (card.keywords.length > 0 || (card.abilityFlags && card.abilityFlags.length > 0) || (card.protections && card.protections.length > 0) || (card.hexproofFromColors && card.hexproofFromColors.length > 0) || card.isSuspected || card.isSolved || card.isRenowned || card.isMonstrous)
-        const showHeaderRow = showToken || showRingBearer || showGrantedColors
-        if (!showHeaderRow && !showCopyOf && !card.isPlotted && !card.isPrepared && !card.isPreparedSpell && !showKeywords) return null
+        // Not on a landscape print (a battle's Siege front): its frame already prints the transform
+        // marker beside the name.
+        const showDfc = battlefield && !faceDown && card.isDoubleFaced && !isLandscapePrint
+        const showHeaderRow = showToken || showRingBearer || showGrantedColors || showDfc
+        // Stun and shield counters live in this stack rather than as their own absolutely
+        // positioned badges: they share the top-left corner with the keyword icons, and as
+        // separate layers the (higher) keyword stack painted over them.
+        const stunCount = battlefield ? getStunCounters(card) : 0
+        const shieldCount = battlefield ? getShieldCounters(card) : 0
+        const showCornerCounters = stunCount > 0 || shieldCount > 0
+        if (!showHeaderRow && !showCornerCounters && !showCopyOf && !card.isPlotted && !card.isPrepared && !card.isPreparedSpell && !showKeywords) return null
         const markerSize = responsive.badges.ptFontSize * 1.7
         return (
           <div style={{ ...styles.cornerStack, top: responsive.badges.badgeInset, left: responsive.badges.badgeInset }}>
             {showHeaderRow && (
               <div style={styles.cornerStackRow}>
+                {/* Double-faced card marker: which face is up (sun = front, moon = back). It lives in
+                    this corner rather than along the bottom edge, where it sat on top of the P/T. */}
+                {showDfc && (
+                  <div
+                    aria-label={card.currentFace === 'BACK' ? 'Double-faced card, back face up' : 'Double-faced card, front face up'}
+                    style={{
+                      backgroundColor: 'rgba(20, 20, 40, 0.9)',
+                      color: card.currentFace === 'BACK' ? '#b0b8d0' : '#f0d060',
+                      fontSize: responsive.badges.manaCostFontSize,
+                      padding: responsive.badges.badgePaddingTight,
+                      borderRadius: 4,
+                      border: `1px solid ${card.currentFace === 'BACK' ? 'rgba(160, 170, 200, 0.5)' : 'rgba(240, 208, 96, 0.5)'}`,
+                      lineHeight: 1,
+                    }}
+                  >
+                    <i className={`ms ms-dfc-${card.currentFace === 'BACK' ? 'night' : 'day'}`} />
+                  </div>
+                )}
+
                 {/* A token's full-card image (a real token print, or a copy of a real card — Dance
                     of Many, Clone-style tokens) doesn't read as a token at battlefield size; the
                     generated frame only kicks in for art-crop tokens. This chip is the marker: it
@@ -2333,6 +2387,39 @@ function GameCardImpl({
                     {card.grantedColors.map((c) => (
                       <ManaSymbol key={c} symbol={ColorSymbols[c]} size={responsive.badges.ptFontSize * 1.25} />
                     ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Stun (can't untap — CR 122.1d) and shield (CR 122.1c) counters, above the keyword
+                icons so neither hides the other. */}
+            {showCornerCounters && (
+              <div style={styles.cornerStackRow}>
+                {stunCount > 0 && (
+                  <div
+                    title={`${stunCount} stun counter${stunCount === 1 ? '' : 's'}`}
+                    style={{
+                      ...styles.stunCounterBadge,
+                      fontSize: responsive.badges.counterTextFontSize,
+                      padding: responsive.badges.badgePadding,
+                    }}
+                  >
+                    <i className={`ms ms-${counterManaClass.STUN}`} style={{ fontSize: responsive.badges.counterIconFontSize }} />
+                    <span style={{ fontWeight: 700 }}>{stunCount}</span>
+                  </div>
+                )}
+                {shieldCount > 0 && (
+                  <div
+                    title={`${shieldCount} shield counter${shieldCount === 1 ? '' : 's'}`}
+                    style={{
+                      ...styles.shieldCounterBadge,
+                      fontSize: responsive.badges.counterTextFontSize,
+                      padding: responsive.badges.badgePadding,
+                    }}
+                  >
+                    <i className={`ms ms-${counterManaClass.SHIELD}`} style={{ fontSize: responsive.badges.counterIconFontSize }} />
+                    <span style={{ fontWeight: 700 }}>{shieldCount}</span>
                   </div>
                 )}
               </div>
@@ -2476,29 +2563,6 @@ function GameCardImpl({
             )
           })}
         </>
-      )}
-
-      {/* DFC (double-faced card) indicator badge. Not on a landscape print (a battle's Siege
-          front): its frame already prints the transform marker beside the name, and the turned
-          card has no bottom-edge strip clear of the rules text for a badge to sit on. */}
-      {!faceDown && battlefield && card.isDoubleFaced && !isLandscapePrint && (
-        <div style={{
-          position: 'absolute',
-          bottom: 4,
-          left: '50%',
-          transform: 'translateX(-50%)',
-          backgroundColor: 'rgba(20, 20, 40, 0.9)',
-          color: card.currentFace === 'BACK' ? '#b0b8d0' : '#f0d060',
-          fontSize: responsive.badges.manaCostFontSize,
-          padding: responsive.badges.badgePaddingTight,
-          borderRadius: 4,
-          border: `1px solid ${card.currentFace === 'BACK' ? 'rgba(160, 170, 200, 0.5)' : 'rgba(240, 208, 96, 0.5)'}`,
-          pointerEvents: 'none',
-          zIndex: 5,
-          lineHeight: 1,
-        }}>
-          <i className={`ms ms-dfc-${card.currentFace === 'BACK' ? 'night' : 'day'}`} />
-        </div>
       )}
 
       {/* Original-card preview. HoverCardPreview portals itself to <body>, so it escapes the

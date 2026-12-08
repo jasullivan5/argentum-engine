@@ -1479,8 +1479,9 @@ sealed interface EventPattern : TextReplaceable<EventPattern> {
      * Binding ANY + filter = "whenever a [filter] blocks" — fires once per matching blocker.
      *
      * [attackerFilter] restricts the blocked attacker (e.g. "blocks a creature with flying").
-     * When set with SELF binding, fires once per blocked attacker matching the filter and
-     * sets TriggerContext.triggeringEntityId to that attacker. Skystinger pattern.
+     * When set with SELF or ATTACHED binding, fires once per blocked attacker matching the filter
+     * and sets TriggerContext.triggeringEntityId to that attacker (Skystinger; with ATTACHED the
+     * blocker is the equipped/enchanted creature — Shield of the Righteous).
      *
      * [minBlockedAttackers] raises the bar to "blocks *N or more* creatures" (Lairwatch Giant),
      * the blocking-side mirror of [CreaturesAttackYourOpponentEvent.minAttackers]. It fires **once**
@@ -1680,8 +1681,27 @@ sealed interface EventPattern : TextReplaceable<EventPattern> {
          * damage to one or more creatures" (Briarbridge Patrol): once per batch however many
          * matching recipients the source hit, where the unbatched form fires per recipient.
          */
-        val batch: Boolean = false
+        val batch: Boolean = false,
+        /**
+         * Per-instruction semantics: the trigger fires once each time a matching source *deals
+         * damage* as one instruction — however many recipients that instruction hits — and again
+         * for every separate damage instruction, even inside one resolution. Blaze Commando's
+         * "whenever an instant or sorcery spell you control deals damage" (2013-04-15 ruling: it
+         * triggers once per "deals" in the spell's text, so Punish the Enemy's "deals 3 damage to
+         * target player or planeswalker and 3 damage to target creature" triggers it once).
+         * Neither the per-recipient default (one firing per damaged object) nor [batch] (one
+         * firing per event batch, merging a spell's separate instructions) says that. The engine
+         * groups the damage events of one instruction (one damage effect, and adjacent damage
+         * effects with the same source in one sequence — the "and N damage to …" of one
+         * sentence); the trigger context is the instruction's first matching event. Battlefield
+         * observers (binding ANY) only; exclusive with [batch].
+         */
+        val perInstruction: Boolean = false
     ) : EventPattern {
+        init {
+            require(!(batch && perInstruction)) { "DealsDamageEvent: batch and perInstruction are exclusive" }
+        }
+
         override val description: String = buildString {
             if (batch) {
                 // Recipient-side batch wording: "one or more [recipients] are dealt … damage".
@@ -1742,19 +1762,25 @@ sealed interface EventPattern : TextReplaceable<EventPattern> {
      * controls with a bounty counter on it is dealt damage" (Termination Facilitator). It is matched
      * against the damaged permanent as the damage is dealt, and the damaged permanent is the
      * triggering entity. `null` under ANY means any recipient, players included.
+     *
+     * [damageType] narrows either wording to combat or noncombat damage: "whenever this is dealt
+     * combat damage" (Wall of Essence) is `source = null, damageType = Combat` — still one trigger
+     * per combat damage step, "that much" the total.
      */
     @SerialName("DamageReceivedEvent")
     @Serializable
     data class DamageReceivedEvent(
         val source: GameObjectFilter? = null,
         val recipient: GameObjectFilter? = null,
+        val damageType: DamageType = DamageType.Any,
     ) : EventPattern {
         override val description: String = buildString {
             val damaged = recipient?.description ?: "this"
+            val damage = if (damageType == DamageType.Any) "damage" else "${damageType.description} damage"
             when (source) {
-                null -> append("$damaged is dealt damage")
-                GameObjectFilter.Any -> append("a source deals damage to $damaged")
-                else -> append("$damaged is dealt damage by ${source.description}")
+                null -> append("$damaged is dealt $damage")
+                GameObjectFilter.Any -> append("a source deals $damage to $damaged")
+                else -> append("$damaged is dealt $damage by ${source.description}")
             }
         }
     }
@@ -2899,8 +2925,8 @@ sealed interface EventPattern : TextReplaceable<EventPattern> {
      *  - [ControlChangeDirection.LOST]: "when you **lose** control of [the watched permanent]" — the
      *    *old* controller was the ability's controller. Used as the reflexive delayed trigger on
      *    Stolen Uniform ("When you lose control of that Equipment this turn …"). A delayed trigger
-     *    of this shape fires on any mid-turn control change away from you (e.g. another player steals
-     *    the permanent).
+     *    of this shape fires on any control change away from you: another player steals the
+     *    permanent, or your "until end of turn" steal ends in the cleanup step (Ogre Geargrabber).
      *
      * [requireOpponent] (LOST only) additionally requires the *new* controller to be an opponent of
      * the ability's controller, modelling "whenever an **opponent** gains control of a permanent from
@@ -3133,7 +3159,21 @@ sealed interface EventPattern : TextReplaceable<EventPattern> {
          * player (a state-based action, damage to a battle) never matches a non-null selector.
          */
         val removedBy: Player? = null,
+        /**
+         * The *per-counter* template "Whenever **a** +1/+1 counter is removed from Protean Hydra" —
+         * the mirror of [CountersPlacedEvent.perCounter]: the ability triggers once for **each
+         * counter** removed, so damage that strips three counters at once triggers it three times.
+         * Each firing carries a counter count of 1 (`TriggerDetector.expandPerCounterTriggers`).
+         * Not combinable with [lastRemoved], which fires at most once per removal.
+         */
+        val perCounter: Boolean = false,
     ) : EventPattern {
+        init {
+            require(!(perCounter && lastRemoved)) {
+                "CountersRemovedEvent.perCounter fires once per counter; lastRemoved fires at most once"
+            }
+        }
+
         override val description: String = buildString {
             val typeLabel = counterType?.let { "${it.printed} " } ?: ""
             val from = describeObjectForEvent(filter)
@@ -3143,6 +3183,8 @@ sealed interface EventPattern : TextReplaceable<EventPattern> {
                 "${it.description} remove${if (plural) "" else "s"}"
             }
             when {
+                remover != null && perCounter -> append("$remover a ${typeLabel}counter from $from")
+                perCounter -> append("a ${typeLabel}counter is removed from $from")
                 remover != null && lastRemoved -> append("$remover the last ${typeLabel}counter from $from")
                 remover != null -> append("$remover one or more ${typeLabel}counters from $from")
                 lastRemoved -> append("the last ${typeLabel}counter is removed from $from")
@@ -4019,24 +4061,43 @@ sealed interface EventPattern : TextReplaceable<EventPattern> {
      * opponent") and capturing that player's matching creatures. A creature killed by the same
      * damage counts for its controller at the time it dealt the damage (last-known information).
      *
+     * [orPlaneswalkersYouControl] widens the recipients to "you **or a planeswalker you control**":
+     * the batch is split by **recipient** — one firing for you, and one more for each planeswalker
+     * you control that was dealt combat damage (Vengeful Pharaoh's ruling: damage to you and to a
+     * planeswalker you control at once triggers it twice). A planeswalker the same damage destroyed
+     * still counts, judged by its controller when it was dealt the damage (last-known information).
+     * A planeswalker firing binds that planeswalker as the damage recipient; the firing for you
+     * binds only a triggering (damaging) entity, as the default does.
+     *
      * Examples:
      *   → OneOrMoreDealCombatDamageToYouEvent()
      *     "Whenever one or more creatures deal combat damage to you" (Witch-king of Angmar)
      *   → OneOrMoreDealCombatDamageToYouEvent(Creature.opponentControls(), perSourceController = true)
      *     "Whenever one or more creatures an opponent controls deal combat damage to you, that
      *     opponent gets a poison counter" (Norn's Decree)
+     *   → OneOrMoreDealCombatDamageToYouEvent(orPlaneswalkersYouControl = true)
+     *     "Whenever combat damage is dealt to you or a planeswalker you control" (Vengeful Pharaoh)
      */
     @SerialName("OneOrMoreDealCombatDamageToYouEvent")
     @Serializable
     data class OneOrMoreDealCombatDamageToYouEvent(
         val sourceFilter: GameObjectFilter = GameObjectFilter.Companion.Creature,
         /** Fire once per controller of the damaging creatures, binding that controller. */
-        val perSourceController: Boolean = false
+        val perSourceController: Boolean = false,
+        /** Also fire once for each planeswalker you control dealt combat damage in the batch. */
+        val orPlaneswalkersYouControl: Boolean = false
     ) : EventPattern {
+        init {
+            require(!(perSourceController && orPlaneswalkersYouControl)) {
+                "perSourceController splits by damaging player, orPlaneswalkersYouControl by recipient — pick one"
+            }
+        }
+
         override val description: String = buildString {
             append("one or more ")
             append(describeObjectForEvent(sourceFilter))
             append(" deal combat damage to you")
+            if (orPlaneswalkersYouControl) append(" or a planeswalker you control")
         }
 
         override fun applyTextReplacement(replacer: TextReplacer): EventPattern {

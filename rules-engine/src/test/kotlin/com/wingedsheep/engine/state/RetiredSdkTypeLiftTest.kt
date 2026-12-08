@@ -100,6 +100,14 @@ class RetiredSdkTypeLiftTest : FunSpec({
             TriggeringEntityWas(GameObjectFilter.Creature)
     }
 
+    test("the card-type entry count becomes the filter-shaped one, keeping its player") {
+        val you = json.encodeToJsonElement(Player.serializer(), Player.You)
+        lifted(
+            DynamicAmount.serializer(),
+            old("CardTypeEnteredUnderControlThisTurn", "player" to you, "cardType" to JsonPrimitive("ARTIFACT"))
+        ) shouldBe DynamicAmount.PermanentsEnteredUnderControlThisTurn(Player.You, GameObjectFilter.Artifact)
+    }
+
     test("the skip effects keep their target and gain a duration") {
         val triggering = target(EffectTarget.PlayerRef(Player.TriggeringPlayer))
         lifted(Effect.serializer(), old("SkipNextDrawStep", "target" to target(EffectTarget.Controller))) shouldBe
@@ -274,5 +282,14 @@ class RetiredSdkTypeLiftTest : FunSpec({
         // A current tracker passes through untouched.
         val current = tracker("CARDS_DRAWN")
         RetiredSdkTypeLift.lift(current) shouldBe current
+    }
+
+    test("the retired role-specific owners become OwnerOf over the entity they named") {
+        lifted(Player.serializer(), old("OwnerOfSource")) shouldBe Player.OwnerOfSource
+        lifted(Player.serializer(), old("OwnerOfTriggeringEntity")) shouldBe Player.OwnerOfTriggeringEntity
+        lifted(Player.serializer(), old("OwnerOfIterationEntity")) shouldBe Player.OwnerOfIterationEntity
+        // Nested, as a saved script carries it.
+        lifted(EffectTarget.serializer(), old("PlayerRef", "player" to old("OwnerOfSource"))) shouldBe
+            EffectTarget.PlayerRef(Player.OwnerOfSource)
     }
 })

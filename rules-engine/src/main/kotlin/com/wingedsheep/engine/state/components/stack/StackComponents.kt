@@ -58,6 +58,16 @@ data class SpellOnStackComponent(
      */
     val entryKeywordGrants: List<EntryKeywordGrant> = emptyList(),
     /**
+     * Self-scoped (`selfOnly`) "enters with counters" replacement effects the permanent this spell becomes has
+     * gained while it was on the stack — Bloodlord of Vaasgoth's "whenever you cast a Vampire
+     * creature spell, it gains bloodthirst 3" (`GrantReplacementEffect` aimed at the spell). Effects
+     * of triggered abilities that change a permanent spell continue to apply to the permanent it
+     * becomes (CR 400.7a), so each one is applied as that permanent's own enters-with replacement,
+     * its condition judged as it enters. Kept on the stack object so a spell that never resolves
+     * carries nothing onward; not copied (CR 707.2).
+     */
+    val entryReplacementGrants: List<com.wingedsheep.sdk.scripting.ReplacementEffect> = emptyList(),
+    /**
      * The opponent promised this spell's gift additional cost (CR 702.174a), or null when the gift
      * wasn't promised. A resolving permanent carries the fact onward in its cast-choices bag
      * (ChoiceSlot.GIFT_PROMISED + ChoiceSlot.OPPONENT) so its gift trigger and
@@ -102,6 +112,14 @@ data class SpellOnStackComponent(
     val additionalCostBlightAmount: Int = 0,  // For variable blight additional costs (e.g., Soul Immolation)
     val additionalCostPayXLifeAmount: Int? = null,  // For pay-X-life additional costs (e.g., Vicious Rivalry); non-null (incl. 0) marks the spell and is coalesced into xValue at resolution
     val castFromZone: Zone? = null,  // Zone the spell was cast from (e.g., HAND for normal casting)
+    /**
+     * This spell's position in the turn's cast order, counting every player's spells (1-indexed —
+     * the storm count plus one), stamped as the cast is recorded (CR 601.2i). Null for a copy that
+     * wasn't cast (CR 707.10). A spell can't outlive the turn it was cast in on the stack (a step
+     * ends only once the stack is empty), so the number never goes stale. Read by
+     * `StatePredicate.WasCast(nthSpellThisTurn)` — Second Guess.
+     */
+    val castOrdinalThisTurn: Int? = null,
     /**
      * Which alternative casting cost paid for this spell (CR 118.9), or null for a normal cast.
      * The individual `was*` flags below drive *rules* behaviour (warp exiles, evoke sacrifices,

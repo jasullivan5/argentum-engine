@@ -539,6 +539,61 @@
     ]
 }
 
+// Enslave
+{
+    "name": "Enslave",
+    "manaCost": "{4}{B}{B}",
+    "typeLine": "Enchantment — Aura",
+    "oracleText": "Enchant creature\nYou control enchanted creature.\nAt the beginning of your upkeep, enchanted creature deals 1 damage to its owner.",
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Enslave:1",
+                "trigger": {
+                    "type": "StepEvent",
+                    "step": "UPKEEP"
+                },
+                "binding": "ANY",
+                "effect": {
+                    "type": "DealDamage",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 1
+                    },
+                    "target": {
+                        "type": "PlayerRef",
+                        "player": {
+                            "type": "OwnerOf",
+                            "targetDescription": "enchanted creature",
+                            "entity": "EnchantedCreature"
+                        }
+                    },
+                    "damageSource": "EnchantedCreature"
+                },
+                "descriptionOverride": "At the beginning of your upkeep, enchanted creature deals 1 damage to its owner."
+            }
+        ],
+        "staticAbilities": [
+            "ControlEnchantedPermanent"
+        ],
+        "auraTarget": {
+            "type": "TargetObject",
+            "filter": {
+                "baseFilter": "creature"
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "70",
+        "rarity": "UNCOMMON",
+        "artist": "Zoltan Boros & Gabor Szikszai",
+        "imageUri": "https://cards.scryfall.io/normal/front/6/c/6c6283e1-e4f1-4ff6-be01-b66ab623e0ac.jpg?1783943154"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
 // Essence Warden
 {
     "name": "Essence Warden",
@@ -1358,6 +1413,42 @@
         "artist": "Steve Prescott",
         "flavorText": "\"The sun rises, but the world still feels dark. Pray for the arrival of the malachim—they'll bring Dawn to the world and to our hearts.\"\n—Sister Betje, *Miracles of the Saints*",
         "imageUri": "https://cards.scryfall.io/normal/front/6/f/6f5df373-5dad-4e33-9e2b-351f1f4bdde4.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Mana Tithe
+{
+    "name": "Mana Tithe",
+    "manaCost": "{W}",
+    "typeLine": "Instant",
+    "oracleText": "Counter target spell unless its controller pays {1}.",
+    "script": {
+        "spellEffect": {
+            "type": "Counter",
+            "condition": {
+                "type": "CounterCondition.UnlessPaysMana",
+                "cost": "{1}"
+            }
+        },
+        "targetRequirements": [
+            {
+                "type": "TargetObject",
+                "filter": {
+                    "baseFilter": {},
+                    "zone": "Stack"
+                },
+                "id": "t0"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "25",
+        "artist": "Martina Pilcerova",
+        "flavorText": "\"Those who seek to upset the balance must be taxed for such ambitions.\"\n—Verithain, mesa high priest",
+        "imageUri": "https://cards.scryfall.io/normal/front/7/d/7d48d622-f397-4f31-b1a5-0c23f60aa71c.jpg?1783943165"
     },
     "colorIdentityOverride": [
         "WHITE"

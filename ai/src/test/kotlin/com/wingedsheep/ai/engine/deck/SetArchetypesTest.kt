@@ -7,6 +7,81 @@ import io.kotest.matchers.shouldBe
 
 class SetArchetypesTest : StringSpec({
 
+    "Rise of the Eldrazi models seven colour-pair plans from its mechanics, none tribal" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("roe"))
+
+        synergies.setName shouldBe "Rise of the Eldrazi"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Level Up Fliers",
+            "Rebound Control",
+            "Spawn Sacrifice",
+            "Eldrazi Ramp",
+            "Totem Armor Auras",
+            "Spells Tempo",
+            "Spawn Ramp",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.WHITE, Color.BLUE),
+            setOf(Color.BLUE, Color.BLACK),
+            setOf(Color.BLACK, Color.RED),
+            setOf(Color.RED, Color.GREEN),
+            setOf(Color.GREEN, Color.WHITE),
+            setOf(Color.BLUE, Color.RED),
+            setOf(Color.BLACK, Color.GREEN),
+        )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "Magic 2011 models seven colour-pair plans, none tribal" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("m11"))
+
+        synergies.setName shouldBe "Magic 2011"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Fliers",
+            "Mill Control",
+            "Aggro",
+            "Big Creatures",
+            "Auras Midrange",
+            "Burn Tempo",
+            "Graveyard Value",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.WHITE, Color.BLUE),
+            setOf(Color.BLUE, Color.BLACK),
+            setOf(Color.BLACK, Color.RED),
+            setOf(Color.RED, Color.GREEN),
+            setOf(Color.GREEN, Color.WHITE),
+            setOf(Color.BLUE, Color.RED),
+            setOf(Color.BLACK, Color.GREEN),
+        )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "Magic 2012 models seven colour-pair plans, none tribal" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("m12"))
+
+        synergies.setName shouldBe "Magic 2012"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Fliers",
+            "Control",
+            "Bloodthirst Aggro",
+            "Big Creatures",
+            "Hexproof Auras",
+            "Illusion Tempo",
+            "Graveyard Value",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.WHITE, Color.BLUE),
+            setOf(Color.BLUE, Color.BLACK),
+            setOf(Color.BLACK, Color.RED),
+            setOf(Color.RED, Color.GREEN),
+            setOf(Color.GREEN, Color.WHITE),
+            setOf(Color.BLUE, Color.RED),
+            setOf(Color.BLACK, Color.GREEN),
+        )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
     "Jumpstart 2022 exposes ten supported color-pair plans" {
         val synergies = requireNotNull(SetArchetypes.getForSet("j22"))
 
@@ -24,6 +99,27 @@ class SetArchetypesTest : StringSpec({
             "Ramp and Big Spells",
         )
         synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+    }
+
+    "Alara Reborn exposes its five shard archetypes, none tribal" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("arb"))
+
+        synergies.setName shouldBe "Alara Reborn"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Bant Exalted",
+            "Esper Artifacts",
+            "Grixis Control",
+            "Jund Cascade",
+            "Naya Giants",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.GREEN, Color.WHITE, Color.BLUE),
+            setOf(Color.WHITE, Color.BLUE, Color.BLACK),
+            setOf(Color.BLUE, Color.BLACK, Color.RED),
+            setOf(Color.BLACK, Color.RED, Color.GREEN),
+            setOf(Color.RED, Color.GREEN, Color.WHITE),
+        )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
     }
 
     "Fate Reforged exposes its five clan wedge archetypes, none tribal" {
@@ -65,6 +161,105 @@ class SetArchetypesTest : StringSpec({
             setOf(Color.BLACK, Color.RED),
             setOf(Color.RED, Color.GREEN),
         )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "Magic 2013 exposes seven colour-pair plans built on its mechanics, none tribal" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("m13"))
+
+        synergies.setName shouldBe "Magic 2013"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Fliers",
+            "Exalted Knights",
+            "Control",
+            "Aggro",
+            "Big Creatures",
+            "Exalted Auras",
+            "Spells",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.WHITE, Color.BLUE),
+            setOf(Color.WHITE, Color.BLACK),
+            setOf(Color.BLUE, Color.BLACK),
+            setOf(Color.BLACK, Color.RED),
+            setOf(Color.RED, Color.GREEN),
+            setOf(Color.GREEN, Color.WHITE),
+            setOf(Color.BLUE, Color.RED),
+        )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "Theros exposes its ten gold-uncommon signposts, only the Minotaurs tribal" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("ths"))
+
+        synergies.setName shouldBe "Theros"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Heroic Fliers",
+            "Control",
+            "Minotaur Aggro",
+            "Monstrous Beats",
+            "Heroic Counters",
+            "Devotion Drain",
+            "Spells",
+            "Graveyard Value",
+            "Heroic Aggro",
+            "Ramp",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.WHITE, Color.BLUE),
+            setOf(Color.BLUE, Color.BLACK),
+            setOf(Color.BLACK, Color.RED),
+            setOf(Color.RED, Color.GREEN),
+            setOf(Color.GREEN, Color.WHITE),
+            setOf(Color.WHITE, Color.BLACK),
+            setOf(Color.BLUE, Color.RED),
+            setOf(Color.BLACK, Color.GREEN),
+            setOf(Color.RED, Color.WHITE),
+            setOf(Color.GREEN, Color.BLUE),
+        )
+        synergies.archetypes.filter { it.creatureTypes.isNotEmpty() }.map { it.name to it.creatureTypes } shouldContainExactly
+            listOf("Minotaur Aggro" to listOf("Minotaur"))
+    }
+
+    "Born of the Gods exposes its five allied gold-uncommon signposts, only the Minotaurs tribal" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("bng"))
+
+        synergies.setName shouldBe "Born of the Gods"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Heroic Fliers",
+            "Inspired Attrition",
+            "Minotaur Aggro",
+            "Tribute Monsters",
+            "Heroic Counters",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.WHITE, Color.BLUE),
+            setOf(Color.BLUE, Color.BLACK),
+            setOf(Color.BLACK, Color.RED),
+            setOf(Color.RED, Color.GREEN),
+            setOf(Color.GREEN, Color.WHITE),
+        )
+        synergies.archetypes.filter { it.creatureTypes.isNotEmpty() }.map { it.name to it.creatureTypes } shouldContainExactly
+            listOf("Minotaur Aggro" to listOf("Minotaur"))
+    }
+
+    "Magic 2015 models ten colour-pair archetypes from its mechanics, none of them tribal" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("m15"))
+
+        synergies.setName shouldBe "Magic 2015"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Fliers",
+            "Control",
+            "Intimidate Aggro",
+            "Big Creatures",
+            "Convoke Tokens",
+            "Lifegain",
+            "Artifacts",
+            "Graveyard Value",
+            "Auras",
+            "Enters Value",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
         synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
     }
 
@@ -429,6 +624,66 @@ class SetArchetypesTest : StringSpec({
         synergies.archetypes.map { it.colors.toSet() }.toSet() shouldBe ALL_COLOR_PAIRS
     }
 
+    "Scars of Mirrodin models all ten colour pairs from its mechanics (no gold signposts)" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("SOM"))
+
+        synergies.setName shouldBe "Scars of Mirrodin"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Metalcraft Flyers",
+            "Infect Control",
+            "Artifact Sacrifice",
+            "Artifact Smash",
+            "Mirran Beatdown",
+            "Equipment Aggro",
+            "Metalcraft Tempo",
+            "Infect Aggro",
+            "Artifact Aggro",
+            "Proliferate",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "Mirrodin Besieged models all ten colour pairs from its mechanics (no gold signposts)" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("MBS"))
+
+        synergies.setName shouldBe "Mirrodin Besieged"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Metalcraft Flyers",
+            "Infect Control",
+            "Artifact Sacrifice",
+            "Ramp Beatdown",
+            "Mirran Midrange",
+            "Living Weapon",
+            "Metalcraft Tempo",
+            "Infect Midrange",
+            "Battle Cry Aggro",
+            "Proliferate",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "New Phyrexia models all ten colour pairs from its mechanics (no gold signposts)" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("NPH"))
+
+        synergies.setName shouldBe "New Phyrexia"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Splicer Flyers",
+            "Infect Flyers",
+            "Sacrifice",
+            "Ramp Beatdown",
+            "Splicer Golems",
+            "Life Drain",
+            "Proliferate Spells",
+            "Infect Midrange",
+            "Phyrexian Aggro",
+            "Evasive Infect",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
     "Innistrad Remastered exposes all ten two-color draft archetypes" {
         val synergies = SetArchetypes.getForSet("inr")
 
@@ -513,6 +768,22 @@ class SetArchetypesTest : StringSpec({
             "Rakdos Spectacle" to setOf(Color.BLACK, Color.RED),
             "Gruul Riot" to setOf(Color.RED, Color.GREEN),
             "Simic Adapt" to setOf(Color.GREEN, Color.BLUE),
+        )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "Magic 2010 models its colour pairs as core-set archetypes" {
+        val synergies = SetArchetypes.getForSet("M10")!!
+
+        synergies.setName shouldBe "Magic 2010"
+        synergies.archetypes.associate { it.name to it.colors.toSet() } shouldBe mapOf(
+            "Fliers" to setOf(Color.WHITE, Color.BLUE),
+            "Control" to setOf(Color.BLUE, Color.BLACK),
+            "Aggro" to setOf(Color.BLACK, Color.RED),
+            "Big Creatures" to setOf(Color.RED, Color.GREEN),
+            "Go Wide" to setOf(Color.GREEN, Color.WHITE),
+            "Burn Tempo" to setOf(Color.BLUE, Color.RED),
+            "Graveyard Value" to setOf(Color.BLACK, Color.GREEN),
         )
         synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
     }
@@ -801,6 +1072,25 @@ class SetArchetypesTest : StringSpec({
             "Humans" to listOf("Human"),
         )
     }
+    "Dragon's Maze exposes its ten guild color-pair archetypes" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("dgm"))
+
+        synergies.setName shouldBe "Dragon's Maze"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Azorius Skies",
+            "Dimir Control",
+            "Rakdos Aggro",
+            "Gruul Stompy",
+            "Selesnya Tokens",
+            "Orzhov Drain",
+            "Izzet Spells",
+            "Golgari Counters",
+            "Boros Attackers",
+            "Simic Counters",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
     "Star Trek exposes its ten signpost color-pair archetypes" {
         val synergies = requireNotNull(SetArchetypes.getForSet("trk"))
 
@@ -821,6 +1111,144 @@ class SetArchetypesTest : StringSpec({
         synergies.archetypes.filter { it.creatureTypes.isNotEmpty() }.associate { it.name to it.creatureTypes } shouldBe mapOf(
             "Klingon Warriors" to listOf("Klingon"),
             "Borg Collective" to listOf("Borg"),
+        )
+    }
+    "Magic 2014 exposes its ten colour-pair archetypes with two Sliver decks" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("m14"))
+
+        synergies.setName shouldBe "Magic 2014"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Fliers",
+            "Mill Control",
+            "Steal and Sacrifice",
+            "Big Creatures",
+            "Go Wide",
+            "Lifegain",
+            "Spells",
+            "Graveyard Value",
+            "Sliver Aggro",
+            "Sliver Ramp",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+        synergies.archetypes.filter { it.creatureTypes.isNotEmpty() }.associate { it.name to it.creatureTypes } shouldBe mapOf(
+            "Sliver Aggro" to listOf("Sliver"),
+            "Sliver Ramp" to listOf("Sliver"),
+        )
+    }
+    "Return to Ravnica exposes its five guild archetypes, one per guild colour pair" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("rtr"))
+
+        synergies.setName shouldBe "Return to Ravnica"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Azorius Detain",
+            "Izzet Overload",
+            "Rakdos Unleash",
+            "Golgari Scavenge",
+            "Selesnya Populate",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.WHITE, Color.BLUE),
+            setOf(Color.BLUE, Color.RED),
+            setOf(Color.BLACK, Color.RED),
+            setOf(Color.BLACK, Color.GREEN),
+            setOf(Color.GREEN, Color.WHITE),
+        )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "Gatecrash exposes its five guild archetypes, one per guild colour pair" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("gtc"))
+
+        synergies.setName shouldBe "Gatecrash"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Boros Battalion",
+            "Dimir Cipher",
+            "Gruul Bloodrush",
+            "Orzhov Extort",
+            "Simic Evolve",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly listOf(
+            setOf(Color.RED, Color.WHITE),
+            setOf(Color.BLUE, Color.BLACK),
+            setOf(Color.RED, Color.GREEN),
+            setOf(Color.WHITE, Color.BLACK),
+            setOf(Color.GREEN, Color.BLUE),
+        )
+        synergies.archetypes.all { it.creatureTypes.isEmpty() } shouldBe true
+    }
+
+    "Avacyn Restored models its ten colour pairs from its mechanics, with one Human deck" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("avr"))
+
+        synergies.setName shouldBe "Avacyn Restored"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Fliers",
+            "Control",
+            "Aggro",
+            "Wolfir Soulbond",
+            "Soulbond Counters",
+            "Sacrifice Drain",
+            "Miracle Spells",
+            "Undying Midrange",
+            "Humans Aggro",
+            "Soulbond Tempo",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+        synergies.archetypes.filter { it.creatureTypes.isNotEmpty() }.associate { it.name to it.creatureTypes } shouldBe mapOf(
+            "Humans Aggro" to listOf("Human"),
+        )
+    }
+
+    "Innistrad has no gold signposts, so it models all ten pairs from its tribes and graveyard mechanics" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("isd"))
+
+        synergies.setName shouldBe "Innistrad"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Spirits",
+            "Zombies",
+            "Vampires",
+            "Werewolves",
+            "Travel Preparations",
+            "Humans Sacrifice",
+            "Burning Vengeance",
+            "Spider Spawning",
+            "Humans Aggro",
+            "Self-Mill",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+        synergies.archetypes.filter { it.creatureTypes.isNotEmpty() }.associate { it.name to it.creatureTypes } shouldBe mapOf(
+            "Spirits" to listOf("Spirit"),
+            "Zombies" to listOf("Zombie"),
+            "Vampires" to listOf("Vampire"),
+            "Werewolves" to listOf("Werewolf", "Wolf"),
+            "Travel Preparations" to listOf("Human"),
+            "Humans Aggro" to listOf("Human"),
+        )
+    }
+
+    "Dark Ascension pairs its four gold signposts' tribes with six mechanic-led decks" {
+        val synergies = requireNotNull(SetArchetypes.getForSet("dka"))
+
+        synergies.setName shouldBe "Dark Ascension"
+        synergies.archetypes.map { it.name } shouldContainExactly listOf(
+            "Spirits",
+            "Zombies",
+            "Vampires",
+            "Werewolves",
+            "Humans",
+            "Tokens",
+            "Flashback Spells",
+            "Undying",
+            "Aggro",
+            "Self-Mill",
+        )
+        synergies.archetypes.map { it.colors.toSet() } shouldContainExactly ALL_COLOR_PAIRS.toList()
+        synergies.archetypes.filter { it.creatureTypes.isNotEmpty() }.associate { it.name to it.creatureTypes } shouldBe mapOf(
+            "Spirits" to listOf("Spirit"),
+            "Zombies" to listOf("Zombie"),
+            "Vampires" to listOf("Vampire"),
+            "Werewolves" to listOf("Werewolf", "Wolf"),
+            "Humans" to listOf("Human"),
         )
     }
 })

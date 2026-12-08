@@ -20,6 +20,8 @@ class AbilityModule(private val services: EngineServices) : ActionHandlerModule 
         PlotCardHandler.create(services),
         ForetellCardHandler.create(services),
         PutCompanionIntoHandHandler.create(services),
+        IgnoreStaticEffectHandler.create(services),
+        StopDelayedTriggerHandler.create(services),
         SuspendCardFromHandHandler.create(services),
         TypecycleCardHandler.create(services),
         CrewVehicleHandler.create(services),

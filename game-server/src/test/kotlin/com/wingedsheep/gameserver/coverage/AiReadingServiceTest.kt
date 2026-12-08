@@ -78,10 +78,12 @@ class AiReadingServiceTest : FunSpec({
         val score = detail.score.shouldNotBeNull()
         detail.unread.size shouldBe score.total - score.readFully
         detail.groups.zipWithNext().forEach { (a, b) -> a.cards.size shouldBeGreaterThanOrEqual b.cards.size }
-        val artisans = detail.unread.single { it.name == "Goblin Artisans" }
-        detail.groups.single { it.key == "intent: FlipCoinEffect" }.cards shouldContain "Goblin Artisans"
-        artisans.flags shouldContain "polarity: FlipCoinEffect"
-        artisans.abilitiesRead shouldBeLessThan artisans.abilities
+        // Pin the grouping against whichever ATQ card is still unread, not a named card or effect
+        // key, so teaching a reader one more branch doesn't break this test.
+        val unread = detail.unread.first { it.flags.isNotEmpty() }
+        val flag = unread.flags.first()
+        detail.groups.single { it.key == flag }.cards shouldContain unread.name
+        unread.abilitiesRead shouldBeLessThan unread.abilities
         service.setDetail("NOPE") shouldBe null
     }
 })

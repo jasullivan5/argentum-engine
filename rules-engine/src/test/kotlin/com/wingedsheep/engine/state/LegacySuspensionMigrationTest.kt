@@ -6,6 +6,9 @@ import com.wingedsheep.engine.core.PendingDecision
 import com.wingedsheep.engine.core.SubmitDecision
 import com.wingedsheep.engine.core.engineSerializersModule
 import com.wingedsheep.engine.support.ScenarioTestBase
+import com.wingedsheep.sdk.dsl.Effects
+import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.effects.Effect
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import kotlinx.serialization.SerializationException
@@ -50,7 +53,7 @@ class LegacySuspensionMigrationTest : ScenarioTestBase() {
                 // bookkeeping starts empty.
                 val encoded = encodeState(state)
                 withoutPostCaptureCardDefaults(JsonObject(encoded - "continuationStack" - POST_CAPTURE_FIELDS)) shouldBe
-                    JsonObject(original - "continuationStack" - "pendingDecision")
+                    JsonObject(original - "continuationStack" - "pendingDecision" - RENAMED_FIELDS)
                 assertCurrentRoundTrip(state)
 
                 val actions = json.decodeFromString<List<GameAction>>(fixtureText(fixture, "actions.json"))
@@ -152,9 +155,12 @@ class LegacySuspensionMigrationTest : ScenarioTestBase() {
             reopen.getValue("type") shouldBe JsonPrimitive(CORE + "ReopenManaPaymentDecisionContinuation")
             val saved = reopen.getValue("suspension").jsonObject
             val original = fixtureStack("suspended-mana-window")
-            saved.getValue("question") shouldBe JsonObject(
+            // Compared on the captured keys: a field the decision gained since (defaulted on decode,
+            // e.g. suggestedPhyrexianLifePayments) is not the reader's doing.
+            val savedQuestion = JsonObject(
                 original[1].jsonObject.getValue("decision").jsonObject + ("type" to JsonPrimitive("SelectManaSourcesDecision"))
             )
+            restrictTo(saved.getValue("question"), savedQuestion) shouldBe savedQuestion
             // Every field the legacy frame carried survives untouched. Fields added since the
             // capture (object identity's, and anything later) decode to their defaults and are
             // not the reader's doing, so the comparison is restricted to the captured shape. The
@@ -164,8 +170,8 @@ class LegacySuspensionMigrationTest : ScenarioTestBase() {
             restrictTo(saved.getValue("answer"), capturedAnswer) shouldBe capturedAnswer
             // Same rule for the pending question: fields added to the decision since the capture
             // (ChooseColorDecision.maxColors) decode to their defaults, so compare the captured shape.
-            val capturedQuestion = fixtureObject("suspended-mana-window", "state.json").getValue("pendingDecision")
-            restrictTo(migrated.last().jsonObject.getValue("question"), capturedQuestion) shouldBe capturedQuestion
+            val legacyQuestion = fixtureObject("suspended-mana-window", "state.json").getValue("pendingDecision")
+            restrictTo(migrated.last().jsonObject.getValue("question"), legacyQuestion) shouldBe legacyQuestion
         }
 
         test("legacy combat question is retained once and the duplicate answer shape is removed") {
@@ -230,6 +236,15 @@ class LegacySuspensionMigrationTest : ScenarioTestBase() {
             val stack = fixtureStack("repeat-while").toMutableList()
             stack[stack.lastIndex] = JsonObject(stack.last().jsonObject + ("phase" to JsonPrimitive("UNKNOWN")))
             expectMalformed(JsonObject(old + ("continuationStack" to JsonArray(stack))))
+        }
+
+        test("a retired next-spell uncounterable rider lifts to the general next-spell rider") {
+            val filter = json.encodeToJsonElement(GameObjectFilter.serializer(), GameObjectFilter.Creature)
+            val lifted = RetiredSdkTypeLift.lift(JsonObject(mapOf(
+                "type" to JsonPrimitive("MakeNextSpellUncounterable"), "spellFilter" to filter,
+            )))
+            json.decodeFromJsonElement(Effect.serializer(), lifted) shouldBe
+                Effects.MakeNextSpellUncounterable(GameObjectFilter.Creature)
         }
 
         test("legacy migration does not silently ignore unrelated unknown payload fields") {
@@ -460,9 +475,12 @@ class LegacySuspensionMigrationTest : ScenarioTestBase() {
     companion object {
         private const val CORE = "com.wingedsheep.engine.core."
 
+        /** Saved fields renamed since these captures (GameStateSerializer moves them); all captured empty. */
+        private val RENAMED_FIELDS = setOf("pendingUncounterableSpells")
+
         /** Fields introduced after these captures; decoding supplies their defaults. */
         private val POST_CAPTURE_FIELDS = setOf(
-            "playerActionPermissions",
+            "playerActionPermissions", "pendingNextSpellRiders",
             "objectIdentities", "nextObjectGeneration", "zoneReturns", "pendingTriggers", "triggersBeingPlaced",
             "controlAtTurnStart", "untappedAtTurnStart", "controlAtUpkeepStart",
             "playersDealtNoncombatDamageThisTurn", "playersDealtNoncombatDamageLastTurn", "playersWhoLostLifeLastTurn",
@@ -471,6 +489,7 @@ class LegacySuspensionMigrationTest : ScenarioTestBase() {
             "initiative", "pendingAnyManaTypeSpells", "departedSpells", "departedAbilities",
             "damageReplacementChoices", "damageReplacementRevealOriginals", "damageReplacementRevealTimestamp",
             "pendingCyclingDiscardIds", "previousTurnSpellCountsByPlayer", "pendingNextSpellResolveDestinations",
+            "isExtraTurn",
         )
     }
 }

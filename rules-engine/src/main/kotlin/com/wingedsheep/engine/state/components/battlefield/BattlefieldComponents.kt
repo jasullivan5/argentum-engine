@@ -12,6 +12,7 @@ import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.events.DamageType
 import com.wingedsheep.sdk.scripting.predicates.DamageRecipientKind
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
+import com.wingedsheep.sdk.scripting.references.Player
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -676,7 +677,9 @@ data class AttachmentsComponent(
  */
 @Serializable
 data class AttachmentHostLeftComponent(
-    val lastKnownHostId: EntityId
+    val lastKnownHostId: EntityId,
+    /** The host as it last existed, so the attachment can name it once it has left too (CR 608.2h). */
+    val hostSnapshot: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null,
 ) : Component
 
 /**
@@ -1341,8 +1344,9 @@ data class GrantsDiscardImmunityComponent(
 ) : Component, ControllerGrantMarker
 
 /**
- * Marks a permanent as granting "can't lose the game" to its controller.
- * Used for Lich's Mastery: "You can't lose the game."
+ * Marks a permanent as granting "[affected] can't lose the game", relative to its controller —
+ * `Player.You` for Lich's Mastery's "You can't lose the game", `Player.EachOpponent` for Abyssal
+ * Persecutor's "your opponents can't lose the game".
  * When the permanent leaves the battlefield, the component goes with it — no cleanup needed.
  *
  * See [ControllerGrantMarker] for why [condition] travels on the marker; read through
@@ -1350,22 +1354,28 @@ data class GrantsDiscardImmunityComponent(
  */
 @Serializable
 data class GrantsCantLoseGameComponent(
-    override val condition: Condition? = null
+    override val condition: Condition? = null,
+    val affected: Player = Player.You,
 ) : Component, ControllerGrantMarker
 
 /**
- * Marks a permanent as granting "your opponents can't win the game" from its controller.
- * Used for Herald of Eternal Dawn: "your opponents can't win the game."
+ * Marks a permanent as granting "[affected] can't win the game", relative to its controller —
+ * `Player.EachOpponent` for Herald of Eternal Dawn's "your opponents can't win the game",
+ * `Player.You` for Abyssal Persecutor's "you can't win the game".
  * Read by the win path ([com.wingedsheep.engine.handlers.effects.player.WinGameExecutor] via
  * [com.wingedsheep.engine.mechanics.sba.player.playerCantWinGame]): an effect that would make an
- * opponent of this permanent's controller win the game does nothing.
+ * affected player win the game does nothing.
  * When the permanent leaves the battlefield, the component goes with it — no cleanup needed.
  *
  * See [ControllerGrantMarker] for why [condition] travels on the marker.
  */
 @Serializable
-data class GrantsOpponentsCantWinGameComponent(
-    override val condition: Condition? = null
+// Keeps the serial name of GrantsOpponentsCantWinGameComponent it was renamed from, so a game saved
+// before the rename still loads.
+@SerialName("com.wingedsheep.engine.state.components.battlefield.GrantsOpponentsCantWinGameComponent")
+data class GrantsCantWinGameComponent(
+    override val condition: Condition? = null,
+    val affected: Player = Player.EachOpponent,
 ) : Component, ControllerGrantMarker
 
 /**
@@ -1378,6 +1388,20 @@ data class GrantsOpponentsCantWinGameComponent(
  */
 @Serializable
 data class GrantsCantLoseGameFromLifeComponent(
+    override val condition: Condition? = null
+) : Component, ControllerGrantMarker
+
+/**
+ * Marks a permanent as granting "all damage is dealt to you as though its source had infect" to
+ * its controller ([com.wingedsheep.sdk.scripting.DamageToYouAsThoughInfect], Phyrexian Unlife).
+ * Read by the damage-to-player result through
+ * [com.wingedsheep.engine.handlers.effects.DamageUtils.playerDealtDamageAsThoughInfect]; damage to
+ * permanents is unaffected. Controller-scoped, not team-wide. Leaves with the permanent.
+ *
+ * See [ControllerGrantMarker] for why [condition] travels on the marker.
+ */
+@Serializable
+data class GrantsDamageToYouAsThoughInfectComponent(
     override val condition: Condition? = null
 ) : Component, ControllerGrantMarker
 
@@ -1422,6 +1446,18 @@ data class ForbidsLibrarySearchComponent(
 @Serializable
 data class ForbidsPlayerCountersComponent(
     val prohibitions: List<com.wingedsheep.sdk.scripting.PlayersCantGetCounters>
+) : Component
+
+/**
+ * Marks a permanent whose static abilities forbid players to lose life —
+ * [com.wingedsheep.sdk.scripting.PlayersCantLoseLife] (Platinum Emperion). Read through
+ * [com.wingedsheep.engine.state.GameState.isLifeLossLocked]; leaves with the permanent, and is
+ * ignored while the permanent has lost its abilities. Unconditional by construction, as
+ * [ForbidsPlayerCountersComponent] is.
+ */
+@Serializable
+data class ForbidsLifeLossComponent(
+    val prohibitions: List<com.wingedsheep.sdk.scripting.PlayersCantLoseLife>
 ) : Component
 
 /**
@@ -1964,3 +2000,21 @@ data object MayCastFromGraveyardUsedThisTurnComponent : Component
 data class CastFromTopOfLibraryUsesThisTurnComponent(
     val uses: Int = 1
 ) : Component
+
+/**
+ * The permanents this permanent devoured as it entered (CR 702.82b: "the number of creatures the
+ * permanent devoured" is the number sacrificed this way), each as it last existed on the
+ * battlefield — read by [com.wingedsheep.sdk.scripting.values.EntityNumericProperty.DevouredCount]
+ * for Marrow Chomper's "you gain 2 life for each creature it devoured", and through its filter for
+ * Voracious Dragon's "twice the number of Goblins it devoured". Absent means it devoured nothing.
+ *
+ * A fact about this object only: stripped when it leaves the battlefield and re-enters as a new
+ * object (CR 400.7), but re-attached off the battlefield as last-known information so an enters
+ * trigger that resolves after its source died still reads the count (CR 608.2h).
+ */
+@Serializable
+data class DevouredComponent(
+    val devoured: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot>,
+) : Component {
+    val count: Int get() = devoured.size
+}

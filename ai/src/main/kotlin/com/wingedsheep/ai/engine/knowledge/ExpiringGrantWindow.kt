@@ -1,11 +1,17 @@
 package com.wingedsheep.ai.engine.knowledge
 
+import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.scripting.CardsInZonesCantBeTargeted
+import com.wingedsheep.sdk.scripting.effects.GrantSpellsCantBeCounteredEffect
 import com.wingedsheep.ai.engine.CombatMath
+import com.wingedsheep.ai.engine.evaluation.CardAdvantage
+import com.wingedsheep.engine.state.components.battlefield.SummoningSicknessComponent
 import com.wingedsheep.engine.core.ActivateAbility
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
+import com.wingedsheep.engine.mechanics.SummoningSicknessRules
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.DamageComponent
 import com.wingedsheep.engine.state.components.battlefield.TappedComponent
@@ -19,6 +25,7 @@ import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComp
 import com.wingedsheep.engine.state.components.stack.ChosenTarget
 import com.wingedsheep.engine.state.components.stack.TargetsComponent
 import com.wingedsheep.sdk.core.Keyword
+import com.wingedsheep.sdk.core.Phase
 import com.wingedsheep.sdk.core.Step
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityCost
@@ -30,9 +37,21 @@ import com.wingedsheep.sdk.scripting.effects.AddCountersEffect
 import com.wingedsheep.sdk.scripting.effects.BecomeCreatureEffect
 import com.wingedsheep.sdk.scripting.effects.CantAttackEffect
 import com.wingedsheep.sdk.scripting.effects.CantBlockEffect
+import com.wingedsheep.sdk.scripting.effects.MarkMustAttackEffect
+import com.wingedsheep.sdk.scripting.effects.MarkMustBlockEffect
+import com.wingedsheep.sdk.scripting.effects.MustAttackWindow
+import com.wingedsheep.sdk.scripting.effects.CantBeBlockedGroupEffect
 import com.wingedsheep.sdk.scripting.effects.CantBlockGroupEffect
+import com.wingedsheep.sdk.scripting.effects.CombatDeclaration
+import com.wingedsheep.sdk.scripting.effects.ControlCombatDeclarationsEffect
+import com.wingedsheep.sdk.scripting.effects.MustBlockGroupEffect
+import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.effects.CompositeEffect
+import com.wingedsheep.sdk.scripting.effects.DrawCardsEffect
+import com.wingedsheep.sdk.scripting.effects.LearnEffect
 import com.wingedsheep.sdk.scripting.effects.ChangeColorEffect
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
+import com.wingedsheep.sdk.scripting.predicates.ControllerPredicate
 import com.wingedsheep.sdk.scripting.filters.unified.Scope
 import com.wingedsheep.sdk.scripting.effects.ChooseOptionEffect
 import com.wingedsheep.sdk.scripting.effects.EachPermanentBecomesCopyOfTargetEffect
@@ -43,7 +62,9 @@ import com.wingedsheep.sdk.scripting.effects.CreatePredefinedTokenEffect
 import com.wingedsheep.sdk.scripting.effects.DelayedTriggerExpiry
 import com.wingedsheep.sdk.scripting.effects.ForEachEffect
 import com.wingedsheep.sdk.scripting.effects.GainControlEffect
+import com.wingedsheep.sdk.scripting.effects.FightEffect
 import com.wingedsheep.sdk.scripting.effects.GrantActivatedAbilityEffect
+import com.wingedsheep.sdk.scripting.effects.GrantActivatedAbilityToGroupEffect
 import com.wingedsheep.sdk.scripting.effects.GrantCantBeBlockedByChosenColorEffect
 import com.wingedsheep.sdk.scripting.effects.GrantEvasionKeywordEffect
 import com.wingedsheep.sdk.scripting.effects.GrantHexproofFromChosenColorEffect
@@ -65,6 +86,7 @@ import com.wingedsheep.sdk.scripting.EventPattern
 import com.wingedsheep.sdk.scripting.events.DamageType
 import com.wingedsheep.sdk.scripting.events.Recipient
 import com.wingedsheep.sdk.scripting.effects.PreventDamageEffect
+import com.wingedsheep.sdk.scripting.effects.RedirectDamageFromChosenSourceEffect
 import com.wingedsheep.sdk.scripting.effects.PreventionSourceFilter
 import com.wingedsheep.sdk.scripting.effects.PreventionDirection
 import com.wingedsheep.sdk.scripting.effects.SetBaseStatsEffect
@@ -128,7 +150,9 @@ import com.wingedsheep.sdk.scripting.values.DynamicAmount
  *    both where a stack object points *and* what it is, because the shape that most needs the
  *    release — a sweeper — names no target at all.
  *
- * Plus [Patience]'s three releases, inherited whole — see [holds].
+ * Plus [Patience]'s three releases, inherited whole — see [holds]. A lifelink-only grant is the
+ * exception: before blockers it has neither those nor the stack release — see
+ * [ExpiringGrantWindow.damageOnlyGrantWaitsForBlocks].
  *
  * Carried on [com.wingedsheep.ai.engine.AiProfile.holdExpiringGrantsForCombat].
  */
@@ -187,6 +211,16 @@ internal object ExpiringGrantWindow {
         readBorrows: Boolean = false,
     ): Boolean {
         if (ability.isManaAbility) return false
+
+        // A damage-only keyword (lifelink): held before blockers are declared on every board, with
+        // none of the releases below ([damageOnlyGrantWaitsForBlocks]), and in any step when it
+        // costs a card for a little life we do not need ([cardForLifeWeDoNotNeed]).
+        if (deferToLaterWindow && lifelinkWaitsForBlocks &&
+            (damageOnlyGrantWaitsForBlocks(state, playerId, ability, activation) ||
+                cardForLifeWeDoNotNeed(state, playerId, ability, activation))
+        ) {
+            return true
+        }
 
         if (readRestrictions && activation != null &&
             restrictionHasNoWindow(state, playerId, ability, activation, intents)
@@ -337,11 +371,19 @@ internal object ExpiringGrantWindow {
         // Drag to the Bottom) is a sweeper: [affectedBy] reads the iteration entity as our own
         // creatures, which would call a wipe of their board wasted whenever ours is empty. When to
         // sweep is the removal's question, so the leaf keeps it.
-        if (payoffs.any { it.kind in SHRINK_KINDS && it.kind != PayoffKind.STRIP && it.target == EffectTarget.IterationEntity }) return false
+        if (payoffs.any {
+                it.kind in SHRINK_KINDS && it.kind != PayoffKind.STRIP && it.kind != PayoffKind.LURE &&
+                    it.kind != PayoffKind.FORCED_ATTACK &&
+                    it.target == EffectTarget.IterationEntity
+            }
+        ) return false
         val projected = state.projectedState
         val shrinkLoss = shrinkLosses(state, playerId, payoffs, sourceId, targets, xValue, intents) ?: return false
         return payoffs.none { payoff ->
             if (payoff.kind == PayoffKind.SHIELD) {
+                // A granted dies trigger is also spent by sacrificing the creature to an outlet of
+                // ours, at any time — the same third way [PayoffKind.BORROW] reads.
+                if (payoff.diesPayoff && controlsASacrificeOutlet(state, playerId, intents)) return@none true
                 return@none shieldCanStillPrevent(state, projected, playerId, payoff.target, sourceId, targets, sourceTaps)
                     ?: return false
             }
@@ -352,6 +394,29 @@ internal object ExpiringGrantWindow {
             if (payoff.kind == PayoffKind.CONNECT) {
                 return@none connectorCanStillHit(state, projected, playerId, payoff, sourceId, sourceTaps, intents)
                     ?: return false
+            }
+            if (payoff.kind == PayoffKind.ENTRY) {
+                return@none state.isActiveTurnFor(playerId) && state.step.phase != Phase.ENDING
+            }
+            if (payoff.kind == PayoffKind.GRAVEYARD_DRAIN || payoff.kind == PayoffKind.LIFE_GAIN_DRAIN) {
+                return@none state.step.phase != Phase.ENDING
+            }
+            if (payoff.kind == PayoffKind.ACTIVATION) {
+                val members = (if (payoff.group != null) {
+                    groupMembers(state, projected, playerId, payoff.group, sourceId, intents, creaturesOnly = false)
+                } else {
+                    affectedBy(state, projected, playerId, payoff.target, sourceId, targets)
+                }) ?: return false
+                return@none members.any { !(sourceTaps && it == sourceId) && canStillTap(state, projected, playerId, it) }
+            }
+            if (payoff.kind == PayoffKind.LURE) {
+                val lured = affectedBy(state, projected, playerId, payoff.target, sourceId, targets) ?: return false
+                return@none state.isActiveTurnFor(playerId) &&
+                    lured.any { projected.getController(it) != playerId && opposingCanStillBeBlockedOut(state, it) }
+            }
+            if (payoff.kind == PayoffKind.FORCED_ATTACK) {
+                val forced = affectedBy(state, projected, playerId, payoff.target, sourceId, targets) ?: return false
+                return@none forced.any { ForcedAttackWindow.canStillBeForcedToAttack(state, projected, playerId, it) }
             }
             if (payoff.kind == PayoffKind.STRIP) {
                 val keyword = payoff.keyword ?: return false
@@ -374,20 +439,39 @@ internal object ExpiringGrantWindow {
                     // Hexproof and shroud change no fight; only a spell or ability that targets the
                     // creature spends them, and one on the stack has already released this floor.
                     if (canWaitForATarget && keyword in SPENT_ONLY_AGAINST_TARGETING) return@none false
+                    // The untap beside the grant (Vault Skyward) does not end at cleanup: on our turn a
+                    // tapped creature of ours it untaps stays untapped through the opponent's turn — a
+                    // blocker, or a `{T}` ability — whatever window the keyword has left. On their turn
+                    // [canStillFight] judges it as the blocker it becomes; after their combat our own
+                    // untap step is next, so the untap buys nothing a held card would not.
+                    if (payoff.untaps && state.isActiveTurnFor(playerId) && affected.any { id ->
+                            projected.getController(id) == playerId && state.getEntity(id)?.has<TappedComponent>() == true
+                        }
+                    ) return@none true
                     // Already in force, or already on its way: a second grant of the same keyword
                     // adds nothing. Pending is read for a self-grant only, where "the same ability
                     // from the same source" can only mean the same creature.
                     val pendingOnSelf = pendingSelfGrant && payoff.target == EffectTarget.Self
                     val fresh = affected.filterNot { id ->
-                        val alreadyHas = keyword != null && projected.hasKeyword(id, keyword)
-                        alreadyHas || (pendingOnSelf && (keyword != null || payoff.animates))
+                        // An untap beside the grant still readies a tapped creature that already has it.
+                        val alreadyHas = keyword != null && projected.hasKeyword(id, keyword) &&
+                            !(payoff.untaps && state.getEntity(id)?.has<TappedComponent>() == true)
+                        // Losing defender on a creature that has none opens nothing.
+                        val alreadyFree = payoff.attacks && !projected.hasKeyword(id, Keyword.DEFENDER)
+                        alreadyHas || alreadyFree || (pendingOnSelf && (keyword != null || payoff.animates || payoff.attacks))
                     }
                     fresh.any {
-                        canStillFight(state, projected, playerId, it, sourceId, sourceTaps, keyword, payoff.animates)
+                        canStillFight(
+                            state, projected, playerId, it, sourceId, sourceTaps, keyword, payoff.animates,
+                            connects = payoff.connects, blocks = payoff.blocks, attacks = payoff.attacks,
+                            untaps = payoff.untaps,
+                        )
                     }
                 }
                 PayoffKind.LAND -> affected.any { canStillMatter(state, projected, playerId, it) }
-                PayoffKind.SHIELD, PayoffKind.SILENCE, PayoffKind.CONNECT, PayoffKind.STRIP -> true // answered above
+                PayoffKind.SHIELD, PayoffKind.SILENCE, PayoffKind.CONNECT, PayoffKind.STRIP, PayoffKind.ACTIVATION,
+                PayoffKind.LURE, PayoffKind.FORCED_ATTACK, PayoffKind.ENTRY, PayoffKind.GRAVEYARD_DRAIN,
+                PayoffKind.LIFE_GAIN_DRAIN -> true // answered above
                 PayoffKind.BORROW -> affected.any { projected.isCreature(it) } &&
                     (state.step in UNTIL_ATTACKERS_DECLARED || state.step in FIGHT_STILL_AHEAD ||
                         controlsASacrificeOutlet(state, playerId, intents))
@@ -427,6 +511,11 @@ internal object ExpiringGrantWindow {
      * our turn, with their attack still to block on theirs. Cast in our second main phase or their
      * end step, the land is a creature until cleanup and nothing else.
      *
+     * So does a **trigger only a fight fires**, granted for the turn — "up to two target creatures
+     * you control each gain 'whenever this creature deals combat damage to a player, draw a card'"
+     * (Warriors' Lesson): cast after the last fight it is a card thrown away, and the
+     * combat-damage-to-a-player form is spent only by an attacker of ours that gets through.
+     *
      * Left out: a stat pump, which is [HoldPolicy]'s combat trick; a keyword-less evasion grant;
      * and haste, whose payoff is lifting the summoning sickness [canStillFight] would count against it.
      *
@@ -435,7 +524,61 @@ internal object ExpiringGrantWindow {
     fun readsSpellKeywordGrant(effect: Effect): Boolean {
         val payoffs = expiringPayoffs(effect, readShrinks = true) ?: return false
         val grants = payoffs.filter { it.kind == PayoffKind.CREATURE }
-        return grants.isNotEmpty() && grants.all { it.animates || (it.keyword != null && it.keyword != HASTE) }
+        return grants.isNotEmpty() &&
+            grants.all { it.animates || it.blocks || it.firesInFight || (it.keyword != null && it.keyword != HASTE) }
+    }
+
+    /**
+     * Whether a **spell**'s whole payoff is a "when this creature dies, …" trigger granted until end
+     * of turn — "until end of turn, creatures you control gain 'When this creature dies, it deals 2
+     * damage to target creature an opponent controls'" (Showstopper). Like Whisperwood Elemental's
+     * sacrifice, it is a [PayoffKind.SHIELD]: spent only if one of those creatures dies before
+     * cleanup, in a fight still ahead or to something on the stack. Cast with neither left — our
+     * second main phase, their end step — it is a card thrown away, and [castBuysNothing] reads it
+     * beside the keyword grants. A death-return grant (Feign Death) keeps [HoldPolicy]'s
+     * protection reading, which also waits for the removal it answers.
+     *
+     * Public for the AI card-reading audit, which asks it of the whole spell.
+     */
+    fun readsSpellDeathGrant(effect: Effect): Boolean {
+        // A group grant is a `ForEachEffect` over the group ("creatures you control"), whose body
+        // holds the grant — [EffectWalker.leaves] stops at the iteration.
+        val grants = EffectWalker.leaves(effect)
+            .flatMap { if (it is ForEachEffect) EffectWalker.leaves(it.body) else listOf(it) }
+            .filterIsInstance<GrantTriggeredAbilityEffect>()
+        return grants.isNotEmpty() && grants.all(::paysOffIfItDiesThisTurn) && grants.none(::returnsFromDeathThisTurn) &&
+            expiringPayoffs(effect)?.all { it.kind == PayoffKind.SHIELD } == true
+    }
+
+    /**
+     * Whether a spell's whole payoff is a `{T}` ability granted until end of turn, to a group of ours
+     * or to its target ([PayoffKind.ACTIVATION]) — the grant [castBuysNothing] reads beside the
+     * keyword grants.
+     */
+    fun readsSpellActivationGrant(effect: Effect): Boolean =
+        expiringPayoffs(effect)?.all { it.kind == PayoffKind.ACTIVATION } == true
+
+    /** See [PayoffKind.ACTIVATION]: a non-mana `{T}` ability granted to a group that isn't only theirs. */
+    private fun grantsTapActivationToOurGroup(leaf: Effect): Boolean =
+        leaf is GrantActivatedAbilityToGroupEffect && leaf.duration == Duration.EndOfTurn &&
+            !leaf.ability.isManaAbility && tapsItsSource(leaf.ability) &&
+            !CardIntentAnalyzer.opponentsOnly(leaf.filter.baseFilter.controllerPredicate)
+
+    /**
+     * See [PayoffKind.ACTIVATION]: a helpful, non-mana `{T}` ability granted to one permanent until
+     * end of turn. A fight grant is the removal's question (CardIntentAnalyzer reads it as one).
+     */
+    private fun grantsTapActivationToTarget(leaf: Effect): Boolean =
+        leaf is GrantActivatedAbilityEffect && leaf.duration == Duration.EndOfTurn &&
+            !leaf.ability.isManaAbility && tapsItsSource(leaf.ability) &&
+            EffectWalker.leaves(leaf.ability.effect).none { it is FightEffect } &&
+            TargetPolarityAnalyzer.grantedActivatedPolarity(leaf.ability) == TargetPolarity.BENEFICIAL
+
+    /** Whether [creature] of ours can still pay a `{T}` cost this turn: untapped, and not summoning sick. */
+    private fun canStillTap(state: GameState, projected: ProjectedState, playerId: EntityId, permanent: EntityId): Boolean {
+        val entity = state.getEntity(permanent) ?: return false
+        return projected.getController(permanent) == playerId && !entity.has<TappedComponent>() &&
+            !SummoningSicknessRules.blocksTapOrUntapCost(permanent, entity, projected)
     }
 
     private val HASTE = Keyword.HASTE.name
@@ -499,7 +642,8 @@ internal object ExpiringGrantWindow {
             sourceTaps = false,
             pendingSelfGrant = false,
             intents = intents,
-            readGrants = readKeywordGrants && readsSpellKeywordGrant(effect),
+            readGrants = readKeywordGrants &&
+                (readsSpellKeywordGrant(effect) || readsSpellActivationGrant(effect) || readsSpellDeathGrant(effect)),
             readShrinks = readShrinks,
             readBorrows = readBorrows,
             fightMustBeOn = fightMustBeOn,
@@ -507,6 +651,82 @@ internal object ExpiringGrantWindow {
             canWaitForATarget = canWaitForATarget,
         )
     }
+
+    /**
+     * Whether an instant's **combat lever is thrown away** here while the card it draws is not —
+     * the cantrip half [castBuysNothing] cannot judge, because it reads every leaf or none and a
+     * draw always buys something.
+     *
+     * The shape is a spell that is a sequence of end-of-turn combat levers — a lure or block ban
+     * ([PayoffKind.LURE]), a shrink, a keyword riding on the lure — beside lasting riders that
+     * only put cards in hand: "target creature can't block this turn. Draw a card." (Stun),
+     * "target creature gets -1/-0 until end of turn … draw a card" (Timely Interference), "target
+     * creature blocks this turn if able … Learn" (Academic Dispute). Cast at the opponent's end
+     * step it is a cantrip and nothing more, and the end-step reward for cantrips paid the AI to
+     * cast it there. The same instant cast in the lever's own window draws the same card, so the
+     * riders are no reason to spend it where the lever buys nothing; [nothingCanSpend] judges the
+     * levers alone, with [castBuysNothing]'s own guards (a threat on the stack releases it, a
+     * stat change counts only on a creature in the fight while the stack is empty).
+     *
+     * Read under [com.wingedsheep.ai.engine.AiProfile.refuseWastedPayoffs]; [HoldPolicy] lets
+     * [Patience.releasedOutright] cash it as a plain cantrip all the same.
+     */
+    fun cantripLeverBuysNothing(
+        state: GameState,
+        playerId: EntityId,
+        effects: List<Effect>,
+        targets: List<ChosenTarget>,
+        intents: IntentCatalog,
+        /** The stack is empty — see [castBuysNothing]'s `fightMustBeOn`. */
+        fightMustBeOn: Boolean,
+    ): Boolean {
+        val levers = effects.singleOrNull()?.let(::cantripLevers) ?: return false
+        // Aimed only at our own creatures (their board is empty, so ours are the only targets):
+        // the levers have no window on any turn, and holding would never cycle the card.
+        val projected = state.projectedState
+        val aimed = targets.mapNotNull { (it as? ChosenTarget.Permanent)?.entityId }
+        if (aimed.isNotEmpty() && aimed.all { projected.getController(it) == playerId }) return false
+        return nothingCanSpend(
+            state, playerId, levers,
+            sourceId = null,
+            targets = targets,
+            sourceTaps = false,
+            pendingSelfGrant = false,
+            intents = intents,
+            readGrants = readsLeverGrants(levers),
+            readShrinks = true,
+            fightMustBeOn = fightMustBeOn,
+            canWaitForATarget = true,
+        )
+    }
+
+    /**
+     * Whether [effect] is the shape [cantripLeverBuysNothing] judges. Public for the AI
+     * card-reading audit, which asks it of the whole spell.
+     */
+    fun readsCantripLever(effect: Effect): Boolean =
+        cantripLevers(effect)?.let { levers -> expiringPayoffs(levers, readShrinks = true) != null } == true
+
+    /**
+     * The levers of a top-level sequence whose other steps are card-in-hand riders, or null when
+     * the spell is not that shape — no rider, no lever, or a rider that does anything else.
+     */
+    private fun cantripLevers(effect: Effect): Effect? {
+        val steps = (effect as? CompositeEffect)?.takeIf { !it.stopOnError }?.effects ?: return null
+        val (riders, levers) = steps.partition { it is DrawCardsEffect || it is LearnEffect }
+        if (riders.isEmpty() || levers.isEmpty()) return null
+        if (riders.any { it is DrawCardsEffect && it.target != EffectTarget.Controller }) return null
+        val lever = levers.singleOrNull() ?: CompositeEffect(levers)
+        val payoffs = expiringPayoffs(lever, readShrinks = true) ?: return null
+        // A grant is read here only as the lure's rider (Academic Dispute's reach): a keyword grant
+        // of its own is a combat trick's question, not this one.
+        if (payoffs.none { it.kind in SHRINK_KINDS }) return null
+        return lever
+    }
+
+    /** Whether [levers] carry a keyword grant beside the lure or shrink it rides on. */
+    private fun readsLeverGrants(levers: Effect): Boolean =
+        expiringPayoffs(levers, readShrinks = true)?.any { it.kind !in SHRINK_KINDS } == true
 
     /** Whether [creature] is attacking or blocking in a combat whose damage is still to come. */
     internal fun inFightNow(state: GameState, creature: EntityId): Boolean {
@@ -551,6 +771,10 @@ internal object ExpiringGrantWindow {
      *    on a creature that could attack ([CombatMath.getCreaturesThatCanAttack]).
      *  - **Can't block** — on our own turn, before blockers are declared, on an untapped creature
      *    (and once attackers are declared, only while something is attacking).
+     *  - **Must block** ("target creature blocks this turn if able", Peema Aether-Seer) — the same
+     *    window as can't block: only an attack of ours gives the creature something to block.
+     *    A group lure, and a take-over of the opponents' block declaration (Brutal Hordechief's
+     *    "block this turn if able, and you choose how those creatures block"), likewise.
      *  - **Tapped and locked** — "tap target creature or planeswalker; its activated abilities can't
      *    be activated this turn" (Deadlock Trap, Koma's serpent sacrifice): the lock buys something
      *    whenever the permanent has an activated ability to lose, so it is the leaf's call then.
@@ -571,7 +795,7 @@ internal object ExpiringGrantWindow {
      *
      * Any other leaf, a targeted restriction on a creature of ours, a target that cannot be
      * resolved, or a stack object that threatens us hands the decision back to the leaf score. A
-     * group can't-block sweeps ours in unasked, so our own members of it are skipped instead.
+     * group block lever sweeps ours in unasked, so our own members of it are skipped instead.
      */
     private fun restrictionHasNoWindow(
         state: GameState,
@@ -580,7 +804,7 @@ internal object ExpiringGrantWindow {
         activation: ActivateAbility,
         intents: IntentCatalog,
     ): Boolean {
-        val (restrictions, groupCantBlocks, sideBenefit) = restrictionShape(ability.effect) ?: return false
+        val (restrictions, groupBlockLevers, sideBenefit) = restrictionShape(ability.effect) ?: return false
         if (somethingOnTheStackThreatensUs(state, playerId, intents)) return false
 
         val projected = state.projectedState
@@ -600,7 +824,7 @@ internal object ExpiringGrantWindow {
                 if (kind == Restriction.TAPPED_AND_LOCKED && !ourTurn && state.isActiveTurnFor(controller) &&
                     state.getEntity(permanent)?.has<TappedComponent>() == false
                 ) return false
-                val cantAttack = kind != Restriction.CANT_BLOCK &&
+                val cantAttack = (kind == Restriction.CANT_ATTACK || kind == Restriction.TAPPED_AND_LOCKED) &&
                     state.isActiveTurnFor(controller) && state.step in UNTIL_ATTACKERS_DECLARED &&
                     permanent in CombatMath.getCreaturesThatCanAttack(state, projected, controller)
                 val cantBlock = kind != Restriction.CANT_ATTACK && ourTurn && opposingCanStillBeBlockedOut(state, permanent)
@@ -612,7 +836,7 @@ internal object ExpiringGrantWindow {
         // want them or not, and keeping our own creature from blocking buys us nothing on any
         // turn — on ours we never block, on theirs it only costs us a blocker. An opposing one it
         // can still keep out of a block is the leaf's call; nothing else is a window.
-        for (group in groupCantBlocks) {
+        for (group in groupBlockLevers) {
             val members = groupMembers(state, projected, playerId, group, activation.sourceId, intents) ?: return false
             for (creature in members) {
                 if (projected.getController(creature) == playerId) continue
@@ -623,7 +847,7 @@ internal object ExpiringGrantWindow {
 
         // The side benefit is bought again in the restriction's own window, unless activating now
         // keeps the source tapped through it.
-        return tapsItsSource(ability) && ourTurn && groupCantBlocks.isEmpty() &&
+        return tapsItsSource(ability) && ourTurn && groupBlockLevers.isEmpty() &&
             restrictions.all { (kind, _) -> kind == Restriction.CANT_ATTACK }
     }
 
@@ -650,7 +874,7 @@ internal object ExpiringGrantWindow {
     }
 
     /** What one restriction of [restrictionShape] keeps the permanent from doing this turn. */
-    private enum class Restriction { CANT_ATTACK, CANT_BLOCK, TAPPED_AND_LOCKED }
+    private enum class Restriction { CANT_ATTACK, CANT_BLOCK, MUST_BLOCK, TAPPED_AND_LOCKED }
 
     /**
      * Whether [permanent] currently has an activated ability a lock would take away — printed,
@@ -690,15 +914,27 @@ internal object ExpiringGrantWindow {
      */
     private fun restrictionShape(effect: Effect): RestrictionShape? {
         val restrictions = mutableListOf<Pair<Restriction, EffectTarget>>()
-        val groupCantBlocks = mutableListOf<GroupFilter>()
+        val groupBlockLevers = mutableListOf<GroupFilter>()
         val tapped = mutableListOf<EffectTarget>()
         var sideBenefit = false
         for (leaf in EffectWalker.leaves(effect)) {
             when {
                 leaf is CantAttackEffect && leaf.duration == Duration.EndOfTurn -> restrictions += Restriction.CANT_ATTACK to leaf.target
                 leaf is CantBlockEffect && leaf.duration == Duration.EndOfTurn -> restrictions += Restriction.CANT_BLOCK to leaf.target
+                // "Target creature blocks this turn / this combat if able" (Peema Aether-Seer): a lure
+                // drags an opposing creature into a block only in can't-block's own window, our turn
+                // before blocks, on an untapped creature.
+                leaf is MarkMustBlockEffect && (leaf.duration == Duration.EndOfTurn || leaf.duration == Duration.EndOfCombat) ->
+                    restrictions += Restriction.MUST_BLOCK to leaf.target
                 leaf is CantBlockGroupEffect && leaf.duration == Duration.EndOfTurn && isPlainBattlefieldGroup(leaf.filter) ->
-                    groupCantBlocks += leaf.filter
+                    groupBlockLevers += leaf.filter
+                // "Creatures your opponents control block this turn if able, and you choose how those
+                // creatures block" (Brutal Hordechief): a group lure and a take-over of the opponents'
+                // block declaration both bend only a block still to come — can't-block's own window,
+                // our turn before blocks, on the opposing creatures that are untapped.
+                leaf is MustBlockGroupEffect && leaf.duration == Duration.EndOfTurn && isPlainBattlefieldGroup(leaf.filter) ->
+                    groupBlockLevers += leaf.filter
+                takesOverOpposingBlocks(leaf) -> groupBlockLevers += GroupFilter.AllCreaturesOpponentsControl
                 locksActivatedAbilities(leaf) -> restrictions += Restriction.TAPPED_AND_LOCKED to (leaf as GrantStaticAbilityEffect).target
                 leaf is AddCountersEffect && leaf.target == EffectTarget.Self -> sideBenefit = true
                 leaf is TapUntapEffect && leaf.tap && leaf.target == EffectTarget.Self -> Unit
@@ -708,9 +944,19 @@ internal object ExpiringGrantWindow {
         }
         val locked = restrictions.filter { it.first == Restriction.TAPPED_AND_LOCKED }.map { it.second }
         if (locked.toSet() != tapped.toSet()) return null
-        return if (restrictions.isEmpty() && groupCantBlocks.isEmpty()) null
-        else RestrictionShape(restrictions, groupCantBlocks, sideBenefit)
+        return if (restrictions.isEmpty() && groupBlockLevers.isEmpty()) null
+        else RestrictionShape(restrictions, groupBlockLevers, sideBenefit)
     }
+
+    /** "You choose which creatures your opponents block with this turn / this combat", and nothing else. */
+    private fun takesOverOpposingBlocks(leaf: Effect): Boolean =
+        leaf is ControlCombatDeclarationsEffect && leaf.declarations == setOf(CombatDeclaration.BLOCKERS) &&
+            leaf.declaringPlayers != Player.You
+
+    /** A [isPlainBattlefieldGroup] of permanents we control and nothing else's — "creatures you control". */
+    private fun isOurPlainGroup(group: GroupFilter): Boolean =
+        isPlainBattlefieldGroup(group) && group.baseFilter.anyOf.isEmpty() &&
+            group.baseFilter.controllerPredicate == ControllerPredicate.ControlledByYou
 
     /** A group [groupMembers] can enumerate: battlefield-wide, with no resolution-time binding. */
     private fun isPlainBattlefieldGroup(group: GroupFilter): Boolean =
@@ -720,9 +966,16 @@ internal object ExpiringGrantWindow {
     /** What [restrictionShape] found: targeted restrictions, group can't-blocks, and a source counter. */
     private data class RestrictionShape(
         val restrictions: List<Pair<Restriction, EffectTarget>>,
-        val groupCantBlocks: List<GroupFilter>,
+        val groupBlockLevers: List<GroupFilter>,
         val sideBenefit: Boolean,
     )
+
+    /**
+     * "Can block an additional creature" (any number, as though it had reach) granted for the
+     * turn — a static whose intent reading is [IntentTag.EXTRA_BLOCKING].
+     */
+    private fun grantsExtraBlocks(leaf: GrantStaticAbilityEffect): Boolean =
+        IntentTag.EXTRA_BLOCKING in CardIntentAnalyzer.staticTags(leaf.ability)
 
     /** "Its activated abilities can't be activated this turn", granted to the permanent it names. */
     private fun locksActivatedAbilities(leaf: Effect): Boolean =
@@ -821,9 +1074,50 @@ internal object ExpiringGrantWindow {
          * blockers are declared a blocked attacker connects only with trample.
          */
         connects: Boolean = false,
+        /**
+         * The payoff only lets [creature] block more attackers ("can block an additional creature
+         * this turn"). An attacker never blocks, so our own turn has no fight for it; on theirs it
+         * is spent while blockers are still to be declared — and once their attack is known, only
+         * when more than one creature attacks, since a single attacker needs no extra block.
+         */
+        blocks: Boolean = false,
+        /**
+         * The payoff only lets [creature] attack ("loses defender until end of turn"). A blocker
+         * never needed it — defender doesn't stop a block — so their turn has no fight for it; on
+         * ours it is spent only while attackers are still to be declared, by an untapped creature
+         * that the ability doesn't tap, isn't summoning sick and isn't kept home by another
+         * restriction — the defender it is about to lose aside.
+         */
+        attacks: Boolean = false,
+        /**
+         * The same spell untaps [creature] as it grants the payoff (Vault Skyward): a tapped one is
+         * judged as untapped — it can still block on their turn, or attack on ours before attackers
+         * are declared. Read in the keyword-grant branch only; the other payoffs never set it.
+         */
+        untaps: Boolean = false,
     ): Boolean {
         val entity = state.getEntity(creature) ?: return false
         if (connects && !state.isActiveTurnFor(playerId)) return false
+        if (attacks) {
+            return state.isActiveTurnFor(playerId) && state.step in UNTIL_ATTACKERS_DECLARED &&
+                projected.isCreature(creature) && !(sourceTaps && creature == sourceId) &&
+                !entity.has<TappedComponent>() && !projected.cantAttack(creature) &&
+                (!entity.has<SummoningSicknessComponent>() || projected.hasKeyword(creature, Keyword.HASTE) ||
+                    projected.canAttackAsThoughHasty(creature))
+        }
+        if (blocks) {
+            if (state.isActiveTurnFor(playerId) || !projected.isCreature(creature)) return false
+            if (sourceTaps && creature == sourceId || entity.has<TappedComponent>()) return false
+            return when (state.step) {
+                in UNTIL_ATTACKERS_DECLARED -> true
+                // Only attackers coming at us (or our planeswalkers/battles) can be blocked by our creature.
+                Step.DECLARE_ATTACKERS -> state.getBattlefield().count { id ->
+                    val defender = state.getEntity(id)?.get<AttackingComponent>()?.defenderId
+                    defender != null && (defender == playerId || projected.getController(defender) == playerId)
+                } > 1
+                else -> false
+            }
+        }
         val tapsAway = sourceTaps && creature == sourceId
         if (animates && !projected.isCreature(creature)) {
             if (tapsAway || entity.has<TappedComponent>()) return false
@@ -842,7 +1136,8 @@ internal object ExpiringGrantWindow {
             val blockedOnly = keyword in MATTERS_ONLY_WHEN_BLOCKED
             when (state.step) {
                 in UNTIL_ATTACKERS_DECLARED -> !tapsAway &&
-                    creature in CombatMath.getCreaturesThatCanAttack(state, projected, playerId) &&
+                    (creature in CombatMath.getCreaturesThatCanAttack(state, projected, playerId) ||
+                        untaps && CombatMath.canAttack(state, projected, playerId, creature, ignoreTapped = true)) &&
                     (!blockedOnly || couldBeBlocked(state, projected, playerId, creature))
                 Step.DECLARE_ATTACKERS -> entity.has<AttackingComponent>() &&
                     (!blockedOnly || couldBeBlocked(state, projected, playerId, creature))
@@ -853,8 +1148,8 @@ internal object ExpiringGrantWindow {
             }
         } else {
             when (state.step) {
-                in UNTIL_ATTACKERS_DECLARED -> !tapsAway && !entity.has<TappedComponent>()
-                Step.DECLARE_ATTACKERS -> !tapsAway && !entity.has<TappedComponent>() &&
+                in UNTIL_ATTACKERS_DECLARED -> !tapsAway && (untaps || !entity.has<TappedComponent>())
+                Step.DECLARE_ATTACKERS -> !tapsAway && (untaps || !entity.has<TappedComponent>()) &&
                     state.getBattlefield().any { state.getEntity(it)?.has<AttackingComponent>() == true }
                 in FIGHT_STILL_AHEAD -> entity.has<BlockingComponent>()
                 else -> false
@@ -1210,6 +1505,31 @@ internal object ExpiringGrantWindow {
         STRIP,
 
         /**
+         * A block requirement on a creature that is not the source, gone at cleanup or with this
+         * combat — "target creature blocks this turn if able" (Academic Dispute, Timely
+         * Interference's kicker, Hustle) — or its mirror, a block ban for the turn ("target
+         * creature can't block this turn", Stun). The other opponent-side combat lever: it drags
+         * their creature into a block of our attacker, or keeps it out of one, so it buys something
+         * only on our turn, before
+         * blocks, on an untapped opposing creature that still has an attack of ours to meet
+         * ([opposingCanStillBeBlockedOut]) — the window [restrictionHasNoWindow] gives the same
+         * lure on an activation. On our own creature, or on their turn, it changes nothing. Read
+         * with the shrinks, under [com.wingedsheep.ai.engine.AiProfile.refuseWastedPayoffs].
+         */
+        LURE,
+
+        /**
+         * An attack requirement for the turn on a creature that is not the source — "target
+         * creature attacks this turn if able" (Hustle's first half). It drags an opposing creature
+         * into an attack its controller didn't choose, which only exists on their turn before
+         * attackers are declared, on a creature that could attack and isn't already required to
+         * ([ForcedAttackWindow.canStillBeForcedToAttack]). On our own creature it forces nothing
+         * we couldn't choose; on our turn, or after their attack, "this turn" binds no attack of
+         * theirs. Read with the shrinks, like [LURE], its blocking twin.
+         */
+        FORCED_ATTACK,
+
+        /**
          * Control of a creature until end of turn — "gain control of target creature until end of
          * turn" (Threaten, Involuntary Employment, Sibling Rivalry). It goes home at cleanup, so it
          * buys only what the creature does before then: an attack or a block on our side, or a fight
@@ -1259,6 +1579,54 @@ internal object ExpiringGrantWindow {
          * for them ([holds]).
          */
         CONNECT,
+
+        /**
+         * A `{T}` activated ability handed to a group of ours until end of turn — "until end of turn,
+         * creatures you control gain '{T}: This creature deals 1 damage to any target'" (Lightning
+         * Volley), "Wizards you control gain '{T}: Counter target spell'" (Psychic Trance). Whatever
+         * the ability does, it is spent only by a member tapping for it before cleanup, so it buys
+         * something only while one of them is untapped and free of summoning sickness
+         * ([canStillTap]). Cast with every member tapped or freshly arrived, the grant wears off
+         * unused. Carries the group it lands on ([Payoff.group]). The single-target form — "target
+         * creature gains '{T}: Return target nonland permanent to its owner's hand' until end of
+         * turn" (Retraction Helix) — is the same question asked of that one creature, which must be
+         * ours: it carries [Payoff.target] instead. Not deferred ([holds]): any window with an
+         * untapped holder is one it can be spent in.
+         */
+        ACTIVATION,
+
+        /**
+         * An entry replacement over our own creatures until end of turn — "this turn, each creature
+         * you control enters with an additional +1/+1 counter on it" (Zameck Guildmage, Combine
+         * Guildmage). It is spent only by creatures of ours entering after it, and most of the ones
+         * we can choose to put down are cast in a main phase of our own turn. So it is read as
+         * buying something on our turn until the ending phase — a main phase still ahead, or the one
+         * we are in — and nothing on theirs or in our end step. Deliberately conservative: pairing
+         * it with a flash creature on the opponent's turn is not modelled.
+         * Not deferred ([holds]): our first main and our second are the same window for it.
+         */
+        ENTRY,
+
+        /**
+         * A trigger until end of turn that drains an opponent for each of their cards put into a
+         * graveyard — "whenever a card is put into an opponent's graveyard from anywhere this turn,
+         * that player loses 1 life" (Duskmantle Guildmage). It is spent by what still reaches their
+         * graveyard: a combat's deaths, removal, a mill or discard, the spells they cast themselves —
+         * on either turn. So it buys something until the ending phase and nothing there, where the
+         * turn's fights and main phases are over and it wears off at cleanup. Conservative: a mill
+         * activated in the end step right after it is not modelled.
+         * Not deferred ([holds]): it is not spent on one fight.
+         */
+        GRAVEYARD_DRAIN,
+
+        /**
+         * A trigger until end of turn that drains each opponent for the life we gain — "whenever you
+         * gain life this turn, each opponent loses that much life" (Vizkopa Guildmage). It is spent
+         * by the life still to be gained this turn: lifelink in a fight, a lifegain spell or trigger,
+         * on either turn. So, like [GRAVEYARD_DRAIN], it buys something until the ending phase and
+         * nothing there. Not deferred ([holds]): it is not spent on one fight.
+         */
+        LIFE_GAIN_DRAIN,
     }
 
     /**
@@ -1273,7 +1641,9 @@ internal object ExpiringGrantWindow {
         state.stack.isNotEmpty() && payoffs.any { it.kind == PayoffKind.SHIELD || it.kind == PayoffKind.SILENCE }
 
     /** The opponent-side debuffs [nothingCanSpend] reads under `readShrinks` alone, without the grants. */
-    private val SHRINK_KINDS = setOf(PayoffKind.SHRINK, PayoffKind.SET_BASE, PayoffKind.RETYPE, PayoffKind.STRIP)
+    private val SHRINK_KINDS = setOf(
+        PayoffKind.SHRINK, PayoffKind.SET_BASE, PayoffKind.RETYPE, PayoffKind.STRIP, PayoffKind.LURE, PayoffKind.FORCED_ATTACK,
+    )
 
     /** The payoffs [holds]' deferral holds for a later window this turn. */
     private val DEFERRABLE = setOf(PayoffKind.CREATURE, PayoffKind.SHIELD, PayoffKind.SILENCE, PayoffKind.CONNECT)
@@ -1293,14 +1663,39 @@ internal object ExpiringGrantWindow {
         val toughnessModifier: DynamicAmount? = null,
         /** For a [PayoffKind.SET_BASE]: the base toughness it sets, or null when it sets power only. */
         val setToughness: Int? = null,
+        /** For a [PayoffKind.SHIELD]: a granted dies trigger, which a sacrifice outlet of ours also spends. */
+        val diesPayoff: Boolean = false,
         /** For a [PayoffKind.CREATURE]: the payoff is the body itself — see [canStillFight]'s `animates`. */
         val animates: Boolean = false,
+        /** For a [PayoffKind.CREATURE]: the payoff is only more blocks — see [canStillFight]'s `blocks`. */
+        val blocks: Boolean = false,
+        /** For a [PayoffKind.CREATURE]: the payoff is only an attack it opens — see [canStillFight]'s `attacks`. */
+        val attacks: Boolean = false,
+        /**
+         * For a [PayoffKind.CREATURE]: the payoff is a trigger granted for the turn that only a fight
+         * fires ([firesOnlyInAFight]) — read with the keyword grants by [readsSpellKeywordGrant].
+         */
+        val firesInFight: Boolean = false,
+        /**
+         * For a [PayoffKind.CREATURE]: that trigger fires only on combat damage to a player — see
+         * [canStillFight]'s `connects`.
+         */
+        val connects: Boolean = false,
         /** For a [PayoffKind.CONNECT]: the creatures of ours whose combat damage fires the trigger. */
         val matching: GameObjectFilter? = null,
-        /** For a [PayoffKind.STRIP] over a group: the group it strips — `IterationEntity` is its members. */
+        /**
+         * For a [PayoffKind.STRIP] over a group: the group it strips — `IterationEntity` is its members.
+         * For a [PayoffKind.ACTIVATION]: the group handed the ability.
+         */
         val group: GroupFilter? = null,
         /** For a [PayoffKind.SET_BASE]: its creature also loses all abilities until end of turn. */
         val neutralizes: Boolean = false,
+        /**
+         * For a [PayoffKind.CREATURE]: the same spell untaps the creature it grants to ("Target
+         * creature gains flying until end of turn. Untap it." — Vault Skyward), so a tapped one is
+         * judged as the untapped creature it is about to be — see [canStillFight]'s `untaps`.
+         */
+        val untaps: Boolean = false,
     )
 
     /**
@@ -1335,6 +1730,8 @@ internal object ExpiringGrantWindow {
         var borrowRiders = 0
         // What the end-of-turn delayed triggers riding on the payoffs watch — see the loop.
         val watchRiders = mutableListOf<EffectTarget>()
+        // The creatures it untaps beside the keyword it grants them — see the TapUntapEffect case.
+        val untapped = mutableSetOf<EffectTarget>()
         val leaves = EffectWalker.leaves(effect)
         // The creatures it strips of every ability for the turn — see the BecomeCreatureEffect case.
         val neutralized = if (!readShrinks) emptySet() else leaves.mapNotNullTo(mutableSetOf()) { leaf ->
@@ -1348,10 +1745,21 @@ internal object ExpiringGrantWindow {
                 // "Untap that creature" readies the borrowed creature to fight; "create a Treasure"
                 // is a rider holding the card keeps — the same cast in a window with a fight left
                 // buys it too, so it is no reason to spend the card where the borrow buys nothing.
-                readBorrows && leaf is TapUntapEffect && !leaf.tap && leaf.target != EffectTarget.Self ->
+                readBorrows && leaf is TapUntapEffect && !leaf.tap && leaf.target != EffectTarget.Self &&
+                    leaves.any { it is GainControlEffect } ->
                     borrowRiders++
                 readBorrows && leaf is CreatePredefinedTokenEffect -> borrowRiders++
                 leaf is TapUntapEffect && leaf.tap && leaf.target == EffectTarget.Self -> Unit
+                // "Target creature gains flying until end of turn. Untap it." (Vault Skyward): the
+                // untap readies the creature the grant lands on for this turn's fight — a tapped one
+                // can block again, or attack — so it rides on that grant, spent in the same fight.
+                // Checked against the payoffs' targets once the loop is done, and the grant is then
+                // judged as landing on an untapped creature ([Payoff.untaps]).
+                leaf is TapUntapEffect && !leaf.tap && leaf.target != EffectTarget.Self &&
+                    leaves.any { it is GrantKeywordEffect && it.duration == Duration.EndOfTurn && it.target == leaf.target } -> {
+                    watchRiders += leaf.target
+                    untapped += leaf.target
+                }
                 leaf is ChooseOptionEffect -> Unit
                 // "When that creature dies this turn, create a 2/2 Elf" (Scarblade's Malice): a
                 // rider watching the creature the grant lands on, gone at cleanup, so it pays off
@@ -1364,11 +1772,34 @@ internal object ExpiringGrantWindow {
                 // pump it rides on: spent only in that creature's attack this turn, so it watches the
                 // same payoff target a death rider does.
                 leaf is MustBeBlockedEffect -> watchRiders += leaf.target
+                // "Until end of turn, this creature loses hexproof and gains first strike and
+                // deathtouch" (Xathrid Slyblade): the keyword its own source gives up is the price of
+                // the grant beside it, gone at cleanup with it — spent in the grant's fight, so it
+                // watches the same payoff target and is timed as that grant is. Not defender: losing it
+                // opens an attack, which is reach of its own (Gargoyle Sentinel).
+                leaf is RemoveKeywordEffect && leaf.duration == Duration.EndOfTurn && leaf.target == EffectTarget.Self &&
+                    leaf.keyword != Keyword.DEFENDER.name ->
+                    watchRiders += leaf.target
+                // "Until end of turn, this creature loses defender and gains flying" (Gargoyle
+                // Sentinel, Manor Gargoyle): losing defender opens an attack this turn — spent only
+                // in one, see [Payoff.attacks].
+                leaf is RemoveKeywordEffect && leaf.duration == Duration.EndOfTurn && leaf.target == EffectTarget.Self &&
+                    leaf.keyword == Keyword.DEFENDER.name ->
+                    payoffs += Payoff(PayoffKind.CREATURE, leaf.target, attacks = true)
                 leaf is ForEachEffect && leaf.space is IterationSpace.Group -> {
                     val body = expiringPayoffs(leaf.body, readShrinks, source = source) ?: return null
                     if (body.any { it.target != EffectTarget.IterationEntity }) return null
                     val group = (leaf.space as IterationSpace.Group).filter
-                    payoffs += body.map { if (it.kind == PayoffKind.STRIP) it.copy(group = group) else it }
+                    payoffs += body.map { if (it.kind == PayoffKind.STRIP || it.kind == PayoffKind.ACTIVATION) it.copy(group = group) else it }
+                }
+                // "Any number of target creatures each gain double strike until end of turn" (Phalanx
+                // Formation): the body runs once per declared target, each seeing it as
+                // `ContextTarget(0)`, so every chosen target gets the same grant — read as the
+                // single-target grant over all of them, the spell's chosen targets [affectedBy] reads.
+                leaf is ForEachEffect && leaf.space == IterationSpace.Targets -> {
+                    val body = expiringPayoffs(leaf.body, readShrinks, source = source) ?: return null
+                    if (body.any { it.target != EffectTarget.ContextTarget(0) }) return null
+                    payoffs += body
                 }
                 leaf is SetLandTypeEffect && leaf.duration == Duration.EndOfTurn ->
                     payoffs += Payoff(PayoffKind.LAND, leaf.target)
@@ -1402,16 +1833,54 @@ internal object ExpiringGrantWindow {
                 // gone at cleanup. The group form lands on our creatures, as a team pump does.
                 leaf is EachPermanentBecomesCopyOfTargetEffect && leaf.duration == Duration.EndOfTurn ->
                     payoffs += Payoff(PayoffKind.CREATURE, leaf.affected ?: EffectTarget.IterationEntity, animates = true)
+                grantsTapActivationToOurGroup(leaf) ->
+                    payoffs += Payoff(PayoffKind.ACTIVATION, null, group = (leaf as GrantActivatedAbilityToGroupEffect).filter)
+                grantsTapActivationToTarget(leaf) ->
+                    payoffs += Payoff(PayoffKind.ACTIVATION, (leaf as GrantActivatedAbilityEffect).target)
                 isShield(leaf) -> payoffs += Payoff(PayoffKind.SHIELD, (leaf as PreventDamageEffect).target)
+                // "The next time a source of your choice would deal damage to you this turn, that
+                // damage is dealt to this creature instead" (Beacon of Destiny, Jade Monolith): a
+                // shield over the one recipient it protects, spent only if damage comes at it.
+                leaf is RedirectDamageFromChosenSourceEffect && leaf.duration == Duration.EndOfTurn &&
+                    leaf.protectedFilter == null ->
+                    payoffs += Payoff(PayoffKind.SHIELD, leaf.protectedTarget)
+                // "This turn, each creature you control enters with an additional +1/+1 counter on
+                // it" (Zameck Guildmage): see [PayoffKind.ENTRY]. It lands on no permanent.
+                countersEntriesThisTurn(leaf) -> payoffs += Payoff(PayoffKind.ENTRY, null)
+                // "Whenever a card is put into an opponent's graveyard from anywhere this turn, that
+                // player loses 1 life" (Duskmantle Guildmage): see [PayoffKind.GRAVEYARD_DRAIN].
+                leaf is CreateGlobalTriggeredAbilityEffect && leaf.duration == Duration.EndOfTurn &&
+                    CardIntentAnalyzer.drainsOwnerOfOpponentsCards(leaf.ability) ->
+                    payoffs += Payoff(PayoffKind.GRAVEYARD_DRAIN, null)
+                // "Whenever you gain life this turn, each opponent loses that much life" (Vizkopa
+                // Guildmage): see [PayoffKind.LIFE_GAIN_DRAIN].
+                leaf is CreateGlobalTriggeredAbilityEffect && leaf.duration == Duration.EndOfTurn &&
+                    CardIntentAnalyzer.drainsOpponentsOnOwnLifeGain(leaf.ability) ->
+                    payoffs += Payoff(PayoffKind.LIFE_GAIN_DRAIN, null)
                 // A source chosen on resolution has no target to land on: null.
                 isSilence(leaf) -> payoffs += Payoff(
                     PayoffKind.SILENCE,
                     (leaf as PreventDamageEffect).target.takeUnless { leaf.sourceFilter is PreventionSourceFilter.Chosen },
                 )
+                // "Target creature blocks this turn if able. You may have it gain reach until end of
+                // turn" (Academic Dispute): the reach only lets the forced blocker meet our flier, so
+                // it is spent in the block the lure drags it into — a rider watching the lure's target.
+                readShrinks && leaf is GrantKeywordEffect && leaf.duration == Duration.EndOfTurn &&
+                    leaf.keyword == Keyword.REACH.name && leaves.any { it is MarkMustBlockEffect && it.target == leaf.target } ->
+                    watchRiders += leaf.target
                 leaf is GrantKeywordEffect && leaf.duration == Duration.EndOfTurn ->
                     payoffs += Payoff(PayoffKind.CREATURE, leaf.target, leaf.keyword)
+                // "This creature can block an additional creature this turn" (Coastline Chimera):
+                // more blocks for this turn's fight — spent only in a block, see [Payoff.blocks].
+                leaf is GrantStaticAbilityEffect && leaf.duration == Duration.EndOfTurn && grantsExtraBlocks(leaf) ->
+                    payoffs += Payoff(PayoffKind.CREATURE, leaf.target, blocks = true)
                 leaf is GrantEvasionKeywordEffect && leaf.duration == Duration.EndOfTurn ->
                     payoffs += Payoff(PayoffKind.CREATURE, leaf.target)
+                // "Creatures you control can't be blocked this turn" (Glaring Spotlight):
+                // evasion for our whole team, spent only by an attack that connects this turn — so
+                // our turn, before blocks; on their turn it buys nothing.
+                leaf is CantBeBlockedGroupEffect && leaf.duration == Duration.EndOfTurn && isOurPlainGroup(leaf.filter) ->
+                    payoffs += Payoff(PayoffKind.CREATURE, EffectTarget.IterationEntity, connects = true)
                 // "Target creature can't be blocked by creatures of the color of your choice this turn"
                 // (Sungold Sentinel, Skrelv): the same evasion, its color picked on resolution.
                 leaf is GrantCantBeBlockedByChosenColorEffect && leaf.duration == Duration.EndOfTurn ->
@@ -1434,15 +1903,21 @@ internal object ExpiringGrantWindow {
                 // dies, manifest the top card of your library'" (Whisperwood Elemental): any granted
                 // dies trigger pays off the same way — only if the creature dies before cleanup.
                 returnsFromDeathThisTurn(leaf) || paysOffIfItDiesThisTurn(leaf) ->
-                    payoffs += Payoff(PayoffKind.SHIELD, (leaf as GrantTriggeredAbilityEffect).target)
+                    payoffs += Payoff(PayoffKind.SHIELD, (leaf as GrantTriggeredAbilityEffect).target, diesPayoff = true)
                 // "Until end of turn, whenever one or more Snakes you control deal combat damage to a
                 // player, …" (Aphelia, Viper Whisperer; Jace, Cunning Castaway): see [PayoffKind.CONNECT].
                 leaf is CreateGlobalTriggeredAbilityEffect && leaf.duration == Duration.EndOfTurn &&
                     combatDamageConnectors(leaf.ability) != null ->
                     payoffs += Payoff(PayoffKind.CONNECT, null, matching = combatDamageConnectors(leaf.ability))
+                // "Until end of turn, up to two target creatures you control each gain 'whenever this
+                // creature deals combat damage to a player, draw a card'" (Warriors' Lesson, Commando
+                // Raid): spent only in this turn's fight, like a keyword grant — and one that pays on a
+                // hit to a player only in our own attack, by a creature that gets through.
                 leaf is GrantTriggeredAbilityEffect && leaf.duration == Duration.EndOfTurn &&
                     firesOnlyInAFight(leaf.ability) ->
-                    payoffs += Payoff(PayoffKind.CREATURE, leaf.target)
+                    payoffs += Payoff(
+                        PayoffKind.CREATURE, leaf.target, firesInFight = true, connects = hitsAPlayerOnly(leaf.ability),
+                    )
                 // "… with '{0}: Switch this creature's power and toughness until end of turn'"
                 // (Wandering Fumarole) granted for the turn: a trick on the holder's own stats,
                 // spent in this turn's fight like the pump it resembles.
@@ -1481,6 +1956,19 @@ internal object ExpiringGrantWindow {
                         neutralizes = leaf.target in neutralized,
                     )
                 }
+                readShrinks && leaf is MarkMustBlockEffect && leaf.target != EffectTarget.Self &&
+                    (leaf.duration == Duration.EndOfTurn || leaf.duration == Duration.EndOfCombat) ->
+                    payoffs += Payoff(PayoffKind.LURE, leaf.target)
+                // "Target creature attacks this turn if able" (Hustle): the lure's attacking twin,
+                // spent on their turn before attacks — see [PayoffKind.FORCED_ATTACK].
+                readShrinks && leaf is MarkMustAttackEffect && leaf.target != EffectTarget.Self &&
+                    leaf.target != EffectTarget.IterationEntity && leaf.window == MustAttackWindow.ThisTurn ->
+                    payoffs += Payoff(PayoffKind.FORCED_ATTACK, leaf.target)
+                // "Target creature can't block this turn" (Stun): the lure's mirror, spent in the
+                // same window — see [PayoffKind.LURE].
+                readShrinks && leaf is CantBlockEffect && leaf.target != EffectTarget.Self &&
+                    leaf.duration == Duration.EndOfTurn && leaf.attacker == null ->
+                    payoffs += Payoff(PayoffKind.LURE, leaf.target)
                 readShrinks && leaf is RemoveKeywordEffect && leaf.duration == Duration.EndOfTurn &&
                     leaf.target != EffectTarget.Self ->
                     payoffs += Payoff(PayoffKind.STRIP, leaf.target, leaf.keyword)
@@ -1492,7 +1980,9 @@ internal object ExpiringGrantWindow {
         }
         if (borrowRiders > 0 && payoffs.none { it.kind == PayoffKind.BORROW }) return null
         if (watchRiders.any { watched -> payoffs.none { it.target == watched } }) return null
-        return payoffs.ifEmpty { null }
+        return payoffs
+            .map { if (it.kind == PayoffKind.CREATURE && it.target in untapped) it.copy(untaps = true) else it }
+            .ifEmpty { null }
     }
 
     /**
@@ -1553,7 +2043,7 @@ internal object ExpiringGrantWindow {
      * about the creature it equips (Vorpal Sword's) names a different creature than the grant's
      * target, and "is dealt damage" can be spent outside combat, so both stay unread.
      */
-    private fun firesOnlyInAFight(ability: TriggeredAbility): Boolean {
+    internal fun firesOnlyInAFight(ability: TriggeredAbility): Boolean {
         if (ability.binding != TriggerBinding.SELF) return false
         return when (val pattern = ability.trigger) {
             is EventPattern.AttackEvent, is EventPattern.BlockEvent, is EventPattern.BecomesBlockedEvent,
@@ -1579,6 +2069,17 @@ internal object ExpiringGrantWindow {
             }
             else -> null
         }
+
+    /**
+     * Whether [ability] — a trigger bound to the creature holding it — fires only on that creature's
+     * combat damage to a player ("whenever this creature deals combat damage to a player, draw a
+     * card"): see [canStillFight]'s `connects`.
+     */
+    private fun hitsAPlayerOnly(ability: TriggeredAbility): Boolean {
+        val pattern = ability.trigger as? EventPattern.DealsDamageEvent ?: return false
+        return ability.binding == TriggerBinding.SELF && pattern.damageType == DamageType.Combat &&
+            pattern.recipient in PLAYER_RECIPIENTS
+    }
 
     private val PLAYER_RECIPIENTS = setOf(Recipient.AnyPlayer, Recipient.Opponent, Recipient.AnotherPlayer)
 
@@ -1616,6 +2117,29 @@ internal object ExpiringGrantWindow {
             effect.keyword == Keyword.INDESTRUCTIBLE.name
 
     /**
+     * Whether [effect] shields our side from opposing spells until end of turn — "spells you control
+     * can't be countered [by blue or black spells] this turn" (Autumn's Veil, Veil of Summer) or
+     * "creatures you control can't be the targets of blue or black spells this turn", a
+     * battlefield-wide [CardsInZonesCantBeTargeted] lock its caster holds for the turn (Autumn's
+     * Veil, Display of Dominance). Like [shieldsFromDestructionThisTurn] it is spent only on a spell
+     * cast at us before cleanup, so cast on an empty stack it is thrown away. Public for
+     * [HoldPolicy], which holds such a spell for the counter or removal it answers, and for the AI
+     * card-reading audit.
+     */
+    fun shieldsFromSpellsThisTurn(effect: Effect): Boolean = when (effect) {
+        is GrantSpellsCantBeCounteredEffect ->
+            effect.duration == Duration.EndOfTurn && effect.target == EffectTarget.Controller
+        is GrantStaticAbilityEffect ->
+            effect.duration == Duration.EndOfTurn && effect.target == EffectTarget.Controller &&
+                (effect.ability as? CardsInZonesCantBeTargeted)?.let { Zone.BATTLEFIELD in it.zones } == true
+        else -> false
+    }
+
+    /** Whether [effect] is the counter half of [shieldsFromSpellsThisTurn]. */
+    fun shieldsFromCountersThisTurn(effect: Effect): Boolean =
+        effect is GrantSpellsCantBeCounteredEffect && shieldsFromSpellsThisTurn(effect)
+
+    /**
      * Whether [effect] grants, until end of turn, a battlefield-entry exile — "if a creature would
      * enter and it wasn't cast, exile it instead" (Hallowed Moonlight, Mistcaller). Like a prevention
      * shield it needs no hold: raised before anything enters, it leaves the simulated board as it was,
@@ -1625,6 +2149,26 @@ internal object ExpiringGrantWindow {
     fun exilesEntriesThisTurn(effect: Effect): Boolean =
         effect is GrantReplacementEffectEffect && effect.duration == Duration.EndOfTurn &&
             CardIntentAnalyzer.exilesEnteringCreatures(effect.replacement)
+
+    /**
+     * Whether [effect] grants, until end of turn, "permanents enter tapped" (Due Respect). Read like
+     * the entry exile above: raised before anything enters it leaves the simulated board as it was,
+     * and raised in response to a creature spell or token maker, simulating that object's
+     * resolution prices the permanent it taps. No window of its own to hold for. For the AI
+     * card-reading audit.
+     */
+    fun tapsEntriesThisTurn(effect: Effect): Boolean =
+        effect is GrantReplacementEffectEffect && effect.duration == Duration.EndOfTurn &&
+            effect.replacement is com.wingedsheep.sdk.scripting.PermanentsEnterTapped
+
+    /**
+     * Whether [effect] grants, until end of turn, +1/+1 counters on each creature of ours that
+     * enters (Zameck Guildmage, Combine Guildmage) — a [PayoffKind.ENTRY]. Public for the AI
+     * card-reading audit.
+     */
+    fun countersEntriesThisTurn(effect: Effect): Boolean =
+        effect is GrantReplacementEffectEffect && effect.duration == Duration.EndOfTurn &&
+            CardIntentAnalyzer.countersOwnEnteringCreatures(effect.replacement)
 
     private fun isShield(effect: Effect): Boolean =
         effect is PreventDamageEffect && effect.duration == Duration.EndOfTurn && effect.preventDamage &&
@@ -1703,6 +2247,109 @@ internal object ExpiringGrantWindow {
      */
     private fun waitsForBlocks(effect: Effect): Boolean =
         expiringPayoffs(effect)?.all { it.kind == PayoffKind.CREATURE && it.keyword in SPENT_ONLY_IN_DAMAGE } == true
+
+    /**
+     * Whether [ability] buys only a damage-only keyword ([waitsForBlocks]) at instant speed while
+     * blockers are still to be declared — a hold none of [holds]' releases apply to.
+     *
+     * The ordinary deferral stands down for a stack object that threatens our board and for
+     * [Patience]'s releases (lethal against us, a full hand). Each is a reason a grant might be
+     * needed *now*: indestructible answers a wrath, a pump answers a burn spell, a blocker's
+     * deathtouch is what keeps us alive. Lifelink is none of those. It answers nothing on the stack,
+     * and the life it gains exists only once its creature deals damage — so with lethal on board it
+     * is worth most exactly where this defers it to, on the creature that turned out to block. And
+     * the ability is still there at the same cost after blocks, so even a full hand loses nothing
+     * by waiting.
+     *
+     * Off a live game report (2026-12-02), Hardened Academic twice: a card pitched in the opponent's
+     * main phase with the opponent's own lifegain triggers on the stack (the stack release), and one
+     * pitched in our own main phase while facing a lethal attacker, the Academic then tapped for
+     * Warden of the Inner Sky's cost (the lethal release).
+     *
+     * One thing on the stack does spend lifelink early: an opposing spell or ability that targets
+     * the creature the grant lands on, since that may be a fight, and a fight deals damage. This
+     * hold stands down for that case alone ([cardForLifeWeDoNotNeed] may still refuse it). Our own
+     * fight spell is not read, and neither is a fight aimed at another creature a group grant
+     * would cover.
+     */
+    private fun damageOnlyGrantWaitsForBlocks(
+        state: GameState,
+        playerId: EntityId,
+        ability: ActivatedAbility,
+        activation: ActivateAbility?,
+    ): Boolean {
+        if (ability.timing != TimingRule.InstantSpeed) return false
+        if (state.step !in BEFORE_BLOCKS) return false
+        if (!waitsForBlocks(ability.effect)) return false
+        val recipients = buildSet {
+            activation?.sourceId?.let(::add)
+            activation?.targets.orEmpty().forEach { if (it is ChosenTarget.Permanent) add(it.entityId) }
+        }
+        return state.stack.none { stackId ->
+            val container = state.getEntity(stackId) ?: return@none false
+            container.get<ControllerComponent>()?.playerId != playerId &&
+                container.get<TargetsComponent>()?.targets.orEmpty().any { target ->
+                    target is ChosenTarget.Permanent && target.entityId in recipients
+                }
+        }
+    }
+
+    /**
+     * Whether [ability] discards a card to buy only a damage-only keyword ([waitsForBlocks]) while
+     * our life total is healthy — a card traded for life that is not under pressure.
+     *
+     * Once blocks are in, [damageOnlyGrantWaitsForBlocks] hands the grant back to the leaf, which
+     * prices the life gained against the card. The leaf counts cards without reading them
+     * (`CardAdvantage`): from a hand of four to seven the marginal card is worth 0.8, and two life
+     * above [HEALTHY_LIFE] is worth 1.0, so the trade came out ahead whenever the hand was not
+     * nearly empty. Off a live game report (2026-12-02): turn 3, the Academic unblocked into an
+     * empty board at 20 life, and Terror of the Peaks pitched from a four-card hand for two life.
+     *
+     * So above [HEALTHY_LIFE] the card stays in hand, with three ways out that keep the leaf in
+     * charge: [Patience.releasedOutright] (a hand at maximum size is discarding anyway; lethal
+     * against us makes every life point count), and a surplus land in hand
+     * (`CardAdvantage.surplusLands`), which is the card a flood is glad to pitch.
+     *
+     * Narrow on purpose: only a grant to the source itself, and only while its power is at most
+     * [SMALL_LIFELINK_GAIN] — a bigger body, or a grant aimed elsewhere, gains life the leaf may
+     * rightly price above a card. Not step-limited: where no fight is left [nothingCanSpend]
+     * refuses the grant anyway.
+     *
+     * Known refusals this does not see, all above [HEALTHY_LIFE]: a deck that wants the discard
+     * itself (threshold on Cabal Initiate, madness, a reanimation target) and one that is paid for
+     * gaining life ("whenever you gain life").
+     */
+    private fun cardForLifeWeDoNotNeed(
+        state: GameState,
+        playerId: EntityId,
+        ability: ActivatedAbility,
+        activation: ActivateAbility?,
+    ): Boolean {
+        fun discards(cost: AbilityCost): Boolean = when (cost) {
+            is AbilityCost.Atom -> cost.atom is CostAtom.Discard
+            is AbilityCost.Composite -> cost.costs.any(::discards)
+            else -> false
+        }
+        if (!discards(ability.cost) || !waitsForBlocks(ability.effect)) return false
+        if (expiringPayoffs(ability.effect)?.all { it.target == EffectTarget.Self } != true) return false
+        val power = activation?.sourceId?.let { state.projectedState.getPower(it) } ?: return false
+        if (power > SMALL_LIFELINK_GAIN) return false
+        if (state.lifeTotal(playerId) <= HEALTHY_LIFE) return false
+        if (CardAdvantage.surplusLands(state, playerId) > 0) return false
+        return !Patience.releasedOutright(state, state.projectedState, playerId)
+    }
+
+    /**
+     * The life total above which `LifeDifferential.lifeValue` is at its flattest (half a point per
+     * life): a life total not under pressure — see [cardForLifeWeDoNotNeed].
+     */
+    private const val HEALTHY_LIFE = 15
+
+    /**
+     * The most life a lifelink grant can gain per hit and still be worth less than a card at a
+     * healthy life total — Hardened Academic's two power. See [cardForLifeWeDoNotNeed].
+     */
+    private const val SMALL_LIFELINK_GAIN = 2
 
     /**
      * Whether anything on the stack is a reason to spend the grant *now* rather than later.

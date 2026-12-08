@@ -37,6 +37,8 @@ data class SacrificeContinuation(
     val count: Int = 1,
     val chosen: List<SacrificeChoice> = emptyList(),
     val perPlayerCounts: Map<EntityId, Int> = emptyMap(),
+    /** The pipeline's chosen values ("a permanent of that type"), re-read for the players still to choose. */
+    val chosenValues: Map<String, String> = emptyMap(),
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation
 
@@ -129,8 +131,8 @@ data class PayOrSufferContinuation(
     /**
      * Trigger context from the original PayOrSufferEffect execution, preserved so the
      * suffer effect can still resolve [com.wingedsheep.sdk.scripting.references.Player.TriggeringPlayer]
-     * after the player explicitly declined to pay (Nafs Asp's "that player loses 1 life
-     * unless they pay {1}"). The auto-suffer path runs synchronously with the original
+     * after the player explicitly declined to pay ("that player loses 1 life unless they
+     * pay {1}"). The auto-suffer path runs synchronously with the original
      * context; the via-decision path goes through this continuation, so we have to thread
      * the triggering player through too — otherwise the suffer's target resolves to null
      * and the effect silently fizzles.

@@ -179,10 +179,12 @@ class PreventDamageRecipientReactionTest : FunSpec({
         val player = driver.activePlayer!!
         val executor = PreventDamageExecutor(driver.services.predicateEvaluator.amounts)
 
-        // "Prevent the next 2 damage that would be dealt to you" has no recipient-side lowering for a reaction.
+        // "Prevent the next 2 damage of the next instance dealt to you" — a capped next-instance shield
+        // has no lowering for a reaction (the plain amount shield does: Acolyte's Reward).
         val unsupported: PreventDamageEffect = PreventDamageEffect(
             amount = DynamicAmounts.fixed(2),
             direction = PreventionDirection.ToTarget,
+            nextInstanceOnly = true,
             onPrevented = Effects.GainLife(DynamicAmounts.preventedDamage()),
         )
         val result = executor.execute(driver.state, unsupported, EffectContext(sourceId = null, controllerId = player))
@@ -201,8 +203,8 @@ class PreventDamageRecipientReactionTest : FunSpec({
         listOf(
             // "Instead it still deals that damage" (Eye for an Eye's shape) on a "to you" shield.
             PreventDamageEffect(recipientGroupIncludesController = true, preventDamage = false, onPrevented = reaction),
-            // A capped amount, which the group shield would widen to "prevent all".
-            PreventDamageEffect(recipientGroupIncludesController = true, amount = DynamicAmounts.fixed(2), onPrevented = reaction),
+            // A capped pool that would still deal the damage — the pool only prevents.
+            PreventDamageEffect(recipientGroupIncludesController = true, amount = DynamicAmounts.fixed(2), preventDamage = false, onPrevented = reaction),
             PreventDamageEffect(recipientGroupIncludesController = true, nextInstanceOnly = true, onPrevented = reaction),
         ).forEach { shape ->
             val result = executor.execute(driver.state, shape, EffectContext(sourceId = null, controllerId = player))

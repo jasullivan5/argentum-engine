@@ -71,6 +71,15 @@ data class ActiveFloatingEffect(
      * has its own expiry hook.
      */
     val expiresAfterTurn: Int? = null,
+    /**
+     * The player whose next turn a [Duration.DuringAffectedPlayersNextTurn] effect lives in: the
+     * effect is dormant until a turn of theirs at or after [expiresAfterTurn] begins and is
+     * dropped at that turn's cleanup. Null for every other duration — and an effect with that
+     * duration but no player never applies (fail closed).
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val duringTurnOf: EntityId? = null,
     /** Objects referred to by this effect, captured before later zone changes. Used for source choices. */
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -86,6 +95,17 @@ data class ActiveFloatingEffect(
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val sourceUntapCount: Int? = null
 )
+
+/**
+ * Whether a [Duration.DuringAffectedPlayersNextTurn] effect is in its window: a turn of
+ * [ActiveFloatingEffect.duringTurnOf] at or after the creating turn's successor. False for an
+ * effect recorded without that player.
+ */
+fun ActiveFloatingEffect.inAffectedPlayersTurn(state: com.wingedsheep.engine.state.GameState): Boolean {
+    val player = duringTurnOf ?: return false
+    val floor = expiresAfterTurn ?: return false
+    return state.turnNumber >= floor && state.isActiveTurnFor(player)
+}
 
 /**
  * Data for a floating continuous effect.
@@ -364,15 +384,46 @@ sealed interface SerializableModification {
      * When [combatOnly] is set, only combat damage is prevented ("prevent the next 1 combat damage
      * that would be dealt to you this turn", Decorated Griffin); noncombat damage passes through and
      * leaves the shield untouched.
+     *
+     * [onPrevented] is the rest of the shield's printed text — "if damage is prevented this way,
+     * Acolyte's Reward deals that much damage to any target". Each settled action in which the shield
+     * prevents damage queues it once as a [com.wingedsheep.engine.replacement.PendingReplacementRider]
+     * carrying the total it prevented there (simultaneous combat damage from several
+     * sources is one event, so one reaction). It names the creating spell's targets through
+     * [onPreventedTargets] / [onPreventedNamedTargets] / [onPreventedBound], frozen as for
+     * [PreventAllDamageToGroup]. Damage that can't be prevented doesn't spend the shield and
+     * queues nothing.
+     *
+     * With [recipientGroup] or [groupIncludesController] set, the shield has no affected entities:
+     * it is one pool shared by every recipient in the group, judged against projected state at
+     * damage time with the shield's controller as "you" — "prevent the next X damage that would be
+     * dealt to you and/or permanents you control this turn" (Divine Deflection). Simultaneous damage
+     * to several of them is split by the protected player (CR 615.7's allocation), and the reaction
+     * is owed once per settled action for the pool's total, not once per recipient.
      */
     @Serializable
     data class PreventNextDamage(
         val remainingAmount: Int,
+        /** Permanents covered by a shared pool instead of the affected entities; see the class doc. */
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val recipientGroup: GameObjectFilter? = null,
+        /** The shield's controller is covered by the shared pool too ("you and/or …"). */
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val groupIncludesController: Boolean = false,
         /** If set, only prevents damage from this specific source (used for CR 615.7 prevention distribution) */
         val onlyFromSource: EntityId? = null,
         val controllerGainsLife: Boolean = false,
-        val combatOnly: Boolean = false
-    ) : SerializableModification
+        val combatOnly: Boolean = false,
+        val onPrevented: com.wingedsheep.sdk.scripting.effects.Effect? = null,
+        val onPreventedTargets: List<ChosenTarget> = emptyList(),
+        val onPreventedNamedTargets: Map<String, ChosenTarget> = emptyMap(),
+        val onPreventedBound: List<CapturedObjectBinding> = emptyList(),
+    ) : SerializableModification {
+        /** True for a shared pool over a recipient group rather than its affected entities. */
+        val isGroupShield: Boolean get() = recipientGroup != null || groupIncludesController
+    }
 
     /**
      * Damage prevention: prevent all damage that would be dealt to the affected entities.
@@ -510,6 +561,16 @@ sealed interface SerializableModification {
     data object SetCantBlock : SerializableModification
 
     /**
+     * Evasion rule: the creature can't be blocked (Distortion Strike, Jace, Arcane Strategist's −7).
+     * Set by a resolved spell or ability, this changes the game rules rather than granting an
+     * ability, so — unlike a keyword grant — a "loses all abilities" effect doesn't remove it. It
+     * projects onto the same `CANT_BE_BLOCKED` flag every blocking check reads, applied with the
+     * other rules effects once Layer 6 has settled.
+     */
+    @Serializable
+    data object SetCantBeBlocked : SerializableModification
+
+    /**
      * Attacking doesn't cause the creature to tap (AttacksWithoutTappingGroupEffect, Johan).
      * A rule modification, not vigilance: read beside the vigilance check when attackers are declared.
      */
@@ -534,12 +595,16 @@ sealed interface SerializableModification {
      * Floating counterpart of the static [com.wingedsheep.sdk.scripting.MustAttack]: both project
      * onto `ProjectedState.mustAttack` and its defender halves. [otherThan] is the player
      * [MustAttackDefender.PlayerOtherThanYou] names — the effect's controller, fixed at resolution —
-     * and is null for every other defender.
+     * and is null for every other defender. [defenderRef] is the object [MustAttackDefender.Source]
+     * names — the effect's source as it was at resolution (Gideon Jura) — and is null otherwise.
      */
     @Serializable
     data class SetMustAttack(
         val defender: MustAttackDefender = MustAttackDefender.Any,
-        val otherThan: EntityId? = null
+        val otherThan: EntityId? = null,
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val defenderRef: com.wingedsheep.engine.state.ObjectRef? = null
     ) : SerializableModification
 
     /**
@@ -585,12 +650,13 @@ sealed interface SerializableModification {
         val amount: Int? = null,
         val scope: RedirectScope = RedirectScope.NEXT_INSTANCE,
         /**
-         * When set the shield protects **every permanent matching this filter** rather than a fixed
-         * list of entities — Blood of the Martyr's "any creature", Ascent of the Worthy's "creatures
-         * you control" ("you" being the shield's controller). Matched against projected state at
-         * damage time, so a permanent that entered after the shield was created is covered and a
-         * player never is. An empty `affectedEntities` otherwise means "anything", players included,
-         * which is not what this wants.
+         * When set the shield also protects **every permanent matching this filter**, in addition to
+         * the listed `affectedEntities` — Blood of the Martyr's "any creature", Ascent of the Worthy's
+         * "creatures you control" ("you" being the shield's controller), Gideon's Sacrifice's and
+         * Harm's Way's "you and/or permanents you control" (the player listed, the permanents
+         * filtered). Matched against projected state at damage time, so a permanent that entered
+         * after the shield was created is covered; a player is covered only when listed. Without a
+         * filter an empty `affectedEntities` means "anything", players included.
          */
         val protectedFilter: com.wingedsheep.sdk.scripting.GameObjectFilter? = null,
         /**
@@ -790,6 +856,14 @@ sealed interface SerializableModification {
      */
     @Serializable
     data object RemoveAllAbilities : SerializableModification
+
+    /**
+     * The ability half of "target land becomes [basic land type]" (CR 305.7): the land loses the
+     * abilities its rules text generates, but keeps abilities other effects grant it. Lowers to
+     * [Modification.RemoveAllAbilities] with `rulesTextOnly`.
+     */
+    @Serializable
+    data object RemoveRulesTextAbilities : SerializableModification
 
     /** A chosen-source shield leaving a fixed remainder of its next qualifying damage instance. */
     @Serializable
@@ -998,6 +1072,7 @@ fun SerializableModification.toModification(): Modification = when (this) {
     is SerializableModification.SetCantBeTurnedFaceUp -> Modification.SetCantBeTurnedFaceUp
     // SetCantBlock maps to the layer modification for "can't block" projection
     is SerializableModification.SetCantBlock -> Modification.SetCantBlock
+    is SerializableModification.SetCantBeBlocked -> Modification.SetCantBeBlocked
     is SerializableModification.SetAttacksWithoutTapping -> Modification.SetAttacksWithoutTapping
     // SetMustBlock maps to the layer modification for the "must block" requirement projection
     is SerializableModification.SetMustBlock -> Modification.SetMustBlock
@@ -1008,6 +1083,8 @@ fun SerializableModification.toModification(): Modification = when (this) {
             otherThan?.let { Modification.SetMustAttackOtherThan(it) } ?: Modification.SetMustAttack
         // Never built: MustAttackGroupEffect rejects it, as a resolved effect has no attached source.
         MustAttackDefender.EnchantedCreatureController -> Modification.SetMustAttack
+        // MustAttackGroupExecutor always records the source; without one there's nothing to attack.
+        MustAttackDefender.Source -> defenderRef?.let { Modification.SetMustAttackDefender(it) } ?: Modification.NoOp
     }
     // SetSuspected maps to the layer modification for the "suspected" status projection
     is SerializableModification.SetSuspected -> Modification.SetSuspected
@@ -1049,4 +1126,5 @@ fun SerializableModification.toModification(): Modification = when (this) {
     // OverrideImage is display-only - it changes no characteristic, read directly by ClientStateTransformer
     is SerializableModification.OverrideImage -> Modification.NoOp
     is SerializableModification.RemoveAllAbilities -> Modification.RemoveAllAbilities()
+    is SerializableModification.RemoveRulesTextAbilities -> Modification.RemoveAllAbilities(rulesTextOnly = true)
 }

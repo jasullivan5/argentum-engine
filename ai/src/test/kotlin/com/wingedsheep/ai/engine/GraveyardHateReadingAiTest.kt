@@ -53,6 +53,16 @@ class GraveyardHateReadingAiTest : ScenarioTestBase() {
             }
         }
 
+        test("a dying creature's card exiled by a trigger to be copied later is recursion, not removal") {
+            // Mimic Vat: "whenever a nontoken creature dies, you may exile that card" names the
+            // card through the trigger (fromZone = GRAVEYARD), with no target slot — it took no
+            // permanent off the board; the Vat's tokens of it are the card used again.
+            val tags = intent("Mimic Vat").tags
+            tags shouldContain IntentTag.RECURSION
+            tags shouldNotContain IntentTag.REMOVAL
+            tags shouldNotContain IntentTag.EXILE_REMOVAL
+        }
+
         test("a graveyard card exiled to be copied or cast is recursion, not hate") {
             listOf("The Scarab God", "Dimir Doppelganger", "Daring Waverider").forEach { name ->
                 withClue(name) {
@@ -98,6 +108,40 @@ class GraveyardHateReadingAiTest : ScenarioTestBase() {
                         listOf(TargetPolarity.BENEFICIAL)
                     AiReadingAudit.read(card).readFully shouldBe true
                 }
+            }
+        }
+
+        test("a target player's whole graveyard shuffled into their library reads as hate and recursion") {
+            // Quest for Ancient Secrets has no draw beside the shuffle: before, the pipeline read
+            // as nothing at all. Named on an opponent it empties their graveyard; on us, a refill.
+            listOf("Quest for Ancient Secrets", "Cranial Archive").forEach { name ->
+                withClue(name) {
+                    val card = cardRegistry.getCard(name)!!
+                    val tags = intent(name).tags
+                    tags shouldContain IntentTag.GRAVEYARD_HATE
+                    tags shouldContain IntentTag.RECURSION
+                    tags shouldNotContain IntentTag.REMOVAL
+                    val ability = card.script.activatedAbilities.single { it.targetRequirements.isNotEmpty() }
+                    intents.effectTargetPolarities(ability.effect, ability.targetRequirements) shouldBe
+                        listOf(TargetPolarity.BENEFICIAL)
+                    AiReadingAudit.read(card).readFully shouldBe true
+                }
+            }
+        }
+
+        test("target cards shuffled from target player's graveyard into their library read either way") {
+            val journey = cardRegistry.getCard("Memory's Journey")!!
+            val effect = journey.script.spellEffect!!
+            val reqs = journey.script.targetRequirements
+            withClue("our graveyard recycled or theirs emptied: the player and the cards are one choice") {
+                intents.effectTargetPolarities(effect, reqs) shouldBe listOf(TargetPolarity.FLEXIBLE, TargetPolarity.FLEXIBLE)
+            }
+            val tags = CardIntentAnalyzer.analyzeEffect(effect, reqs).tags
+            tags shouldContain IntentTag.GRAVEYARD_HATE
+            tags shouldContain IntentTag.RECURSION
+            tags shouldNotContain IntentTag.REMOVAL
+            listOf("Memory's Journey", "Loaming Shaman").forEach { name ->
+                withClue(name) { AiReadingAudit.read(cardRegistry.getCard(name)!!).readFully shouldBe true }
             }
         }
 

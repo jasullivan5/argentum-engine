@@ -608,6 +608,46 @@ data class ForetellCard(
 ) : GameAction
 
 /**
+ * Player pays a static ability's opt-out cost to ignore that permanent's effect until end of turn
+ * (CR 116.2d) — "Any player may pay {2} for that player to ignore this effect until end of turn"
+ * (Leonin Arbiter, on [com.wingedsheep.sdk.scripting.PlayersCantSearchLibraries.ignoreCost]).
+ *
+ * A special action: it doesn't use the stack and can't be responded to. Legal any time the player
+ * has priority, for each permanent whose effect binds them and that they haven't already paid for
+ * this turn. Tracked on the payer by
+ * [com.wingedsheep.engine.state.components.player.IgnoresStaticEffectsComponent].
+ *
+ * @property playerId The player paying (and the only one freed)
+ * @property sourceId The permanent whose effect they ignore
+ */
+@Serializable
+@SerialName("IgnoreStaticEffect")
+data class IgnoreStaticEffect(
+    override val playerId: EntityId,
+    val sourceId: EntityId,
+    val paymentStrategy: PaymentStrategy = PaymentStrategy.AutoPay
+) : GameAction
+
+/**
+ * Player pays a delayed trigger's stop cost to remove it before it triggers (CR 116.2c) — "unless
+ * that player or that planeswalker's controller pays {U} before that step" (Quenchable Fire, on
+ * [com.wingedsheep.sdk.scripting.effects.CreateDelayedTriggerEffect.stopCost]).
+ *
+ * A special action: it doesn't use the stack and can't be responded to, and the player keeps
+ * priority. Legal any time the named payer has priority while the trigger is still waiting.
+ *
+ * @property playerId The player paying
+ * @property delayedTriggerId The waiting delayed trigger's id
+ */
+@Serializable
+@SerialName("StopDelayedTrigger")
+data class StopDelayedTrigger(
+    override val playerId: EntityId,
+    val delayedTriggerId: String,
+    val paymentStrategy: PaymentStrategy = PaymentStrategy.AutoPay
+) : GameAction
+
+/**
  * Player pays {3} to put their revealed companion from outside the game into their hand
  * (CR 702.139a, 116.2g).
  *
@@ -659,13 +699,17 @@ data class SuspendCardFromHand(
  *
  * @property playerId The player typecycling the card
  * @property cardId The card being typecycled
+ * @property variantIndex Which of the card's typecycling abilities to activate, 0-based in printed
+ *   order. A card can carry several (Igneous Pouncer: swampcycling {2} and mountaincycling {2}),
+ *   each its own activated ability the player picks between; a card with one uses 0.
  */
 @Serializable
 @SerialName("TypecycleCard")
 data class TypecycleCard(
     override val playerId: EntityId,
     val cardId: EntityId,
-    val paymentStrategy: PaymentStrategy = PaymentStrategy.AutoPay
+    val paymentStrategy: PaymentStrategy = PaymentStrategy.AutoPay,
+    val variantIndex: Int = 0
 ) : GameAction
 
 // =============================================================================

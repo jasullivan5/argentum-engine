@@ -57,7 +57,7 @@ data class DraftsimSetTables(
  * Draftsim's simulator never covered the pre-2004 sets or original Dominaria, so `ATQ`, `SCG`,
  * `LGN`, `POR`, `DOM`, `MRD`, `ONS` and `INV` are **first-party**, hand-curated on the same 0–5
  * scale. So are `KHM`, `ZNR`, `M21`, `ELD`, `LRW`, `RAV`, `CHK`, `J22`, `LEA`, `LEB`, `LEG`, `ARN`, `DRK`,
- * `FEM`, `PTK`, `P02`, `S99`, `RIX`, `HOU`, `XLN`, `AKH`, `KLD`, `AER`, `EMN`, `SOI`, `OGW`, `BFZ`, `ORI`, `FRF`, `DTK` and `M15`, which the vendored bundle
+ * `FEM`, `PTK`, `P02`, `S99`, `RIX`, `HOU`, `XLN`, `AKH`, `KLD`, `AER`, `EMN`, `SOI`, `OGW`, `BFZ`, `ORI`, `FRF`, `DTK`, `M15`, `JOU`, `THS`, `DGM`, `M14`, `GTC`, `M13`, `RTR`, `DKA`, `ISD`, `M12`, `NPH`, `MBS`, `SOM`, `M11`, `ROE`, `ZEN`, `M10`, `ARB` and `CON`, which the vendored bundle
  * doesn't ship (`LEA`/`LEB` are almost entirely carried from `30A`), and `STX`, `MAT` and the Commander, duel-deck
  * and treasure-chest products `PIP`, `BLC`, `NCC`, `NEC`, `C15`, `C17`, `CMD`, `DDQ` and `PZ2`. Those
  * last nine aren't drafted; they rate only the cards our registry implements, on the same limited scale,
@@ -147,8 +147,11 @@ object DraftsimData {
         tables
     }
 
+    // CON is a reserved Windows device name, even when followed by a file extension.
+    internal fun resourceStem(code: String): String = if (code == "CON") "CON-set" else code
+
     private fun loadRatings(code: String): Map<String, Double> {
-        val text = readResource("/draftai/ratings/$code.json") ?: return emptyMap()
+        val text = readResource("/draftai/ratings/${resourceStem(code)}.json") ?: return emptyMap()
         // Keys are already in nameKey form; re-key defensively so any stray "//" name still resolves.
         return json.decodeFromString<Map<String, Double>>(text)
             .mapKeys { (k, _) -> nameKey(k) }
@@ -162,7 +165,7 @@ object DraftsimData {
 
     private fun loadRemoval(code: String): Set<String> {
         val out = LinkedHashSet<String>()
-        readResource("/draftai/removal/$code.json")?.let { text ->
+        readResource("/draftai/removal/${resourceStem(code)}.json")?.let { text ->
             json.decodeFromString<Map<String, List<String>>>(text).keys.forEach { addRemovalName(out, it) }
         }
         overridesFor(code).forEach { addRemovalName(out, it) }

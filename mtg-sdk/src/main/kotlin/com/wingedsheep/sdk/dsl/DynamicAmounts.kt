@@ -167,8 +167,8 @@ object DynamicAmounts {
     /** The amount of mana from snow sources ("{S}") spent to cast this (CR 107.4h). */
     fun snowManaSpent(): DynamicAmount = DynamicAmount.SnowManaSpent
 
-    /** The amount of unspent mana in [player]'s pool. */
-    fun unspentMana(player: Player): DynamicAmount = DynamicAmount.UnspentMana(player)
+    /** The amount of unspent mana in [player]'s pool — only mana of [color] when one is given. */
+    fun unspentMana(player: Player, color: Color? = null): DynamicAmount = DynamicAmount.UnspentMana(player, color)
 
     /** The greatest number of creatures [player] controls that share a creature type. */
     fun largestSharedCreatureTypeCount(player: Player = Player.You): DynamicAmount =
@@ -390,6 +390,18 @@ object DynamicAmounts {
 
         fun sumManaValue(): DynamicAmount =
             DynamicAmount.AggregateZone(player, zone, filter, Aggregation.SUM, CardNumericProperty.MANA_VALUE)
+
+        /**
+         * The total power of the matched cards ("the total power of the exiled cards" — Sutured
+         * Ghoul). A `*` creature card counts what its characteristic-defining ability says in that
+         * zone (CR 604.3), not its printed `0`.
+         */
+        fun sumPower(): DynamicAmount =
+            DynamicAmount.AggregateZone(player, zone, filter, Aggregation.SUM, CardNumericProperty.POWER)
+
+        /** The total toughness of the matched cards — the [sumPower] counterpart. */
+        fun sumToughness(): DynamicAmount =
+            DynamicAmount.AggregateZone(player, zone, filter, Aggregation.SUM, CardNumericProperty.TOUGHNESS)
 
         /** The number of card types among the matched cards ("card types among cards in your graveyard"). */
         fun distinctTypes(): DynamicAmount =
@@ -684,6 +696,14 @@ object DynamicAmounts {
         DynamicAmount.DistinctCardTypesInCollections(collections.toList())
 
     /**
+     * Number of different card names among the cards in the named pipeline collections (union,
+     * de-duplicated by name) — "if you reveal three cards with different names". See
+     * [DynamicAmount.DistinctNamesInCollections].
+     */
+    fun distinctNamesIn(vararg collections: String): DynamicAmount =
+        DynamicAmount.DistinctNamesInCollections(collections.toList())
+
+    /**
      * Total mana value of every card in a named pipeline collection (e.g. the cards just milled
      * into a "milled" collection). Reads each card by entity id, so it stays correct after the
      * collection has moved zones. See [DynamicAmount.ManaValueSumOfCollection].
@@ -752,6 +772,14 @@ object DynamicAmounts {
         DynamicAmount.ContextProperty(ContextPropertyKey.ADDITIONAL_COST_EXILED_COUNT)
 
     /**
+     * "The number of creatures tapped this way" — the permanents tapped to pay this spell's
+     * additional cost or this ability's activation cost ([ContextPropertyKey.TAPPED_AS_COST_COUNT];
+     * Burn at the Stake, after `Costs.additional.TapPermanentsVariable()`).
+     */
+    fun permanentsTappedAsCost(): DynamicAmount =
+        DynamicAmount.ContextProperty(ContextPropertyKey.TAPPED_AS_COST_COUNT)
+
+    /**
      * "The total mana value of the discarded cards" — the cards discarded to pay this spell's
      * additional cost or this ability's activation cost, counted wherever they went
      * ([ContextPropertyKey.DISCARDED_AS_COST_TOTAL_MANA_VALUE]; Nahiri's Wrath).
@@ -784,6 +812,14 @@ object DynamicAmounts {
     // =========================================================================
     // Spell-cast trigger values
     // =========================================================================
+
+    /**
+     * The number of times the spell that fired this trigger was kicked (multikicker count, or the
+     * number of kicker costs paid) — Rumbling Aftershocks' "equal to the number of times that spell
+     * was kicked". Frozen as the trigger fires.
+     */
+    fun timesTriggeringSpellWasKicked(): DynamicAmount =
+        DynamicAmount.ContextProperty(ContextPropertyKey.TIMES_TRIGGERING_SPELL_WAS_KICKED)
 
     /**
      * "X" — the value chosen for `{X}` on the spell that fired a spell-cast trigger (CR 601.2b).
@@ -821,6 +857,15 @@ object DynamicAmounts {
     fun preventedDamage(): DynamicAmount =
         DynamicAmount.ContextProperty(ContextPropertyKey.PREVENTED_DAMAGE_AMOUNT)
 
+    /**
+     * "That many" read off the damage itself rather than off what was prevented — the amount that
+     * reached a prevention effect, readable inside its `onPrevented` rider. Damage that can't be
+     * prevented still counts in full (Gloom Surgeon: "prevent that damage and exile that many cards
+     * from the top of your library"); [preventedDamage] would read 0 there.
+     */
+    fun wouldBeDamage(): DynamicAmount =
+        DynamicAmount.ContextProperty(ContextPropertyKey.WOULD_BE_DAMAGE_AMOUNT)
+
     // =========================================================================
     // Target-based player values
     // =========================================================================
@@ -846,6 +891,11 @@ object DynamicAmounts {
     fun damageDealtBySourceThisTurn(player: Player = Player.TriggeringPlayer): DynamicAmount =
         DynamicAmount.TurnTracking(player, TurnTracker.DAMAGE_RECEIVED_FROM_SOURCE)
 
+    /**
+     * Nontoken creatures that died under [player]'s control this turn (Vile Redeemer). "Put into
+     * your graveyard" is by owner instead: [creaturesDiedThisTurnMatching] over
+     * `Creature.nontoken().ownedByYou()` (Caller of the Claw).
+     */
     fun nonTokenCreaturesDiedThisTurn(player: Player = Player.You): DynamicAmount =
         DynamicAmount.TurnTracking(player, TurnTracker.NONTOKEN_CREATURES_DIED)
 
@@ -990,14 +1040,15 @@ object DynamicAmounts {
         DynamicAmount.TurnTracking(player, TurnTracker.NONLAND_PERMANENTS_ENTERED)
 
     /**
-     * "The number of [subtype]s that died this turn" — game-wide by default ([Player.Each]).
-     * See [DynamicAmount.CreaturesWithSubtypeDiedThisTurn]. Used by the Zubera cycle
-     * ("for each Zubera that died this turn").
+     * "The number of [filter] creatures that died this turn" — game-wide by default ([Player.Each]).
+     * See [DynamicAmount.CreaturesDiedThisTurnMatching]. "For each Zubera that died this turn" is
+     * `Creature.withSubtype("Zubera")`; "for each creature put into your graveyard from the
+     * battlefield this turn" is `Creature.ownedByYou()` (Fresh Meat).
      */
-    fun creaturesWithSubtypeDiedThisTurn(
-        subtype: com.wingedsheep.sdk.core.Subtype,
+    fun creaturesDiedThisTurnMatching(
+        filter: GameObjectFilter,
         player: Player = Player.Each
-    ): DynamicAmount = DynamicAmount.CreaturesWithSubtypeDiedThisTurn(subtype, player)
+    ): DynamicAmount = DynamicAmount.CreaturesDiedThisTurnMatching(filter, player)
 
     /**
      * "The number of [other] [subtype]s that entered the battlefield under [player]'s control
@@ -1018,14 +1069,28 @@ object DynamicAmounts {
         DynamicAmount.SubtypeEnteredUnderControlThisTurn(player, setOf(subtype), excludeTriggeringEntity, excludeSource)
 
     /**
-     * "The number of [cardType]s that entered the battlefield under [player]'s control this turn"
-     * (Malcator, Purity Overseer — "three or more artifacts entered … this turn", as a `Compare`).
-     * Counts entries even after the permanent has left or stopped having the type.
+     * "The number of [filter] permanents that entered the battlefield under [player]'s control this
+     * turn", matched as each entered (Malcator, Purity Overseer — "three or more artifacts entered …
+     * this turn" is `Artifact`, as a `Compare`; Permafrost Trap — "an opponent had a green creature
+     * enter the battlefield under their control this turn" is `Creature.withColor(GREEN)` over
+     * [Player.EachOpponent], `>= 1`). Counts entries even after the permanent has left or stopped
+     * matching. See [DynamicAmount.PermanentsEnteredUnderControlThisTurn].
      */
-    fun cardTypeEnteredUnderControlThisTurn(
-        cardType: com.wingedsheep.sdk.core.CardType,
+    fun permanentsEnteredUnderControlThisTurn(
+        filter: GameObjectFilter,
         player: Player = Player.You
-    ): DynamicAmount = DynamicAmount.CardTypeEnteredUnderControlThisTurn(player, cardType)
+    ): DynamicAmount = DynamicAmount.PermanentsEnteredUnderControlThisTurn(player, filter)
+
+    /**
+     * "The number of [cardType]s that entered the battlefield under [player]'s control last turn" —
+     * the immediately preceding turn, anyone's. [excludeSource] makes it "another" (Ephara, God of
+     * the Polis).
+     */
+    fun cardTypeEnteredUnderControlLastTurn(
+        cardType: com.wingedsheep.sdk.core.CardType,
+        player: Player = Player.You,
+        excludeSource: Boolean = false
+    ): DynamicAmount = DynamicAmount.CardTypeEnteredUnderControlLastTurn(player, cardType, excludeSource)
 
     /**
      * "The number of As and/or Bs that entered the battlefield under [player]'s control this turn"
@@ -1457,6 +1522,13 @@ object DynamicAmounts {
     /** How many distinct card types appear across the pipeline [collections] (typed form). */
     fun distinctCardTypesIn(collections: List<CollectionSlot>): DynamicAmount =
         DynamicAmount.DistinctCardTypesInCollections(collections.map { it.key })
+
+    /** How many different names are among the cards in the pipeline [collection] (typed form). */
+    fun distinctNamesIn(collection: CollectionSlot): DynamicAmount = distinctNamesIn(listOf(collection))
+
+    /** How many different names appear across the pipeline [collections] (typed form). */
+    fun distinctNamesIn(collections: List<CollectionSlot>): DynamicAmount =
+        DynamicAmount.DistinctNamesInCollections(collections.map { it.key })
 
     /** The total mana value of the cards in [collection]. */
     fun manaValueSumOf(collection: CollectionSlot): DynamicAmount = manaValueSumOf(collection.key)

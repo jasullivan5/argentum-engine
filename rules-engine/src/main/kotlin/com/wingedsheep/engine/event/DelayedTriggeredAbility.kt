@@ -57,6 +57,14 @@ data class DelayedTriggeredAbility(
      * [com.wingedsheep.sdk.scripting.effects.CreateDelayedTriggerEffect.watchedRecipient].
      */
     val watchedRecipientId: EntityId? = null,
+    /**
+     * The identity of [watchedRecipientId]'s object when the trigger was created, for a recipient
+     * that is a permanent (null for a player). "Until your next turn, whenever a creature deals
+     * combat damage to Vraska" watches that object only (CR 400.7): the same card back on the
+     * battlefield is a new object, so damage to it no longer matches, and the cleanup step drops
+     * the trigger once the object is no longer current.
+     */
+    val watchedRecipientObject: com.wingedsheep.engine.state.ObjectRef? = null,
     /** For event-based delayed triggers: the expiry rule. */
     val expiry: DelayedTriggerExpiry? = null,
     /**
@@ -129,6 +137,16 @@ data class DelayedTriggeredAbility(
      * Handed to the firing trigger as [TriggerContext.capturedEntitySnapshots].
      */
     val capturedEntitySnapshots: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList(),
+    /**
+     * The CR 116.2c stop cost, baked from
+     * [com.wingedsheep.sdk.scripting.effects.CreateDelayedTriggerEffect.stopCost]: [stopPayerId] may
+     * pay it, while this trigger is still waiting, to remove it (Quenchable Fire's {U}). Null when
+     * nobody can stop it. [stopPayerId] is a player, or a permanent whose current controller pays
+     * ([stopPayerObject] pins that object, CR 400.7) — see [stopPayerFor].
+     */
+    val stopCost: com.wingedsheep.sdk.core.ManaCost? = null,
+    val stopPayerId: EntityId? = null,
+    val stopPayerObject: com.wingedsheep.engine.state.ObjectRef? = null,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment()
 )
 
@@ -144,4 +162,19 @@ fun DelayedTriggeredAbility.carriedPipelineFor(state: com.wingedsheep.engine.sta
             bindings.filter { b -> b.objectRef?.let { state.isCurrentObject(it) } == true }.map { it.entityId }
         }
     )
+}
+
+/**
+ * The player who may pay this delayed trigger's [DelayedTriggeredAbility.stopCost] now (CR 116.2c),
+ * or null when nobody can: no stop cost, or the payer named a permanent that is no longer the same
+ * object on the battlefield. A permanent's payer is its *current* controller ("that planeswalker's
+ * controller").
+ */
+fun DelayedTriggeredAbility.stopPayerFor(state: com.wingedsheep.engine.state.GameState): EntityId? {
+    if (stopCost == null) return null
+    val named = stopPayerId ?: return null
+    if (named in state.turnOrder) return named
+    if (stopPayerObject?.let(state::isCurrentObject) != true) return null
+    if (named !in state.getBattlefield()) return null
+    return state.projectedState.getController(named)
 }

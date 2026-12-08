@@ -16,8 +16,9 @@ import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
  *
  * Two *separate* triggers, not one "exile until ~ leaves" — that's the whole point of the 2007-10-01
  * ruling: if the Ring leaves before its ETB trigger resolves, the leaves trigger fires first and
- * finds nothing, and the ETB then exiles its target permanently. Modelling this as ordinary linked exile
- * plus an independent linked return keeps that ordering honest even after this source visit has ended.
+ * finds nothing, and the ETB then exiles its target permanently. So the ETB is an unconditional
+ * `ExileLinkedToSource` plus a linked return — not `ExileUntilLeaves`, which does nothing once its
+ * source has left and would leave the target on the battlefield.
  *
  * "another target nonland permanent" is [TargetFilter.OtherNonlandPermanent] — any controller's, but
  * never the Ring itself.

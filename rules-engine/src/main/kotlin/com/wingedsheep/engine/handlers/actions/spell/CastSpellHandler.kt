@@ -62,6 +62,7 @@ import com.wingedsheep.engine.mechanics.layers.addFloatingEffect
 import com.wingedsheep.engine.mechanics.mana.AlternativePaymentHandler
 import com.wingedsheep.engine.mechanics.mana.TapForGeneric
 import com.wingedsheep.engine.mechanics.mana.CostCalculator
+import com.wingedsheep.engine.mechanics.mana.LifePayableMana
 import com.wingedsheep.engine.mechanics.mana.ManaPool
 import com.wingedsheep.engine.mechanics.mana.ManaSolver
 import com.wingedsheep.engine.mechanics.stack.StackResolver
@@ -69,6 +70,7 @@ import com.wingedsheep.engine.mechanics.targeting.DynamicTargetCount
 import com.wingedsheep.engine.mechanics.targeting.TargetValidator
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.core.CountersAddedEvent
 import com.wingedsheep.engine.core.CountersRemovedEvent
@@ -215,9 +217,21 @@ class CastSpellHandler(
      * limit stops a second one. Checked against the card in the zone it is cast from, before any
      * free-cast grant or target prompt, so a forbidden cast simply never initiates and the effect
      * takes its "if you don't cast it" branch.
+     *
+     * Every such cast is made without paying the spell's mana cost, so its X must be 0 (CR 107.3b):
+     * a spell whose own X can't be 0 ([com.wingedsheep.sdk.model.CardScript.xMinimum], Mind Grind)
+     * can't be cast this way at all.
      */
     fun resolutionCastProhibition(state: GameState, action: CastSpell): String? =
         castPermissionUtils.castProhibition(state, action.playerId, action.cardId, action)
+            ?: freeCastXFloorProhibition(state, action)
+
+    private fun freeCastXFloorProhibition(state: GameState, action: CastSpell): String? {
+        val definitionId = state.getEntity(action.cardId)
+            ?.get<com.wingedsheep.engine.state.components.identity.CardComponent>()?.cardDefinitionId ?: return null
+        val floor = cardRegistry.getCard(definitionId)?.script?.xMinimum ?: 0
+        return if (floor > 0) "X can't be 0, so this spell can't be cast without paying its mana cost" else null
+    }
 
     /** Each cost the caster owes, reduced to the leg they took (see [SpellCosts.reduceAlternatives]). */
     private fun reduceCostAlternatives(
@@ -306,7 +320,8 @@ class CastSpellHandler(
     ): ((String) -> com.wingedsheep.engine.core.ChooseNumberDecision)? {
         if (action.xValue != null || cardDef == null) return null
         val cost = unannouncedXCost(state, action, cardDef) ?: return null
-        val maxX = ((manaSolver.getAvailableManaCount(state, action.playerId) - cost.withXAs(0).cmc) /
+        val maxX = ((manaSolver.getAvailableManaCount(state, action.playerId) -
+            manaSolver.leastManaOwed(state, action.playerId, LifePayableMana.apply(state, cardRegistry, action.playerId, cost))) /
             cost.xCount.coerceAtLeast(1)).coerceAtLeast(0)
         val cardName = state.getEntity(action.cardId)?.get<CardComponent>()?.name ?: "the spell"
         return { id -> com.wingedsheep.engine.core.ChooseNumberDecision(
@@ -573,7 +588,11 @@ class CastSpellHandler(
         if (castResult.outcome !is Outcome.Done) {
             return castResult
         }
-        currentState = castResult.newState
+        currentState = castResult.newState.updateEntity(action.cardId) { container ->
+            // The cast's position in the turn's cast order ("the second spell cast this turn").
+            container.get<SpellOnStackComponent>()
+                ?.let { container.with(it.copy(castOrdinalThisTurn = stormCount + 1)) } ?: container
+        }
 
         // --- 5. What the cast sets off -----------------------------------------------------------
 
@@ -1382,7 +1401,9 @@ class CastSpellHandler(
         requirement: TargetRequirement,
         casterId: EntityId,
         cardId: EntityId,
-        xValue: Int?
+        xValue: Int?,
+        declaredCostSlot: com.wingedsheep.sdk.scripting.ChoiceSlot?,
+        declaredCostTimes: Int,
     ): DynamicTargetCount.Bounds {
         val unboundedFallback = if (requirement.unlimited) Int.MAX_VALUE else requirement.count
         val distributed = if (DynamicTargetCount.objectOf(requirement)?.ownerDistribution != null) {
@@ -1393,7 +1414,8 @@ class CastSpellHandler(
         } else null
         val bounds = distributed ?: DynamicTargetCount.bounds(requirement, xValue) { amount ->
             conditionEvaluator.amounts.evaluate(
-                state, amount, EffectContext(sourceId = cardId, controllerId = casterId, xValue = xValue)
+                state, amount, EffectContext(sourceId = cardId, controllerId = casterId, xValue = xValue,
+                    declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes)
             )
         }
         return bounds.copy(max = bounds.max ?: unboundedFallback)
@@ -1454,7 +1476,8 @@ class CastSpellHandler(
                     )
             }
             val modeCounts = modeTargetReqs.map { req ->
-                resolveModeTargetCounts(state, req, casterId, cardId, baseCastAction.xValue)
+                resolveModeTargetCounts(state, req, casterId, cardId, baseCastAction.xValue,
+                    baseCastAction.declaredCostSlot, baseCastAction.declaredCostTimes)
             }
             // A requirement needing more distinct objects than are legal can't be satisfied (CR
             // 601.2c, 115.3) — "X target creatures" at X = 3 with two creatures on the battlefield.

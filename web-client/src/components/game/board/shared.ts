@@ -785,6 +785,7 @@ export const PASSIVE_COUNTER_TYPES: readonly CounterType[] = [
   CounterType.PAGE,
   CounterType.HOOFPRINT,
   CounterType.MANNEQUIN,
+  CounterType.AWAKENING,
   CounterType.INCARNATION,
   CounterType.REV,
   CounterType.BLOODSTAIN,
@@ -793,6 +794,7 @@ export const PASSIVE_COUNTER_TYPES: readonly CounterType[] = [
   CounterType.DIVINITY,
   CounterType.POSSESSION,
   CounterType.LANDMARK,
+  CounterType.LEVEL,
   CounterType.DREAD,
   CounterType.INCUBATION,
   CounterType.FELLOWSHIP,
@@ -822,11 +824,17 @@ export const PASSIVE_COUNTER_TYPES: readonly CounterType[] = [
   // battle's own defense badge over the printed shield, not in this marker-badge allowlist.
   CounterType.STORAGE,
   CounterType.HUNGER,
+  // Xathrid Gorgon's petrification marker.
+  CounterType.PETRIFICATION,
+  // Hellion Crucible's pressure tally: two pay for the Hellion.
+  CounterType.PRESSURE,
   // Age counters (cumulative upkeep — Mystic Remora): the count *is* next upkeep's bill.
   CounterType.AGE,
   // Phyrexia: All Will Be One's oil — spent, counted and proliferated by the cards that care.
   CounterType.OIL,
   CounterType.DOOM,
+  // Descent into Madness's upkeep tally: the count is how many cards each player exiles.
+  CounterType.DESPAIR,
   CounterType.FIRE,
   CounterType.CONQUEROR,
   CounterType.NET,
@@ -933,6 +941,16 @@ export const PASSIVE_COUNTER_TYPES: readonly CounterType[] = [
   CounterType.ISOLATION,
   // Prism Array: enters with one per color spent (converge); remove one to tap target creature.
   CounterType.CRYSTAL,
+  // Arbiter of the Ideal's memory aid: the permanent stays an enchantment even once it is gone.
+  CounterType.MANIFESTATION,
+  // Five-Alarm Fire: one per creature that deals combat damage; remove five to deal 5 damage.
+  CounterType.BLAZE,
+  // Magosi, the Waterveil: banked by skipping a turn; remove one to take an extra turn.
+  CounterType.EON,
+  // Azor's Elocutors: one each upkeep, five wins the game; damage to its controller removes one.
+  CounterType.FILIBUSTER,
+  // Jar of Eyeballs: two per creature you control that dies; remove all to look at that many cards.
+  CounterType.EYEBALL,
   CounterType.PLUS_ONE_PLUS_TWO,
   CounterType.PLUS_TWO_PLUS_TWO,
   CounterType.MINUS_TWO_MINUS_TWO,

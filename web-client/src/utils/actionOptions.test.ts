@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ClientCard, LegalActionInfo } from '@/types'
-import { buildActionOptions, costFieldsFor, playCostRange, playLadderOptions } from './actionOptions'
+import { buildActionOptions, costFieldsFor, handCostRange, playCostRange, playLadderOptions } from './actionOptions'
 
 /**
  * A card in hand, as far as `buildActionOptions` cares: a name, a printed cost, and its types.
@@ -68,6 +68,16 @@ describe('costFieldsFor', () => {
     expect(costFieldsFor(action({ manaCostString: '' }), '{6}{R}').manaCost).toBe('{0}')
     // A genuinely absent cost still falls back.
     expect(costFieldsFor(action({}), '{6}{R}').manaCost).toBe('{6}{R}')
+  })
+})
+
+describe('handCostRange', () => {
+  it("falls back to the server's current price only when nothing that plays the card is offered", () => {
+    const council = card('{4}{G}', { castCost: '{3}{G}' })
+    expect(handCostRange(council, [])).toMatchObject({ low: '{3}{G}', high: '{3}{G}', isRange: false })
+    const offered = buildActionOptions(council, [action({ manaCostString: '{2}{G}' })])
+    expect(handCostRange(council, offered)?.low).toBe('{2}{G}')
+    expect(handCostRange(card('{4}{G}'), [])).toBeNull()
   })
 })
 
@@ -313,6 +323,17 @@ describe('playLadderOptions', () => {
     expect(new Set(cycles.map((o) => o.key)).size).toBe(2)
   })
 
+  it('offers each typecycling ability a card prints, labelled by its land type (Igneous Pouncer)', () => {
+    const options = buildActionOptions(card('{4}{B}{R}'), [
+      action({ manaCostString: '{4}{B}{R}' }),
+      action({ action: { type: 'TypecycleCard', variantIndex: 0 }, actionType: 'TypecycleCard', description: 'Swampcycling Igneous Pouncer', manaCostString: '{2}' }),
+      action({ action: { type: 'TypecycleCard', variantIndex: 1 }, actionType: 'TypecycleCard', description: 'Mountaincycling Igneous Pouncer', manaCostString: '{2}' }),
+    ])
+    const cycles = playLadderOptions(options).filter((o) => o.actionType === 'cycle')
+    expect(cycles.map((o) => o.label)).toEqual(['Swampcycling Igneous Pouncer', 'Mountaincycling Igneous Pouncer'])
+    expect(new Set(cycles.map((o) => o.key)).size).toBe(2)
+  })
+
   it('leaves a battlefield permanent\'s activated abilities off the "ways to play" list', () => {
     // Hovering a creature on the battlefield: its {2} tap ability is not a way to play the card, and
     // would read as a price for casting it.
@@ -501,5 +522,23 @@ describe('Fuse cast options', () => {
       action({ action: { type: 'CastSpell', faceIndex: 1 }, description: 'Cast Tear', manaCostString: '{W}' }), fused,
     ])
     expect(options.filter((o) => o.actionType === 'cast').map((o) => o.label)).toEqual(['Cast Wear', 'Cast Tear', 'Cast Wear // Tear (fused)'])
+  })
+})
+
+describe('an ability that would do nothing right now', () => {
+  it('stays clickable, and is marked with the server\'s reason (Figure of Fable)', () => {
+    const options = buildActionOptions(card('{G/W}', { cardTypes: ['CREATURE'] }), [
+      action({
+        action: { type: 'ActivateAbility' },
+        actionType: 'ActivateAbility',
+        description: 'Become a Soldier',
+        inertReason: "Does nothing right now: this isn't a Scout",
+      }),
+    ])
+    expect(options[0]).toMatchObject({
+      isAvailable: true,
+      inert: true,
+      hint: "Does nothing right now: this isn't a Scout",
+    })
   })
 })

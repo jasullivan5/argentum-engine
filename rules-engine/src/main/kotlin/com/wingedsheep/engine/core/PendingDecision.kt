@@ -519,8 +519,39 @@ data class ChooseColorDecision(
      * larger value is "the color or colors of your choice" (Quickchange) — the player picks any
      * nonempty set of up to this many colors and answers with [ColorChosenResponse.colors].
      */
-    val maxColors: Int = 1
-) : PendingDecision
+    val maxColors: Int = 1,
+    /**
+     * The fewest distinct colors the answer must name. `1` is every ordinary choice; "choose two
+     * colors" (Tablet of the Guilds) sets it equal to [maxColors] for an exact count.
+     */
+    val minColors: Int = 1
+) : PendingDecision {
+    /**
+     * A legal answer naming [ranked]'s colors in order of preference — the first [minColors] of
+     * them, topped up from [availableColors] if [ranked] is short. Responders that pick one best
+     * color pass `listOf(best)` and still answer an exact-count decision correctly.
+     */
+    fun answerWith(ranked: List<Color>): ColorChosenResponse {
+        val picks = (ranked + availableColors.sortedBy { it.ordinal })
+            .filter { it in availableColors }.distinct().take(minColors.coerceAtLeast(1))
+        return if (picks.size <= 1) ColorChosenResponse(id, picks.first())
+        else ColorChosenResponse(id, picks.first(), picks)
+    }
+
+    /**
+     * One answer per distinct pick of exactly [minColors] offered colors (WUBRG order) — every
+     * single color for an ordinary choice, the ten pairs for "choose two colors". For search and
+     * gym enumerators; an "up to [maxColors]" choice is enumerated at its minimum.
+     */
+    fun minimalAnswers(): List<ColorChosenResponse> {
+        val offered = availableColors.sortedBy { it.ordinal }
+        fun combos(from: Int, k: Int): List<List<Color>> =
+            if (k == 0) listOf(emptyList())
+            else (from..offered.size - k).flatMap { i -> combos(i + 1, k - 1).map { listOf(offered[i]) + it } }
+        return combos(0, minColors.coerceIn(1, offered.size.coerceAtLeast(1)))
+            .filter { it.isNotEmpty() }.map { answerWith(it) }
+    }
+}
 
 /**
  * Player must choose a number (e.g., X value, divide damage).
@@ -871,8 +902,28 @@ data class SelectManaSourcesDecision(
      * returned in [ManaSourcesSelectedResponse.waterbendPermanents]; mirrors the activated-ability
      * waterbend surface (`LegalAction.waterbendPermanents`).
      */
-    val waterbendPermanents: List<WaterbendPermanentChoice> = emptyList()
-) : PendingDecision
+    val waterbendPermanents: List<WaterbendPermanentChoice> = emptyList(),
+    /**
+     * When [requiredCost] holds Phyrexian symbols (Norn's Annex's {W/P} attack tax), the pips the
+     * engine suggests paying with 2 life each (CR 107.4f) — the fewest that leave the rest payable
+     * by [autoPaySuggestion]. The client seeds its per-pip life toggles from it; the player's own
+     * choice comes back in [ManaSourcesSelectedResponse.phyrexianLifePayments]. Empty otherwise.
+     */
+    val suggestedPhyrexianLifePayments: List<com.wingedsheep.sdk.core.Color> = emptyList(),
+    /**
+     * Whether this payment accepts 2 life for each Phyrexian pip of [requiredCost] — only combat
+     * taxes read [ManaSourcesSelectedResponse.phyrexianLifePayments] today, so only their prompts
+     * set it, and the client shows its Mana | 2 Life toggles only when it is set.
+     */
+    val phyrexianLifePayable: Boolean = false,
+) : PendingDecision {
+    /**
+     * Whether `autoPay = true` can pay this: the solver found sources, or the whole cost goes to
+     * life (Norn's Annex's {W/P} with no white source), which leaves no sources to suggest.
+     */
+    val autoPayable: Boolean
+        get() = autoPaySuggestion.isNotEmpty() || suggestedPhyrexianLifePayments.isNotEmpty()
+}
 
 /**
  * An untapped artifact/creature offered as a Waterbend tap-to-help for a Ward—Waterbend payment.
@@ -1201,7 +1252,15 @@ data class ManaSourcesSelectedResponse(
      * separates the two; [isDecline] keeps the old inference as the fallback for clients and AI
      * players that don't set it.
      */
-    val declined: Boolean = false
+    val declined: Boolean = false,
+    /**
+     * Colours of the Phyrexian pips of the required cost the player pays with 2 life each instead
+     * of mana (CR 107.4f) — a multiset, like [PaymentStrategy.Explicit.phyrexianLifePayments].
+     * Ignored with [autoPay], where the engine picks the fewest life payments that make the cost
+     * payable. Only combat-tax payments ([SelectManaSourcesDecision.phyrexianLifePayable]) read it,
+     * rejecting a multiset the cost's Phyrexian pips don't hold; other payment prompts ignore it.
+     */
+    val phyrexianLifePayments: List<com.wingedsheep.sdk.core.Color> = emptyList(),
 ) : DecisionResponse {
 
     /**
@@ -1213,7 +1272,7 @@ data class ManaSourcesSelectedResponse(
     fun isDecline(floatingCoversCost: Boolean): Boolean = when {
         declined -> true
         autoPay -> false
-        selectedSources.isNotEmpty() || waterbendPermanents.isNotEmpty() -> false
+        selectedSources.isNotEmpty() || waterbendPermanents.isNotEmpty() || phyrexianLifePayments.isNotEmpty() -> false
         else -> !floatingCoversCost
     }
 }

@@ -485,6 +485,53 @@
     ]
 }
 
+// Clock of Omens
+{
+    "name": "Clock of Omens",
+    "manaCost": "{4}",
+    "typeLine": "Artifact",
+    "oracleText": "Tap two untapped artifacts you control: Untap target artifact.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Clock of Omens:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomTapPermanents",
+                        "count": 2,
+                        "filter": "artifact"
+                    }
+                },
+                "effect": {
+                    "type": "TapUntap",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "tap": false
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetObject",
+                        "filter": {
+                            "baseFilter": "artifact"
+                        },
+                        "id": "t0"
+                    }
+                ]
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "110",
+        "rarity": "UNCOMMON",
+        "artist": "Alex Horley-Orlandelli",
+        "flavorText": "Those near the clock don't hear it anymore, but their every movement is in time with its ticking.",
+        "imageUri": "https://cards.scryfall.io/normal/front/0/f/0ffce71b-eb60-4649-a62b-a1b4acaa9d2d.jpg?1783944385"
+    }
+}
+
 // Composite Golem
 {
     "name": "Composite Golem",
@@ -718,6 +765,65 @@
     },
     "colorIdentityOverride": [
         "BLACK"
+    ]
+}
+
+// Door to Nothingness
+{
+    "name": "Door to Nothingness",
+    "manaCost": "{5}",
+    "typeLine": "Artifact",
+    "oracleText": "This artifact enters tapped.\n{W}{W}{U}{U}{B}{B}{R}{R}{G}{G}, {T}, Sacrifice this artifact: Target player loses the game.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Door to Nothingness:1",
+                "cost": {
+                    "type": "CostComposite",
+                    "costs": [
+                        {
+                            "type": "CostAtomWrapper",
+                            "atom": {
+                                "type": "AtomMana",
+                                "cost": "{W}{W}{U}{U}{B}{B}{R}{R}{G}{G}"
+                            }
+                        },
+                        "CostTap",
+                        "CostSacrificeSelf"
+                    ]
+                },
+                "effect": {
+                    "type": "LoseGame",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetPlayer",
+                        "id": "t0"
+                    }
+                ]
+            }
+        ],
+        "replacementEffects": [
+            "EntersTapped"
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "115",
+        "rarity": "RARE",
+        "artist": "Puddnhead",
+        "flavorText": "\"All memory of your existence will be wiped from reality. You will die, and no one will mourn.\"\n—Memnarch",
+        "imageUri": "https://cards.scryfall.io/normal/front/c/9/c92ffeae-6b51-4426-a080-b1b065b1290d.jpg?1783944383"
+    },
+    "colorIdentityOverride": [
+        "WHITE",
+        "BLUE",
+        "BLACK",
+        "RED",
+        "GREEN"
     ]
 }
 
@@ -1821,6 +1927,51 @@
     ]
 }
 
+// Pentad Prism
+{
+    "name": "Pentad Prism",
+    "manaCost": "{2}",
+    "typeLine": "Artifact",
+    "oracleText": "Sunburst (This artifact enters with a charge counter on it for each color of mana spent to cast it.)\nRemove a charge counter from this artifact: Add one mana of any color.",
+    "keywords": [
+        "SUNBURST"
+    ],
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Pentad Prism:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomRemoveCounters",
+                        "counterType": "CHARGE",
+                        "self": true
+                    }
+                },
+                "effect": "AddManaOfChoice",
+                "timing": "ManaAbility",
+                "isManaAbility": true
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "143",
+        "artist": "David Martin",
+        "imageUri": "https://cards.scryfall.io/normal/front/6/7/672b9b16-daef-44e6-9a3a-cfd9f3c78bc7.jpg?1783944376",
+        "rulings": [
+            {
+                "date": "2020-08-07",
+                "text": "Sunburst checks what mana was actually spent to cast the spell. If an effect allows you to spend mana \"as though it were mana\" of any color or type, that allows you to spend mana you couldn't otherwise spend, but it doesn't change what mana you spent to cast the spell."
+            },
+            {
+                "date": "2020-08-07",
+                "text": "Once Pentad Prism has run out of charge counters, it remains on the battlefield."
+            }
+        ]
+    },
+    "colorIdentityOverride": []
+}
+
 // Plasma Elemental
 {
     "name": "Plasma Elemental",
@@ -1883,6 +2034,60 @@
     },
     "colorIdentityOverride": [
         "BLUE"
+    ]
+}
+
+// Relentless Rats
+{
+    "name": "Relentless Rats",
+    "manaCost": "{1}{B}{B}",
+    "typeLine": "Creature — Rat",
+    "oracleText": "This creature gets +1/+1 for each other creature on the battlefield named Relentless Rats.\nA deck can have any number of cards named Relentless Rats.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "script": {
+        "staticAbilities": [
+            {
+                "type": "GrantDynamicStats",
+                "filter": {
+                    "baseFilter": "permanent",
+                    "scope": "Self"
+                },
+                "powerBonus": {
+                    "type": "AggregateBattlefield",
+                    "player": "Each",
+                    "filter": "creature name:Relentless Rats",
+                    "excludeSelf": true
+                },
+                "toughnessBonus": {
+                    "type": "AggregateBattlefield",
+                    "player": "Each",
+                    "filter": "creature name:Relentless Rats",
+                    "excludeSelf": true
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "58",
+        "rarity": "UNCOMMON",
+        "artist": "Thomas M. Baxa",
+        "imageUri": "https://cards.scryfall.io/normal/front/1/c/1c9caf97-75c6-4e12-8724-1abe32212bef.jpg?1783944397",
+        "rulings": [
+            {
+                "date": "2024-07-26",
+                "text": "Because damage remains marked on a creature until the damage is removed as the turn ends, nonlethal damage dealt to one Relentless Rats may become lethal if another Relentless Rats leaves the battlefield during that turn."
+            },
+            {
+                "date": "2024-07-26",
+                "text": "The last ability of Relentless Rats lets you ignore the \"four-of\" rule. It doesn't let you ignore format legality. For example, during a Bloomburrow Limited event, you can't add Relentless Rats from your personal collection."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "BLACK"
     ]
 }
 

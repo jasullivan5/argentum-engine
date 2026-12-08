@@ -257,6 +257,379 @@
     ]
 }
 
+// Arachnus Spinner
+{
+    "name": "Arachnus Spinner",
+    "manaCost": "{5}{G}",
+    "typeLine": "Creature — Spider",
+    "oracleText": "Reach\nTap an untapped Spider you control: Search your graveyard and/or library for a card named Arachnus Web and put it onto the battlefield attached to target creature. If you search your library this way, shuffle.",
+    "creatureStats": {
+        "power": 5,
+        "toughness": 7
+    },
+    "keywords": [
+        "REACH"
+    ],
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Arachnus Spinner:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomTapPermanents",
+                        "filter": "creature Spider"
+                    }
+                },
+                "effect": {
+                    "type": "ChooseAction",
+                    "choices": [
+                        {
+                            "label": "Search your graveyard and library",
+                            "effect": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromMultipleZones",
+                                            "zones": [
+                                                "Graveyard",
+                                                "Library"
+                                            ],
+                                            "filter": {
+                                                "cardPredicates": [
+                                                    {
+                                                        "type": "NameEquals",
+                                                        "name": "Arachnus Web"
+                                                    },
+                                                    {
+                                                        "type": "CouldAttachTo",
+                                                        "reference": {
+                                                            "type": "BoundVariable",
+                                                            "name": "t0"
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        },
+                                        "storeAs": "gathered0",
+                                        "search": true
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered0",
+                                        "selection": {
+                                            "type": "ChooseUpTo",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected1",
+                                        "prompt": "Choose an Arachnus Web to put onto the battlefield attached to the target creature"
+                                    },
+                                    {
+                                        "type": "MoveCollection",
+                                        "from": "selected1",
+                                        "destination": {
+                                            "type": "ToZone",
+                                            "zone": "Battlefield"
+                                        },
+                                        "attachTo": {
+                                            "type": "BoundVariable",
+                                            "name": "t0"
+                                        }
+                                    },
+                                    "ShuffleLibrary",
+                                    "EmitLibrarySearchedEvent"
+                                ]
+                            }
+                        },
+                        {
+                            "label": "Search your graveyard",
+                            "effect": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromMultipleZones",
+                                            "zones": [
+                                                "Graveyard"
+                                            ],
+                                            "filter": {
+                                                "cardPredicates": [
+                                                    {
+                                                        "type": "NameEquals",
+                                                        "name": "Arachnus Web"
+                                                    },
+                                                    {
+                                                        "type": "CouldAttachTo",
+                                                        "reference": {
+                                                            "type": "BoundVariable",
+                                                            "name": "t0"
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        },
+                                        "storeAs": "gathered0"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered0",
+                                        "selection": {
+                                            "type": "ChooseUpTo",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected1",
+                                        "prompt": "Choose an Arachnus Web to put onto the battlefield attached to the target creature"
+                                    },
+                                    {
+                                        "type": "MoveCollection",
+                                        "from": "selected1",
+                                        "destination": {
+                                            "type": "ToZone",
+                                            "zone": "Battlefield"
+                                        },
+                                        "attachTo": {
+                                            "type": "BoundVariable",
+                                            "name": "t0"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetObject",
+                        "filter": {
+                            "baseFilter": "creature"
+                        },
+                        "id": "t0"
+                    }
+                ],
+                "descriptionOverride": "Tap an untapped Spider you control: Search your graveyard and/or library for a card named Arachnus Web and put it onto the battlefield attached to target creature. If you search your library this way, shuffle."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "162",
+        "rarity": "RARE",
+        "artist": "Karl Kopinski",
+        "imageUri": "https://cards.scryfall.io/normal/front/2/3/23321b80-d7e7-48fd-985d-1e9dc3adcd35.jpg?1783941063",
+        "rulings": [
+            {
+                "date": "2017-03-14",
+                "text": "You can tap any untapped Spider you control, including one you haven't controlled continuously since the beginning of your most recent turn, to pay the cost of Arachnus Spinner's activated ability. You can even tap Arachnus Spinner itself to pay this cost."
+            },
+            {
+                "date": "2017-03-14",
+                "text": "If you choose to search your library this way, you don't have to find a card named Arachnus Web, even if one is there. You'll still shuffle your library after searching it."
+            },
+            {
+                "date": "2017-03-14",
+                "text": "You may search both your graveyard and your library, but you can find a maximum of one card named Arachnus Web."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "GREEN"
+    ]
+}
+
+// Arachnus Web
+{
+    "name": "Arachnus Web",
+    "manaCost": "{2}{G}",
+    "typeLine": "Enchantment — Aura",
+    "oracleText": "Enchant creature\nEnchanted creature can't attack or block, and its activated abilities can't be activated.\nAt the beginning of the end step, if enchanted creature's power is 4 or greater, destroy this Aura.",
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Arachnus Web:1",
+                "trigger": {
+                    "type": "StepEvent",
+                    "step": "END",
+                    "player": "Each"
+                },
+                "binding": "ANY",
+                "effect": {
+                    "type": "MoveToZone",
+                    "target": "Self",
+                    "destination": "Graveyard",
+                    "byDestruction": true
+                },
+                "interveningIf": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "EntityProperty",
+                        "entity": "EnchantedCreature",
+                        "numericProperty": "Power"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 4
+                    }
+                }
+            }
+        ],
+        "staticAbilities": [
+            {
+                "type": "CantAttack",
+                "filter": {
+                    "baseFilter": "permanent",
+                    "scope": "AttachedTo"
+                }
+            },
+            {
+                "type": "CantBlock",
+                "filter": {
+                    "baseFilter": "permanent",
+                    "scope": "AttachedTo"
+                }
+            },
+            {
+                "type": "PreventActivatedAbilities",
+                "filter": {
+                    "cardPredicates": [
+                        "IsPermanent"
+                    ],
+                    "statePredicates": [
+                        "IsAttachedToBySource"
+                    ]
+                }
+            }
+        ],
+        "auraTarget": {
+            "type": "TargetObject",
+            "filter": {
+                "baseFilter": "creature"
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "163",
+        "artist": "Karl Kopinski",
+        "imageUri": "https://cards.scryfall.io/normal/front/9/e/9e4900b0-f934-42d9-92fb-0bb16d2e8bb1.jpg?1783941063",
+        "rulings": [
+            {
+                "date": "2017-03-14",
+                "text": "Arachnus Web's triggered ability checks at the beginning of each end step, not just yours."
+            },
+            {
+                "date": "2017-03-14",
+                "text": "If the enchanted creature's power isn't 4 or greater when the end step begins, the last ability won't trigger at all."
+            },
+            {
+                "date": "2017-03-14",
+                "text": "If Arachnus Web's last ability triggers, but the enchanted creature's power is reduced to 3 or less before the ability resolves, the ability will have no effect. Arachnus Web won't be destroyed."
+            },
+            {
+                "date": "2017-03-14",
+                "text": "If Arachnus Web enters the battlefield attached to an attacking or blocking creature (due to Arachnus Spinner's ability, for example), that creature will continue to attack or block."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "GREEN"
+    ]
+}
+
+// Arbalest Elite
+{
+    "name": "Arbalest Elite",
+    "manaCost": "{2}{W}{W}",
+    "typeLine": "Creature — Human Archer",
+    "oracleText": "{2}{W}, {T}: This creature deals 3 damage to target attacking or blocking creature. This creature doesn't untap during your next untap step.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 3
+    },
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Arbalest Elite:1",
+                "cost": {
+                    "type": "CostComposite",
+                    "costs": [
+                        {
+                            "type": "CostAtomWrapper",
+                            "atom": {
+                                "type": "AtomMana",
+                                "cost": "{2}{W}"
+                            }
+                        },
+                        "CostTap"
+                    ]
+                },
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "DealDamage",
+                            "amount": {
+                                "type": "Fixed",
+                                "amount": 3
+                            },
+                            "target": {
+                                "type": "BoundVariable",
+                                "name": "t0"
+                            }
+                        },
+                        {
+                            "type": "GrantKeyword",
+                            "keyword": "DOESNT_UNTAP",
+                            "target": "Self",
+                            "duration": "UntilAfterAffectedControllersNextUntap"
+                        }
+                    ]
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetObject",
+                        "filter": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsCreature"
+                                ],
+                                "statePredicates": [
+                                    {
+                                        "type": "StateOr",
+                                        "predicates": [
+                                            "IsAttacking",
+                                            "IsBlocking"
+                                        ]
+                                    }
+                                ]
+                            }
+                        },
+                        "id": "t0"
+                    }
+                ],
+                "descriptionOverride": "{2}{W}, {T}: This creature deals 3 damage to target attacking or blocking creature. This creature doesn't untap during your next untap step."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "5",
+        "rarity": "UNCOMMON",
+        "artist": "Chris Rahn",
+        "flavorText": "There are few things as satisfying as a good, healthy thunk.",
+        "imageUri": "https://cards.scryfall.io/normal/front/0/9/094c839e-0aea-4754-af37-edf6292623e1.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
 // Armored Warhorse
 {
     "name": "Armored Warhorse",
@@ -274,6 +647,306 @@
     },
     "colorIdentityOverride": [
         "WHITE"
+    ]
+}
+
+// Aven Fleetwing
+{
+    "name": "Aven Fleetwing",
+    "manaCost": "{3}{U}",
+    "typeLine": "Creature — Bird Soldier",
+    "oracleText": "Flying\nHexproof (This creature can't be the target of spells or abilities your opponents control.)",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "keywords": [
+        "FLYING",
+        "HEXPROOF"
+    ],
+    "metadata": {
+        "collectorNumber": "44",
+        "artist": "Wayne Reynolds",
+        "flavorText": "\"It was too fast, even for our veteran archers. They might as well have been blowing it kisses.\"\n—Vulok, elvish archer",
+        "imageUri": "https://cards.scryfall.io/normal/front/5/7/57626fd2-d101-4e23-946f-8309c9676fe5.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Azure Mage
+{
+    "name": "Azure Mage",
+    "manaCost": "{1}{U}",
+    "typeLine": "Creature — Human Wizard",
+    "oracleText": "{3}{U}: Draw a card.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 1
+    },
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Azure Mage:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomMana",
+                        "cost": "{3}{U}"
+                    }
+                },
+                "effect": {
+                    "type": "DrawCards",
+                    "count": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                },
+                "descriptionOverride": "{3}{U}: Draw a card."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "45",
+        "rarity": "UNCOMMON",
+        "artist": "Izzy",
+        "flavorText": "\"We draw our power from the infinite ocean of the mind, where all manner of things can be conceived.\"\n—Azure creed",
+        "imageUri": "https://cards.scryfall.io/normal/front/a/4/a473897f-49eb-4e0f-a5b6-ea75e10be91a.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Benalish Veteran
+{
+    "name": "Benalish Veteran",
+    "manaCost": "{2}{W}",
+    "typeLine": "Creature — Human Soldier",
+    "oracleText": "Whenever this creature attacks, it gets +1/+1 until end of turn.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Benalish Veteran:1",
+                "trigger": "AttackEvent",
+                "effect": {
+                    "type": "ModifyStats",
+                    "powerModifier": {
+                        "type": "Fixed",
+                        "amount": 1
+                    },
+                    "toughnessModifier": {
+                        "type": "Fixed",
+                        "amount": 1
+                    },
+                    "target": "Self"
+                },
+                "descriptionOverride": "Whenever this creature attacks, it gets +1/+1 until end of turn."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "10",
+        "artist": "Steven Belledin",
+        "flavorText": "\"One day I will rest and join my comrades in the afterlife, but not while scum like you still sully this world.\"",
+        "imageUri": "https://cards.scryfall.io/normal/front/0/9/09a5603a-88c8-4b0c-b091-6d97e873859a.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Blood Ogre
+{
+    "name": "Blood Ogre",
+    "manaCost": "{2}{R}",
+    "typeLine": "Creature — Ogre Warrior",
+    "oracleText": "Bloodthirst 1 (If an opponent was dealt damage this turn, this creature enters with a +1/+1 counter on it.)\nFirst strike (This creature deals combat damage before creatures without first strike.)",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "keywords": [
+        "FIRST_STRIKE"
+    ],
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 1,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "122",
+        "artist": "Christopher Moeller",
+        "imageUri": "https://cards.scryfall.io/normal/front/b/8/b85ecba6-fc22-48c7-9f00-066cc1fce6b5.jpg?1783941075"
+    },
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
+// Bloodlord of Vaasgoth
+{
+    "name": "Bloodlord of Vaasgoth",
+    "manaCost": "{3}{B}{B}",
+    "typeLine": "Creature — Vampire Warrior",
+    "oracleText": "Bloodthirst 3 (If an opponent was dealt damage this turn, this creature enters with three +1/+1 counters on it.)\nFlying\nWhenever you cast a Vampire creature spell, it gains bloodthirst 3.",
+    "creatureStats": {
+        "power": 3,
+        "toughness": 3
+    },
+    "keywords": [
+        "FLYING"
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Bloodlord of Vaasgoth:1",
+                "trigger": {
+                    "type": "SpellCastEvent",
+                    "spellFilter": {
+                        "cardPredicates": [
+                            "IsCreature",
+                            {
+                                "type": "HasSubtype",
+                                "subtype": "Vampire"
+                            }
+                        ]
+                    }
+                },
+                "binding": "ANY",
+                "effect": {
+                    "type": "GrantReplacementEffect",
+                    "replacement": {
+                        "type": "EntersWithCounters",
+                        "count": 3,
+                        "selfOnly": true,
+                        "condition": {
+                            "type": "Compare",
+                            "left": {
+                                "type": "TurnTracking",
+                                "player": "EachOpponent",
+                                "tracker": "DAMAGE_RECEIVED"
+                            },
+                            "operator": "GTE",
+                            "right": {
+                                "type": "Fixed",
+                                "amount": 1
+                            }
+                        }
+                    },
+                    "target": "TriggeringEntity",
+                    "duration": "Permanent"
+                }
+            }
+        ],
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 3,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "82",
+        "rarity": "MYTHIC",
+        "artist": "Greg Staples",
+        "imageUri": "https://cards.scryfall.io/normal/front/1/2/125c5cff-d4e9-4655-9cc5-3ce21e577569.jpg?1783941086",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "Multiple instances of bloodthirst are cumulative. For example, if you control Bloodlord of Vaasgoth and cast a Vampire creature spell that already has bloodthirst 1, that Vampire will enter with four +1/+1 counters on it if an opponent has been dealt damage that turn."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "A creature spell like Phantasmal Image that may enter as a copy of a creature is not a Vampire creature spell, even if you intend on copying a Vampire creature when that creature enters."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "Vampire creatures you put directly onto the battlefield without casting them and Vampire creature tokens you put onto the battlefield will not gain bloodthirst 3 from Bloodlord of Vaasgoth."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
+// Bloodrage Vampire
+{
+    "name": "Bloodrage Vampire",
+    "manaCost": "{2}{B}",
+    "typeLine": "Creature — Vampire",
+    "oracleText": "Bloodthirst 1 (If an opponent was dealt damage this turn, this creature enters with a +1/+1 counter on it.)",
+    "creatureStats": {
+        "power": 3,
+        "toughness": 1
+    },
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 1,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "83",
+        "artist": "Steve Prescott",
+        "flavorText": "The most genteel facades hide the most abominable desires.",
+        "imageUri": "https://cards.scryfall.io/normal/front/a/0/a078e438-fcf9-4648-95dc-3d4037f9b561.jpg?1783941084"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
     ]
 }
 
@@ -366,6 +1039,297 @@
     "colorIdentityOverride": []
 }
 
+// Carnage Wurm
+{
+    "name": "Carnage Wurm",
+    "manaCost": "{6}{G}",
+    "typeLine": "Creature — Wurm",
+    "oracleText": "Bloodthirst 3 (If an opponent was dealt damage this turn, this creature enters with three +1/+1 counters on it.)\nTrample (This creature can deal excess combat damage to the player or planeswalker it's attacking.)",
+    "creatureStats": {
+        "power": 6,
+        "toughness": 6
+    },
+    "keywords": [
+        "TRAMPLE"
+    ],
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 3,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "168",
+        "rarity": "UNCOMMON",
+        "artist": "Dave Kendall",
+        "imageUri": "https://cards.scryfall.io/normal/front/c/0/c086eb41-3524-4815-97c9-761ba86a30b2.jpg?1783941062"
+    },
+    "colorIdentityOverride": [
+        "GREEN"
+    ]
+}
+
+// Chandra's Phoenix
+{
+    "name": "Chandra's Phoenix",
+    "manaCost": "{1}{R}{R}",
+    "typeLine": "Creature — Phoenix",
+    "oracleText": "Flying\nHaste (This creature can attack and {T} as soon as it comes under your control.)\nWhenever an opponent is dealt damage by a red instant or sorcery spell you control or by a red planeswalker you control, return this card from your graveyard to your hand.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "keywords": [
+        "FLYING",
+        "HASTE"
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Chandra's Phoenix:1",
+                "trigger": {
+                    "type": "DealsDamageEvent",
+                    "recipient": {
+                        "type": "RecipientPlayer",
+                        "player": "EachOpponent"
+                    },
+                    "sourceFilter": {
+                        "cardPredicates": [
+                            {
+                                "type": "Or",
+                                "predicates": [
+                                    {
+                                        "type": "And",
+                                        "predicates": [
+                                            {
+                                                "type": "Or",
+                                                "predicates": [
+                                                    "IsInstant",
+                                                    "IsSorcery"
+                                                ]
+                                            },
+                                            {
+                                                "type": "HasColor",
+                                                "color": "RED"
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "type": "And",
+                                        "predicates": [
+                                            "IsPlaneswalker",
+                                            {
+                                                "type": "HasColor",
+                                                "color": "RED"
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                },
+                "binding": "ANY",
+                "effect": {
+                    "type": "MoveToZone",
+                    "target": "Self",
+                    "destination": "Hand",
+                    "fromZone": "Graveyard"
+                },
+                "activeZones": [
+                    "Graveyard"
+                ],
+                "descriptionOverride": "Whenever an opponent is dealt damage by a red instant or sorcery spell you control or by a red planeswalker you control, return this card from your graveyard to your hand."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "126",
+        "rarity": "RARE",
+        "artist": "Aleksi Briclot",
+        "imageUri": "https://cards.scryfall.io/normal/front/e/8/e8371c83-d7c5-4432-8511-cb3c1dc7d59f.jpg?1783941073"
+    },
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
+// Chandra, the Firebrand
+{
+    "name": "Chandra, the Firebrand",
+    "manaCost": "{3}{R}",
+    "typeLine": "Legendary Planeswalker — Chandra",
+    "oracleText": "+1: Chandra deals 1 damage to any target.\n−2: When you next cast an instant or sorcery spell this turn, copy that spell. You may choose new targets for the copy.\n−6: Chandra deals 6 damage to each of up to six targets.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Chandra, the Firebrand:1",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": 1
+                },
+                "effect": {
+                    "type": "DealDamage",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 1
+                    },
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "AnyTarget",
+                        "id": "t0"
+                    }
+                ],
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true,
+                "descriptionOverride": "Chandra deals 1 damage to any target."
+            },
+            {
+                "id": "Chandra, the Firebrand:2",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": -2
+                },
+                "effect": "CopyNextSpellCast",
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true,
+                "descriptionOverride": "When you next cast an instant or sorcery spell this turn, copy that spell. You may choose new targets for the copy."
+            },
+            {
+                "id": "Chandra, the Firebrand:3",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": -6
+                },
+                "effect": {
+                    "type": "ForEach",
+                    "space": "IterationSpace.Targets",
+                    "body": {
+                        "type": "DealDamage",
+                        "amount": {
+                            "type": "Fixed",
+                            "amount": 6
+                        },
+                        "target": {
+                            "type": "ContextTarget",
+                            "index": 0
+                        }
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "AnyTarget",
+                        "count": 6,
+                        "minCount": 0,
+                        "optional": true
+                    }
+                ],
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true,
+                "descriptionOverride": "Chandra deals 6 damage to each of up to six targets."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "124",
+        "rarity": "MYTHIC",
+        "artist": "D. Alexander Gregory",
+        "imageUri": "https://cards.scryfall.io/normal/front/e/f/efb37556-186f-4660-8b75-c52ef16a6d8f.jpg?1783941073",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "Chandra's second ability creates a delayed triggered ability that will copy the next instant or sorcery spell you cast that turn, regardless of whether that spell has targets."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "The copy is created on the stack, so it's not \"cast.\" Abilities that trigger when a player casts a spell won't trigger."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "The copy will have the same targets as the spell it's copying unless you choose new ones. If the copied spell is modal, the copy has the same mode; if it has an X determined as it was cast, the copy has the same value of X."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "When you activate Chandra's last ability, you choose up to six targets. No damage is divided, and Chandra deals 6 damage to each target that is still legal when the ability resolves."
+            }
+        ]
+    },
+    "startingLoyalty": 3,
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
+// Chasm Drake
+{
+    "name": "Chasm Drake",
+    "manaCost": "{4}{U}",
+    "typeLine": "Creature — Drake",
+    "oracleText": "Flying\nWhenever this creature attacks, target creature you control gains flying until end of turn.",
+    "creatureStats": {
+        "power": 3,
+        "toughness": 3
+    },
+    "keywords": [
+        "FLYING"
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Chasm Drake:1",
+                "trigger": "AttackEvent",
+                "effect": {
+                    "type": "GrantKeyword",
+                    "keyword": "FLYING",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    }
+                },
+                "targetRequirement": {
+                    "type": "TargetObject",
+                    "filter": {
+                        "baseFilter": "creature ctrl:you"
+                    },
+                    "id": "t0"
+                },
+                "descriptionOverride": "Whenever this creature attacks, target creature you control gains flying until end of turn."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "48",
+        "artist": "Anthony Francisco",
+        "flavorText": "\"Once he's got you, hold on. Fall from a drake and you'll suffer much worse than a bruise.\"\n—Garl, drake trainer",
+        "imageUri": "https://cards.scryfall.io/normal/front/5/e/5e7e246d-92f8-4e6e-89fc-991b888fc1e8.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
 // Circle of Flame
 {
     "name": "Circle of Flame",
@@ -419,6 +1383,212 @@
     "colorIdentityOverride": [
         "RED"
     ]
+}
+
+// Crimson Mage
+{
+    "name": "Crimson Mage",
+    "manaCost": "{1}{R}",
+    "typeLine": "Creature — Human Shaman",
+    "oracleText": "{R}: Target creature you control gains haste until end of turn. (It can attack and {T} this turn.)",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 1
+    },
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Crimson Mage:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomMana",
+                        "cost": "{R}"
+                    }
+                },
+                "effect": {
+                    "type": "GrantKeyword",
+                    "keyword": "HASTE",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetObject",
+                        "filter": {
+                            "baseFilter": "creature ctrl:you"
+                        },
+                        "id": "t0"
+                    }
+                ],
+                "descriptionOverride": "{R}: Target creature you control gains haste until end of turn."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "129",
+        "rarity": "UNCOMMON",
+        "artist": "Izzy",
+        "flavorText": "\"We wield the fires of rage. War is our blood and destruction our birthright.\"\n—Crimson creed",
+        "imageUri": "https://cards.scryfall.io/normal/front/0/f/0f69ccfc-e2a9-40af-b8ab-85bffe62c0f4.jpg"
+    },
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
+// Crown of Empires
+{
+    "name": "Crown of Empires",
+    "manaCost": "{2}",
+    "typeLine": "Artifact",
+    "oracleText": "{3}, {T}: Tap target creature. Gain control of that creature instead if you control artifacts named Scepter of Empires and Throne of Empires.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Crown of Empires:1",
+                "cost": {
+                    "type": "CostComposite",
+                    "costs": [
+                        {
+                            "type": "CostAtomWrapper",
+                            "atom": {
+                                "type": "AtomMana",
+                                "cost": "{3}"
+                            }
+                        },
+                        "CostTap"
+                    ]
+                },
+                "effect": {
+                    "type": "Gated",
+                    "gate": {
+                        "type": "Gate.WhenCondition",
+                        "condition": {
+                            "type": "All",
+                            "conditions": [
+                                {
+                                    "type": "Exists",
+                                    "player": "You",
+                                    "zone": "Battlefield",
+                                    "filter": {
+                                        "cardPredicates": [
+                                            "IsArtifact",
+                                            {
+                                                "type": "NameEquals",
+                                                "name": "Scepter of Empires"
+                                            }
+                                        ]
+                                    }
+                                },
+                                {
+                                    "type": "Exists",
+                                    "player": "You",
+                                    "zone": "Battlefield",
+                                    "filter": {
+                                        "cardPredicates": [
+                                            "IsArtifact",
+                                            {
+                                                "type": "NameEquals",
+                                                "name": "Throne of Empires"
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "then": {
+                        "type": "GainControl",
+                        "target": {
+                            "type": "BoundVariable",
+                            "name": "t0"
+                        }
+                    },
+                    "otherwise": {
+                        "type": "TapUntap",
+                        "target": {
+                            "type": "BoundVariable",
+                            "name": "t0"
+                        }
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetObject",
+                        "filter": {
+                            "baseFilter": "creature"
+                        },
+                        "id": "t0"
+                    }
+                ]
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "203",
+        "rarity": "UNCOMMON",
+        "artist": "John Avon",
+        "flavorText": "\"With this crown, assert your authority.\"\n—Crown inscription",
+        "imageUri": "https://cards.scryfall.io/normal/front/d/4/d4e36991-7b9f-4cc7-8da2-55b8baf19d70.jpg?1783941052",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "Whether or not you control the correct artifacts is determined when the ability resolves."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If any of the named cards stops being an artifact, it won't be considered by these abilities."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If you control artifacts named Scepter of Empires and Throne of Empires, the targeted creature won't be tapped. You'll just gain control of it."
+            }
+        ]
+    },
+    "colorIdentityOverride": []
+}
+
+// Crumbling Colossus
+{
+    "name": "Crumbling Colossus",
+    "manaCost": "{5}",
+    "typeLine": "Artifact Creature — Golem",
+    "oracleText": "Trample\nWhen this creature attacks, sacrifice it at end of combat.",
+    "creatureStats": {
+        "power": 7,
+        "toughness": 4
+    },
+    "keywords": [
+        "TRAMPLE"
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Crumbling Colossus:1",
+                "trigger": "AttackEvent",
+                "effect": {
+                    "type": "CreateDelayedTrigger",
+                    "step": "END_COMBAT",
+                    "effect": "SacrificeSelf"
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "204",
+        "rarity": "UNCOMMON",
+        "artist": "Michael C. Hayes",
+        "imageUri": "https://cards.scryfall.io/normal/front/b/0/b09afa3b-c172-4cd7-b605-bacbfbd07c24.jpg?1783941053",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "If another player controls Crumbling Colossus when its ability tries to resolve, you'll be unable to sacrifice it. It will simply remain on the battlefield."
+            }
+        ]
+    }
 }
 
 // Dark Favor
@@ -569,6 +1739,368 @@
     ]
 }
 
+// Doubling Chant
+{
+    "name": "Doubling Chant",
+    "manaCost": "{5}{G}",
+    "typeLine": "Sorcery",
+    "oracleText": "For each creature you control, you may search your library for a creature card with the same name as that creature. Put those cards onto the battlefield, then shuffle.",
+    "script": {
+        "spellEffect": {
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "ForEach",
+                    "space": {
+                        "type": "IterationSpace.Group",
+                        "filter": {
+                            "baseFilter": "creature ctrl:you"
+                        }
+                    },
+                    "body": {
+                        "type": "Gated",
+                        "gate": {
+                            "type": "Gate.MayDecide",
+                            "prompt": "Search your library for a creature card with the same name as this creature?"
+                        },
+                        "then": {
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "GatherCards",
+                                    "source": {
+                                        "type": "FromZone",
+                                        "zone": "Library",
+                                        "filter": {
+                                            "cardPredicates": [
+                                                "IsCreature",
+                                                {
+                                                    "type": "SharesNameWith",
+                                                    "entity": "IterationEntity"
+                                                }
+                                            ]
+                                        }
+                                    },
+                                    "storeAs": "gathered2",
+                                    "search": true
+                                },
+                                {
+                                    "type": "FilterCollection",
+                                    "from": "gathered2",
+                                    "collectionFilter": {
+                                        "type": "ExcludeOtherCollection",
+                                        "otherCollectionName": "collected1"
+                                    },
+                                    "storeMatching": "matching3"
+                                },
+                                {
+                                    "type": "SelectFromCollection",
+                                    "from": "matching3",
+                                    "selection": {
+                                        "type": "ChooseUpTo",
+                                        "count": {
+                                            "type": "Fixed",
+                                            "amount": 1
+                                        }
+                                    },
+                                    "storeSelected": "selected4",
+                                    "prompt": "Search for a creature card with the same name"
+                                },
+                                "EmitLibrarySearchedEvent"
+                            ]
+                        }
+                    },
+                    "collectCollections": {
+                        "selected4": "collected1"
+                    }
+                },
+                {
+                    "type": "MoveCollection",
+                    "from": "collected1",
+                    "destination": {
+                        "type": "ToZone",
+                        "zone": "Battlefield"
+                    }
+                },
+                "ShuffleLibrary"
+            ]
+        }
+    },
+    "metadata": {
+        "collectorNumber": "170",
+        "rarity": "RARE",
+        "artist": "Wayne England",
+        "flavorText": "What's scarier than one of every beast in the forest?",
+        "imageUri": "https://cards.scryfall.io/normal/front/f/7/f71dc232-9b7e-4c0e-ac05-8e48b4936aa9.jpg?1783941065",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "The cards you find in your library must be creature cards. For example, you can't put a land card onto the battlefield even if it has the same name as a land you control that's also a creature (perhaps because of an ability of that land)."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If you control a creature whose name has been changed by an effect (for example, a Clone that's copying another creature), you'll search for a card with the new name, not one with the original name."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If you control no creatures when Doubling Chant resolves, you may still search your library and you must shuffle your library."
+            }
+        ]
+    }
+}
+
+// Drifting Shade
+{
+    "name": "Drifting Shade",
+    "manaCost": "{3}{B}",
+    "typeLine": "Creature — Shade",
+    "oracleText": "Flying\n{B}: This creature gets +1/+1 until end of turn.",
+    "creatureStats": {
+        "power": 1,
+        "toughness": 1
+    },
+    "keywords": [
+        "FLYING"
+    ],
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Drifting Shade:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomMana",
+                        "cost": "{B}"
+                    }
+                },
+                "effect": {
+                    "type": "ModifyStats",
+                    "powerModifier": {
+                        "type": "Fixed",
+                        "amount": 1
+                    },
+                    "toughnessModifier": {
+                        "type": "Fixed",
+                        "amount": 1
+                    },
+                    "target": "Self"
+                },
+                "descriptionOverride": "{B}: This creature gets +1/+1 until end of turn."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "96",
+        "artist": "Tomasz Jedruszek",
+        "flavorText": "It stalks the fens by the light of the full moon, gathering shadows as it floats among them.",
+        "imageUri": "https://cards.scryfall.io/normal/front/0/0/00dcb25e-764b-47d6-bec4-225aaace77b0.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
+// Druidic Satchel
+{
+    "name": "Druidic Satchel",
+    "manaCost": "{3}",
+    "typeLine": "Artifact",
+    "oracleText": "{2}, {T}: Reveal the top card of your library. If it's a creature card, create a 1/1 green Saproling creature token. If it's a land card, put that card onto the battlefield under your control. If it's a noncreature, nonland card, you gain 2 life.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Druidic Satchel:1",
+                "cost": {
+                    "type": "CostComposite",
+                    "costs": [
+                        {
+                            "type": "CostAtomWrapper",
+                            "atom": {
+                                "type": "AtomMana",
+                                "cost": "{2}"
+                            }
+                        },
+                        "CostTap"
+                    ]
+                },
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "GatherCards",
+                            "source": {
+                                "type": "TopOfLibrary",
+                                "count": {
+                                    "type": "Fixed",
+                                    "amount": 1
+                                }
+                            },
+                            "storeAs": "gathered0",
+                            "revealed": true
+                        },
+                        {
+                            "type": "Gated",
+                            "gate": {
+                                "type": "Gate.WhenCondition",
+                                "condition": {
+                                    "type": "CollectionContainsMatch",
+                                    "collection": "gathered0",
+                                    "filter": "creature"
+                                }
+                            },
+                            "then": {
+                                "type": "CreateToken",
+                                "power": 1,
+                                "toughness": 1,
+                                "colors": [
+                                    "GREEN"
+                                ],
+                                "creatureTypes": [
+                                    "Saproling"
+                                ]
+                            }
+                        },
+                        {
+                            "type": "Gated",
+                            "gate": {
+                                "type": "Gate.WhenCondition",
+                                "condition": {
+                                    "type": "CollectionContainsMatch",
+                                    "collection": "gathered0",
+                                    "filter": "noncreature nonland"
+                                }
+                            },
+                            "then": {
+                                "type": "GainLife",
+                                "amount": {
+                                    "type": "Fixed",
+                                    "amount": 2
+                                }
+                            }
+                        },
+                        {
+                            "type": "FilterCollection",
+                            "from": "gathered0",
+                            "filter": "land",
+                            "storeMatching": "matching3"
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "matching3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Battlefield"
+                            }
+                        }
+                    ]
+                },
+                "descriptionOverride": "{2}, {T}: Reveal the top card of your library. If it's a creature card, create a 1/1 green Saproling creature token. If it's a land card, put that card onto the battlefield under your control. If it's a noncreature, nonland card, you gain 2 life."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "207",
+        "rarity": "RARE",
+        "artist": "Matt Stewart",
+        "imageUri": "https://cards.scryfall.io/normal/front/f/d/fddb054f-0617-4afb-8ed1-a067f234f8e7.jpg?1783941050",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "If the revealed card is both a creature and a land (such as Dryad Arbor), you'll put a Saproling creature token and that card onto the battlefield."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If the card is not a land card, it will remain on top of your library."
+            }
+        ]
+    }
+}
+
+// Dungrove Elder
+{
+    "name": "Dungrove Elder",
+    "manaCost": "{2}{G}",
+    "typeLine": "Creature — Treefolk",
+    "oracleText": "Hexproof (This creature can't be the target of spells or abilities your opponents control.)\nDungrove Elder's power and toughness are each equal to the number of Forests you control.",
+    "creatureStats": {
+        "power": {
+            "type": "Dynamic",
+            "source": {
+                "type": "AggregateBattlefield",
+                "player": "You",
+                "filter": "land Forest"
+            }
+        },
+        "toughness": {
+            "type": "Dynamic",
+            "source": {
+                "type": "AggregateBattlefield",
+                "player": "You",
+                "filter": "land Forest"
+            }
+        }
+    },
+    "keywords": [
+        "HEXPROOF"
+    ],
+    "metadata": {
+        "collectorNumber": "171",
+        "rarity": "RARE",
+        "artist": "Matt Stewart",
+        "flavorText": "All the trees of the forest are his army, and every leaf his shield.",
+        "imageUri": "https://cards.scryfall.io/normal/front/b/8/b8b4ebbf-1613-42a0-97ff-2f36dc8d984a.jpg"
+    },
+    "colorIdentityOverride": [
+        "GREEN"
+    ]
+}
+
+// Duskhunter Bat
+{
+    "name": "Duskhunter Bat",
+    "manaCost": "{1}{B}",
+    "typeLine": "Creature — Bat",
+    "oracleText": "Bloodthirst 1 (If an opponent was dealt damage this turn, this creature enters with a +1/+1 counter on it.)\nFlying",
+    "creatureStats": {
+        "power": 1,
+        "toughness": 1
+    },
+    "keywords": [
+        "FLYING"
+    ],
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 1,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "97",
+        "artist": "Jesper Ejsing",
+        "flavorText": "The swamps go silent at its approach, but it still hears the heartbeat of the prey within.",
+        "imageUri": "https://cards.scryfall.io/normal/front/4/5/4560ee1a-1076-4ec5-a177-55ffe12e2165.jpg?1783941081"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
 // Frost Breath
 {
     "name": "Frost Breath",
@@ -627,6 +2159,251 @@
     },
     "colorIdentityOverride": [
         "BLUE"
+    ]
+}
+
+// Furyborn Hellkite
+{
+    "name": "Furyborn Hellkite",
+    "manaCost": "{4}{R}{R}{R}",
+    "typeLine": "Creature — Dragon",
+    "oracleText": "Bloodthirst 6 (If an opponent was dealt damage this turn, this creature enters with six +1/+1 counters on it.)\nFlying",
+    "creatureStats": {
+        "power": 6,
+        "toughness": 6
+    },
+    "keywords": [
+        "FLYING"
+    ],
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 6,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "135",
+        "rarity": "MYTHIC",
+        "artist": "Brad Rigney",
+        "flavorText": "\"Careful. A drop of blood here means death for us all.\"\n—Kalek, mountain guide",
+        "imageUri": "https://cards.scryfall.io/normal/front/b/5/b5b735e5-da9d-4740-acff-aac9dd24334c.jpg?1783941071"
+    },
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
+// Garruk's Horde
+{
+    "name": "Garruk's Horde",
+    "manaCost": "{5}{G}{G}",
+    "typeLine": "Creature — Beast",
+    "oracleText": "Trample\nPlay with the top card of your library revealed.\nYou may cast creature spells from the top of your library. (Do this only any time you could cast that creature spell. You still pay the spell's costs.)",
+    "creatureStats": {
+        "power": 7,
+        "toughness": 7
+    },
+    "keywords": [
+        "TRAMPLE"
+    ],
+    "script": {
+        "staticAbilities": [
+            "RevealTopOfLibrary",
+            {
+                "type": "CastSpellTypesFromTopOfLibrary",
+                "filter": "creature"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "176",
+        "rarity": "RARE",
+        "artist": "Steve Prescott",
+        "imageUri": "https://cards.scryfall.io/normal/front/5/6/563c6959-9131-40a6-97ec-12baf6fb7ca0.jpg?1783941059",
+        "rulings": [
+            {
+                "date": "2013-04-15",
+                "text": "The top card of your library isn't in your hand, so you can't suspend it, cycle it, discard it, or activate any of its activated abilities."
+            },
+            {
+                "date": "2013-04-15",
+                "text": "If the top card of your library changes while you're casting a spell, playing a land, or activating an ability, the new top card won't be revealed until you finish doing so."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "Normally, Garruk's Horde allows you to cast the top card of your library if it's a creature card, it's your main phase, and the stack is empty. If that creature card has flash, you'll be able to cast it at the time you could cast an instant, even on an opponent's turn."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "You'll still pay all costs for that spell, including additional costs. You may also pay alternative costs."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If the top card of your library is Dryad Arbor (the only card that's both a creature and a land), you can't play it this way. Dryad Arbor can't be cast as a spell."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "GREEN"
+    ]
+}
+
+// Garruk, Primal Hunter
+{
+    "name": "Garruk, Primal Hunter",
+    "manaCost": "{2}{G}{G}{G}",
+    "typeLine": "Legendary Planeswalker — Garruk",
+    "oracleText": "+1: Create a 3/3 green Beast creature token.\n−3: Draw cards equal to the greatest power among creatures you control.\n−6: Create a 6/6 green Wurm creature token for each land you control.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Garruk, Primal Hunter:1",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": 1
+                },
+                "effect": {
+                    "type": "CreateToken",
+                    "power": 3,
+                    "toughness": 3,
+                    "colors": [
+                        "GREEN"
+                    ],
+                    "creatureTypes": [
+                        "Beast"
+                    ],
+                    "imageUri": "https://cards.scryfall.io/normal/front/3/b/3bb48d4f-e39f-4d51-9bb1-efca7dbfdc83.jpg?1783941037"
+                },
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true
+            },
+            {
+                "id": "Garruk, Primal Hunter:2",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": -3
+                },
+                "effect": {
+                    "type": "DrawCards",
+                    "count": {
+                        "type": "AggregateBattlefield",
+                        "player": "You",
+                        "filter": "creature",
+                        "aggregation": "MAX",
+                        "property": "POWER"
+                    }
+                },
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true
+            },
+            {
+                "id": "Garruk, Primal Hunter:3",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": -6
+                },
+                "effect": {
+                    "type": "CreateToken",
+                    "count": {
+                        "type": "AggregateBattlefield",
+                        "player": "You",
+                        "filter": "land"
+                    },
+                    "power": 6,
+                    "toughness": 6,
+                    "colors": [
+                        "GREEN"
+                    ],
+                    "creatureTypes": [
+                        "Wurm"
+                    ],
+                    "imageUri": "https://cards.scryfall.io/normal/front/8/4/84dc847c-7a37-4c7f-b02c-30b3e4c91fb6.jpg?1783941037"
+                },
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "174",
+        "rarity": "MYTHIC",
+        "artist": "D. Alexander Gregory",
+        "imageUri": "https://cards.scryfall.io/normal/front/8/2/82d586bf-bed3-4390-b81d-d101c2ae524c.jpg?1783941060",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "For Garruk's second ability, the greatest power among creatures you control is determined when that ability begins resolving."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If the greatest power among creatures you control is 0 or less, you'll draw no cards. You won't discard any cards this way."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "For Garruk's third ability, the number of Wurm tokens you put onto the battlefield is determined when that ability begins resolving."
+            }
+        ]
+    },
+    "startingLoyalty": 3,
+    "colorIdentityOverride": [
+        "GREEN"
+    ]
+}
+
+// Gideon's Avenger
+{
+    "name": "Gideon's Avenger",
+    "manaCost": "{1}{W}{W}",
+    "typeLine": "Creature — Human Soldier",
+    "oracleText": "Whenever a creature an opponent controls becomes tapped, put a +1/+1 counter on this creature.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Gideon's Avenger:1",
+                "trigger": {
+                    "type": "TapEvent",
+                    "filter": "creature ctrl:opponent"
+                },
+                "binding": "ANY",
+                "effect": {
+                    "type": "AddCounters",
+                    "counterType": "PLUS_ONE_PLUS_ONE",
+                    "count": 1,
+                    "target": "Self"
+                },
+                "descriptionOverride": "Whenever a creature an opponent controls becomes tapped, put a +1/+1 counter on this creature."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "17",
+        "rarity": "RARE",
+        "artist": "Randy Gallegos",
+        "flavorText": "\"The good don't sit and wait for the evil to act. They prepare to defend. They prepare to punish.\"",
+        "imageUri": "https://cards.scryfall.io/normal/front/b/b/bb0a0d33-8862-433b-a078-82472e5f9af0.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
     ]
 }
 
@@ -711,6 +2488,73 @@
     ]
 }
 
+// Goblin Bangchuckers
+{
+    "name": "Goblin Bangchuckers",
+    "manaCost": "{2}{R}{R}",
+    "typeLine": "Creature — Goblin Warrior",
+    "oracleText": "{T}: Flip a coin. If you win the flip, this creature deals 2 damage to any target. If you lose the flip, this creature deals 2 damage to itself.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Goblin Bangchuckers:1",
+                "cost": "CostTap",
+                "effect": {
+                    "type": "FlipCoin",
+                    "wonEffect": {
+                        "type": "DealDamage",
+                        "amount": {
+                            "type": "Fixed",
+                            "amount": 2
+                        },
+                        "target": {
+                            "type": "BoundVariable",
+                            "name": "t0"
+                        }
+                    },
+                    "lostEffect": {
+                        "type": "DealDamage",
+                        "amount": {
+                            "type": "Fixed",
+                            "amount": 2
+                        },
+                        "target": "Self"
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "AnyTarget",
+                        "id": "t0"
+                    }
+                ]
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "137",
+        "rarity": "UNCOMMON",
+        "artist": "Wayne Reynolds",
+        "imageUri": "https://cards.scryfall.io/normal/front/b/5/b56ddad0-23ea-4139-a200-c76c9c46e8c5.jpg?1783941070",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "You choose the target when you activate the ability. You don't flip the coin until the ability resolves. Players may respond to the ability, but they won't know the results of the coin flip."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If the permanent or player is an illegal target when Goblin Bangchuckers' ability tries to resolve, it won't resolve and none of its effects will happen. You won't flip a coin and no damage will be dealt."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
 // Goblin Fireslinger
 {
     "name": "Goblin Fireslinger",
@@ -751,6 +2595,49 @@
         "artist": "Pete Venters",
         "flavorText": "A rock between your eyes hurts. A burning rock between your eyes ruins your whole day.",
         "imageUri": "https://cards.scryfall.io/normal/front/3/c/3c11db78-f506-4af2-a7be-c7ac2c0ffcf3.jpg?1783941070"
+    },
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
+// Gorehorn Minotaurs
+{
+    "name": "Gorehorn Minotaurs",
+    "manaCost": "{2}{R}{R}",
+    "typeLine": "Creature — Minotaur Warrior",
+    "oracleText": "Bloodthirst 2 (If an opponent was dealt damage this turn, this creature enters with two +1/+1 counters on it.)",
+    "creatureStats": {
+        "power": 3,
+        "toughness": 3
+    },
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 2,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "144",
+        "artist": "Wayne Reynolds",
+        "flavorText": "Some of the eleven minotaur clans of Mirtiin are expert crafters and learned philosophers. Others just like to hit stuff.",
+        "imageUri": "https://cards.scryfall.io/normal/front/1/0/1087e015-a3c4-4207-8285-5bda6bb50e52.jpg?1783941068"
     },
     "colorIdentityOverride": [
         "RED"
@@ -805,6 +2692,257 @@
     },
     "colorIdentityOverride": [
         "WHITE"
+    ]
+}
+
+// Greatsword
+{
+    "name": "Greatsword",
+    "manaCost": "{3}",
+    "typeLine": "Artifact — Equipment",
+    "oracleText": "Equipped creature gets +3/+0.\nEquip {3} ({3}: Attach to target creature you control. Equip only as a sorcery.)",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Greatsword:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomMana",
+                        "cost": "{3}"
+                    }
+                },
+                "effect": {
+                    "type": "AttachEquipment",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "creature you control"
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetObject",
+                        "filter": {
+                            "baseFilter": "creature ctrl:you"
+                        },
+                        "id": "creature you control"
+                    }
+                ],
+                "timing": "SorcerySpeed",
+                "isEquipAbility": true
+            }
+        ],
+        "staticAbilities": [
+            {
+                "type": "ModifyStats",
+                "powerBonus": 3,
+                "toughnessBonus": 0
+            }
+        ]
+    },
+    "equipCost": "{3}",
+    "metadata": {
+        "collectorNumber": "209",
+        "rarity": "UNCOMMON",
+        "artist": "Nic Klein",
+        "flavorText": "The only blow that matters is the killing blow.",
+        "imageUri": "https://cards.scryfall.io/normal/front/6/3/63b4041d-7c95-4cb9-a18b-6568db05942b.jpg"
+    },
+    "colorIdentityOverride": []
+}
+
+// Griffin Rider
+{
+    "name": "Griffin Rider",
+    "manaCost": "{1}{W}",
+    "typeLine": "Creature — Human Knight",
+    "oracleText": "As long as you control a Griffin creature, this creature gets +3/+3 and has flying.",
+    "creatureStats": {
+        "power": 1,
+        "toughness": 1
+    },
+    "script": {
+        "staticAbilities": [
+            {
+                "type": "ConditionalStaticAbility",
+                "ability": {
+                    "type": "ModifyStats",
+                    "powerBonus": 3,
+                    "toughnessBonus": 3,
+                    "filter": {
+                        "baseFilter": "permanent",
+                        "scope": "Self"
+                    }
+                },
+                "condition": {
+                    "type": "Exists",
+                    "player": "You",
+                    "zone": "Battlefield",
+                    "filter": "creature Griffin"
+                }
+            },
+            {
+                "type": "ConditionalStaticAbility",
+                "ability": {
+                    "type": "GrantKeyword",
+                    "keyword": "FLYING",
+                    "filter": {
+                        "baseFilter": "permanent",
+                        "scope": "Self"
+                    }
+                },
+                "condition": {
+                    "type": "Exists",
+                    "player": "You",
+                    "zone": "Battlefield",
+                    "filter": "creature Griffin"
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "20",
+        "artist": "Steve Prescott",
+        "flavorText": "After fighting alongside the griffin riders, older knights of Thune learned to admire a mount that could rip an enemy to shreds in seconds.",
+        "imageUri": "https://cards.scryfall.io/normal/front/3/f/3f1a5517-e442-4fbc-b8c3-fea28e5e44d2.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Guardians' Pledge
+{
+    "name": "Guardians' Pledge",
+    "manaCost": "{1}{W}{W}",
+    "typeLine": "Instant",
+    "oracleText": "White creatures you control get +2/+2 until end of turn.",
+    "script": {
+        "spellEffect": {
+            "type": "ForEach",
+            "space": {
+                "type": "IterationSpace.Group",
+                "filter": {
+                    "baseFilter": "creature white ctrl:you"
+                }
+            },
+            "body": {
+                "type": "ModifyStats",
+                "powerModifier": {
+                    "type": "Fixed",
+                    "amount": 2
+                },
+                "toughnessModifier": {
+                    "type": "Fixed",
+                    "amount": 2
+                },
+                "target": "IterationEntity"
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "22",
+        "artist": "Christopher Moeller",
+        "flavorText": "A dozen fighting for each other are worth a thousand fighting for themselves.",
+        "imageUri": "https://cards.scryfall.io/normal/front/e/7/e7e6105c-8633-46f7-a7ca-2a5c36c6d548.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Hideous Visage
+{
+    "name": "Hideous Visage",
+    "manaCost": "{2}{B}",
+    "typeLine": "Sorcery",
+    "oracleText": "Creatures you control gain intimidate until end of turn. (Each of those creatures can't be blocked except by artifact creatures and/or creatures that share a color with it.)",
+    "script": {
+        "spellEffect": {
+            "type": "ForEach",
+            "space": {
+                "type": "IterationSpace.Group",
+                "filter": {
+                    "baseFilter": "creature ctrl:you"
+                }
+            },
+            "body": {
+                "type": "GrantKeyword",
+                "keyword": "INTIMIDATE",
+                "target": "IterationEntity"
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "100",
+        "artist": "Nils Hamm",
+        "flavorText": "\"Seeing you cower before me is its own reward.\"",
+        "imageUri": "https://cards.scryfall.io/normal/front/2/5/25925751-b6cb-45a3-915f-d5ec3edcda78.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
+// Hunter's Insight
+{
+    "name": "Hunter's Insight",
+    "manaCost": "{2}{G}",
+    "typeLine": "Instant",
+    "oracleText": "Choose target creature you control. Whenever that creature deals combat damage to a player or planeswalker this turn, draw that many cards.",
+    "script": {
+        "spellEffect": {
+            "type": "CreateDelayedTrigger",
+            "effect": {
+                "type": "DrawCards",
+                "count": {
+                    "type": "ContextProperty",
+                    "key": "TRIGGER_DAMAGE_AMOUNT"
+                }
+            },
+            "trigger": {
+                "event": {
+                    "type": "DealsDamageEvent",
+                    "damageType": "DamageCombat",
+                    "recipient": {
+                        "type": "RecipientAnyOf",
+                        "options": [
+                            {
+                                "type": "RecipientPlayer",
+                                "player": "Any"
+                            },
+                            {
+                                "type": "RecipientObject",
+                                "filter": "planeswalker"
+                            }
+                        ]
+                    }
+                }
+            },
+            "watchedTarget": {
+                "type": "BoundVariable",
+                "name": "t0"
+            }
+        },
+        "targetRequirements": [
+            {
+                "type": "TargetObject",
+                "filter": {
+                    "baseFilter": "creature ctrl:you"
+                },
+                "id": "t0"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "180",
+        "rarity": "UNCOMMON",
+        "artist": "Terese Nielsen",
+        "flavorText": "\"The predator knows the true way of the world. Life is conflict. Only the strong survive.\"\n—Garruk Wildspeaker",
+        "imageUri": "https://cards.scryfall.io/normal/front/e/4/e4044a9f-43bd-4c32-9d53-29a27ad9be80.jpg?1783941059"
+    },
+    "colorIdentityOverride": [
+        "GREEN"
     ]
 }
 
@@ -916,6 +3054,170 @@
     ]
 }
 
+// Jace, Memory Adept
+{
+    "name": "Jace, Memory Adept",
+    "manaCost": "{3}{U}{U}",
+    "typeLine": "Legendary Planeswalker — Jace",
+    "oracleText": "+1: Draw a card. Target player mills a card.\n0: Target player mills ten cards.\n−7: Any number of target players each draw twenty cards.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Jace, Memory Adept:1",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": 1
+                },
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "DrawCards",
+                            "count": {
+                                "type": "Fixed",
+                                "amount": 1
+                            }
+                        },
+                        {
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "GatherCards",
+                                    "source": {
+                                        "type": "TopOfLibrary",
+                                        "count": {
+                                            "type": "Fixed",
+                                            "amount": 1
+                                        },
+                                        "player": {
+                                            "type": "BoundVariable",
+                                            "name": "t0"
+                                        },
+                                        "isMill": true
+                                    },
+                                    "storeAs": "milled"
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "milled",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard",
+                                        "player": {
+                                            "type": "BoundVariable",
+                                            "name": "t0"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetPlayer",
+                        "id": "t0"
+                    }
+                ],
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true
+            },
+            {
+                "id": "Jace, Memory Adept:2",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": 0
+                },
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "GatherCards",
+                            "source": {
+                                "type": "TopOfLibrary",
+                                "count": {
+                                    "type": "Fixed",
+                                    "amount": 10
+                                },
+                                "player": {
+                                    "type": "BoundVariable",
+                                    "name": "t1"
+                                },
+                                "isMill": true
+                            },
+                            "storeAs": "milled"
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "milled",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard",
+                                "player": {
+                                    "type": "BoundVariable",
+                                    "name": "t1"
+                                }
+                            }
+                        }
+                    ]
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetPlayer",
+                        "id": "t1"
+                    }
+                ],
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true
+            },
+            {
+                "id": "Jace, Memory Adept:3",
+                "cost": {
+                    "type": "CostLoyalty",
+                    "change": -7
+                },
+                "effect": {
+                    "type": "ForEach",
+                    "space": "IterationSpace.Targets",
+                    "body": {
+                        "type": "DrawCards",
+                        "count": {
+                            "type": "Fixed",
+                            "amount": 20
+                        },
+                        "target": {
+                            "type": "PlayerRef",
+                            "player": {
+                                "type": "ContextPlayer",
+                                "index": 0
+                            }
+                        }
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetPlayer",
+                        "unlimited": true,
+                        "id": "t2"
+                    }
+                ],
+                "timing": "SorcerySpeed",
+                "isPlaneswalkerAbility": true
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "58",
+        "rarity": "MYTHIC",
+        "artist": "D. Alexander Gregory",
+        "imageUri": "https://cards.scryfall.io/normal/front/f/3/f3f2a5b6-c26c-4355-b760-d87f074a4921.jpg?1783941097"
+    },
+    "startingLoyalty": 4,
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
 // Jade Mage
 {
     "name": "Jade Mage",
@@ -963,6 +3265,62 @@
     ]
 }
 
+// Kite Shield
+{
+    "name": "Kite Shield",
+    "manaCost": "{0}",
+    "typeLine": "Artifact — Equipment",
+    "oracleText": "Equipped creature gets +0/+3.\nEquip {3} ({3}: Attach to target creature you control. Equip only as a sorcery.)",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Kite Shield:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomMana",
+                        "cost": "{3}"
+                    }
+                },
+                "effect": {
+                    "type": "AttachEquipment",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "creature you control"
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetObject",
+                        "filter": {
+                            "baseFilter": "creature ctrl:you"
+                        },
+                        "id": "creature you control"
+                    }
+                ],
+                "timing": "SorcerySpeed",
+                "isEquipAbility": true
+            }
+        ],
+        "staticAbilities": [
+            {
+                "type": "ModifyStats",
+                "powerBonus": 0,
+                "toughnessBonus": 3
+            }
+        ]
+    },
+    "equipCost": "{3}",
+    "metadata": {
+        "collectorNumber": "210",
+        "rarity": "UNCOMMON",
+        "artist": "Jim Pavelec",
+        "flavorText": "\"To my sword I owe my glory, but to my shield I owe my life.\"\n—Sarlena, paladin of the Northern Verge",
+        "imageUri": "https://cards.scryfall.io/normal/front/1/a/1a00d1e1-aaa4-4f4d-a887-1e477820d2c6.jpg"
+    },
+    "colorIdentityOverride": []
+}
+
 // Lord of the Unreal
 {
     "name": "Lord of the Unreal",
@@ -1004,6 +3362,51 @@
     ]
 }
 
+// Lurking Crocodile
+{
+    "name": "Lurking Crocodile",
+    "manaCost": "{2}{G}",
+    "typeLine": "Creature — Crocodile",
+    "oracleText": "Bloodthirst 1 (If an opponent was dealt damage this turn, this creature enters with a +1/+1 counter on it.)\nIslandwalk (This creature can't be blocked as long as defending player controls an Island.)",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "keywords": [
+        "ISLANDWALK"
+    ],
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 1,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "184",
+        "artist": "Donato Giancola",
+        "imageUri": "https://cards.scryfall.io/normal/front/4/c/4cd7d075-031e-4766-89e9-03a8a7197019.jpg?1783941057"
+    },
+    "colorIdentityOverride": [
+        "GREEN"
+    ]
+}
+
 // Manalith
 {
     "name": "Manalith",
@@ -1029,6 +3432,540 @@
         "imageUri": "https://cards.scryfall.io/normal/front/1/7/17bf5f25-82b4-460c-94da-b84daa8a53d9.jpg"
     },
     "colorIdentityOverride": []
+}
+
+// Master Thief
+{
+    "name": "Master Thief",
+    "manaCost": "{2}{U}{U}",
+    "typeLine": "Creature — Human Rogue",
+    "oracleText": "When this creature enters, gain control of target artifact for as long as you control this creature.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Master Thief:1",
+                "trigger": {
+                    "type": "ZoneChangeEvent",
+                    "to": "Battlefield"
+                },
+                "effect": {
+                    "type": "GainControl",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "duration": {
+                        "type": "WhileYouControlSource",
+                        "sourceDescription": "Master Thief"
+                    }
+                },
+                "targetRequirement": {
+                    "type": "TargetObject",
+                    "filter": {
+                        "baseFilter": "artifact"
+                    },
+                    "id": "t0"
+                },
+                "descriptionOverride": "When this creature enters, gain control of target artifact for as long as you control this creature."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "64",
+        "rarity": "UNCOMMON",
+        "artist": "Christopher Moeller",
+        "flavorText": "Possession is ten-tenths of the law.",
+        "imageUri": "https://cards.scryfall.io/normal/front/7/7/77c273d3-ef0f-40c6-baf5-e39279d10509.jpg?1783941089"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Merfolk Mesmerist
+{
+    "name": "Merfolk Mesmerist",
+    "manaCost": "{1}{U}",
+    "typeLine": "Creature — Merfolk Wizard",
+    "oracleText": "{U}, {T}: Target player mills two cards.",
+    "creatureStats": {
+        "power": 1,
+        "toughness": 2
+    },
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Merfolk Mesmerist:1",
+                "cost": {
+                    "type": "CostComposite",
+                    "costs": [
+                        {
+                            "type": "CostAtomWrapper",
+                            "atom": {
+                                "type": "AtomMana",
+                                "cost": "{U}"
+                            }
+                        },
+                        "CostTap"
+                    ]
+                },
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "GatherCards",
+                            "source": {
+                                "type": "TopOfLibrary",
+                                "count": {
+                                    "type": "Fixed",
+                                    "amount": 2
+                                },
+                                "player": {
+                                    "type": "BoundVariable",
+                                    "name": "t0"
+                                },
+                                "isMill": true
+                            },
+                            "storeAs": "milled"
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "milled",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard",
+                                "player": {
+                                    "type": "BoundVariable",
+                                    "name": "t0"
+                                }
+                            }
+                        }
+                    ]
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetPlayer",
+                        "id": "t0"
+                    }
+                ],
+                "descriptionOverride": "{U}, {T}: Target player mills two cards."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "66",
+        "artist": "Jana Schirmer & Johannes Voss",
+        "flavorText": "\"Don't you think if I saw a half-woman, half-fish with three glowing eyes, I'd have remembered?\"\n—Drugo, town guard",
+        "imageUri": "https://cards.scryfall.io/normal/front/2/2/220dede5-472c-4a09-bdf0-73e722d9d4d2.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Mind Unbound
+{
+    "name": "Mind Unbound",
+    "manaCost": "{4}{U}{U}",
+    "typeLine": "Enchantment",
+    "oracleText": "At the beginning of your upkeep, put a lore counter on this enchantment, then draw a card for each lore counter on this enchantment.",
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Mind Unbound:1",
+                "trigger": {
+                    "type": "StepEvent",
+                    "step": "UPKEEP"
+                },
+                "binding": "ANY",
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "AddCounters",
+                            "counterType": "LORE",
+                            "count": 1,
+                            "target": "Self"
+                        },
+                        {
+                            "type": "DrawCards",
+                            "count": {
+                                "type": "EntityProperty",
+                                "entity": "Self",
+                                "numericProperty": {
+                                    "type": "CounterCount",
+                                    "counterType": "LORE"
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "68",
+        "rarity": "RARE",
+        "artist": "Jason Felix",
+        "flavorText": "The creations of the hand are confined by reality. The creations of the mind know no such limits.",
+        "imageUri": "https://cards.scryfall.io/normal/front/f/d/fd90cf36-9841-4adf-b5cb-0a7bf103eb93.jpg?1783941089",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "The ability is mandatory. You can't choose to draw fewer cards than the number of lore counters on Mind Unbound."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Monomania
+{
+    "name": "Monomania",
+    "manaCost": "{3}{B}{B}",
+    "typeLine": "Sorcery",
+    "oracleText": "Target player chooses a card in their hand and discards the rest.",
+    "script": {
+        "spellEffect": {
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "GatherCards",
+                    "source": {
+                        "type": "FromZone",
+                        "zone": "Hand",
+                        "player": {
+                            "type": "BoundVariable",
+                            "name": "t0"
+                        }
+                    },
+                    "storeAs": "gathered0"
+                },
+                {
+                    "type": "SelectFromCollection",
+                    "from": "gathered0",
+                    "selection": {
+                        "type": "ChooseExactly",
+                        "count": {
+                            "type": "Fixed",
+                            "amount": 1
+                        }
+                    },
+                    "chooser": "TargetPlayer",
+                    "storeSelected": "selected1",
+                    "storeRemainder": "remainder1",
+                    "prompt": "Choose a card to keep. You discard the rest of your hand.",
+                    "selectedLabel": "Keep",
+                    "remainderLabel": "Discard"
+                },
+                {
+                    "type": "MoveCollection",
+                    "from": "remainder1",
+                    "destination": {
+                        "type": "ToZone",
+                        "zone": "Graveyard",
+                        "player": {
+                            "type": "BoundVariable",
+                            "name": "t0"
+                        }
+                    },
+                    "moveType": "Discard"
+                }
+            ],
+            "descriptionOverride": "Target player chooses a card in their hand and discards the rest."
+        },
+        "targetRequirements": [
+            {
+                "type": "TargetPlayer",
+                "id": "t0"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "102",
+        "rarity": "RARE",
+        "artist": "James Ryman",
+        "flavorText": "\"What do vermin cling to when all hope is lost?\"\n—Sorin Markov",
+        "imageUri": "https://cards.scryfall.io/normal/front/6/a/6af53d7f-7f02-4c35-b6f4-7365d121ba54.jpg?1783941080",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "If there are one or zero cards in the player's hand, they will discard no cards."
+            }
+        ]
+    }
+}
+
+// Onyx Mage
+{
+    "name": "Onyx Mage",
+    "manaCost": "{1}{B}",
+    "typeLine": "Creature — Human Wizard",
+    "oracleText": "{1}{B}: Target creature you control gains deathtouch until end of turn. (Any amount of damage it deals to a creature is enough to destroy it.)",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 1
+    },
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Onyx Mage:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomMana",
+                        "cost": "{1}{B}"
+                    }
+                },
+                "effect": {
+                    "type": "GrantKeyword",
+                    "keyword": "DEATHTOUCH",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetObject",
+                        "filter": {
+                            "baseFilter": "creature ctrl:you"
+                        },
+                        "id": "t0"
+                    }
+                ],
+                "descriptionOverride": "{1}{B}: Target creature you control gains deathtouch until end of turn."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "103",
+        "rarity": "UNCOMMON",
+        "artist": "Izzy",
+        "flavorText": "\"We wield death and darkness, powers that make lesser mages tremble in fear.\"\n—Onyx creed",
+        "imageUri": "https://cards.scryfall.io/normal/front/e/a/eabd38e6-1e59-42d2-bd1a-555c77cf6747.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
+// Peregrine Griffin
+{
+    "name": "Peregrine Griffin",
+    "manaCost": "{4}{W}",
+    "typeLine": "Creature — Griffin",
+    "oracleText": "Flying\nFirst strike (This creature deals combat damage before creatures without first strike.)",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 4
+    },
+    "keywords": [
+        "FLYING",
+        "FIRST_STRIKE"
+    ],
+    "metadata": {
+        "collectorNumber": "29",
+        "artist": "Steve Prescott",
+        "flavorText": "A griffin is not just an eagle's wings and a lion's claws. It is also the fiercest of hearts.",
+        "imageUri": "https://cards.scryfall.io/normal/front/0/2/0296eaa6-f9fe-4fb8-af9c-04928d99e2e2.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Personal Sanctuary
+{
+    "name": "Personal Sanctuary",
+    "manaCost": "{2}{W}",
+    "typeLine": "Enchantment",
+    "oracleText": "During your turn, prevent all damage that would be dealt to you.",
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "PreventDamage",
+                "restrictions": [
+                    "IsYourTurn"
+                ],
+                "appliesTo": {
+                    "type": "DamageEvent",
+                    "recipient": {
+                        "type": "RecipientPlayer",
+                        "player": "You"
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "30",
+        "rarity": "RARE",
+        "artist": "Howard Lyon",
+        "imageUri": "https://cards.scryfall.io/normal/front/5/6/56f10d57-687d-4ee3-8226-bae525d56e9e.jpg?1783941099"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Phantasmal Bear
+{
+    "name": "Phantasmal Bear",
+    "manaCost": "{U}",
+    "typeLine": "Creature — Bear Illusion",
+    "oracleText": "When this creature becomes the target of a spell or ability, sacrifice it.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Phantasmal Bear:1",
+                "trigger": "BecomesTargetEvent",
+                "effect": {
+                    "type": "SacrificeTarget",
+                    "target": "Self"
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "70",
+        "artist": "Ryan Yee",
+        "flavorText": "\"You know it to be false, but when its claws find you, what you know won't matter much at all.\"\n—Pol Jamaar, illusionist",
+        "imageUri": "https://cards.scryfall.io/normal/front/0/6/06cc574a-f687-4e41-b0a0-62a0eedea7c2.jpg?1783941088"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Phantasmal Dragon
+{
+    "name": "Phantasmal Dragon",
+    "manaCost": "{2}{U}{U}",
+    "typeLine": "Creature — Dragon Illusion",
+    "oracleText": "Flying\nWhen this creature becomes the target of a spell or ability, sacrifice it.",
+    "creatureStats": {
+        "power": 5,
+        "toughness": 5
+    },
+    "keywords": [
+        "FLYING"
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Phantasmal Dragon:1",
+                "trigger": "BecomesTargetEvent",
+                "effect": {
+                    "type": "SacrificeTarget",
+                    "target": "Self"
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "71",
+        "rarity": "UNCOMMON",
+        "artist": "Wayne Reynolds",
+        "flavorText": "Its hunger and ire are no less for being wrought of lies and mist.",
+        "imageUri": "https://cards.scryfall.io/normal/front/a/2/a2cd015c-0569-4e7f-9daf-b39e67fc7096.jpg?1783941092"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Phantasmal Image
+{
+    "name": "Phantasmal Image",
+    "manaCost": "{1}{U}",
+    "typeLine": "Creature — Illusion",
+    "oracleText": "You may have this creature enter as a copy of any creature on the battlefield, except it's an Illusion in addition to its other types and it has \"When this creature becomes the target of a spell or ability, sacrifice it.\"",
+    "creatureStats": {
+        "power": 0,
+        "toughness": 0
+    },
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersAsCopy",
+                "exceptions": {
+                    "addedSubtypes": [
+                        "Illusion"
+                    ],
+                    "addedTriggeredAbilities": [
+                        {
+                            "id": "Phantasmal Image:1",
+                            "trigger": "BecomesTargetEvent",
+                            "effect": {
+                                "type": "SacrificeTarget",
+                                "target": "Self"
+                            },
+                            "descriptionOverride": "When this creature becomes the target of a spell or ability, sacrifice it."
+                        }
+                    ]
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "72",
+        "rarity": "RARE",
+        "artist": "Nils Hamm",
+        "imageUri": "https://cards.scryfall.io/normal/front/9/8/98e7bf8f-dba7-4005-8cee-634c9153931d.jpg?1792506383"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Pride Guardian
+{
+    "name": "Pride Guardian",
+    "manaCost": "{W}",
+    "typeLine": "Creature — Cat Monk",
+    "oracleText": "Defender\nWhenever this creature blocks, you gain 3 life.",
+    "creatureStats": {
+        "power": 0,
+        "toughness": 3
+    },
+    "keywords": [
+        "DEFENDER"
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Pride Guardian:1",
+                "trigger": "BlockEvent",
+                "effect": {
+                    "type": "GainLife",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 3
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "31",
+        "artist": "Chris Rahn",
+        "flavorText": "\"Any hotheaded cub can raise a sword in anger.\"",
+        "imageUri": "https://cards.scryfall.io/normal/front/c/8/c8d8d723-743c-45d6-b11b-7213f4872cf1.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
 }
 
 // Primordial Hydra
@@ -1192,6 +4129,387 @@
     ]
 }
 
+// Rusted Sentinel
+{
+    "name": "Rusted Sentinel",
+    "manaCost": "{4}",
+    "typeLine": "Artifact Creature — Golem",
+    "oracleText": "This creature enters tapped.",
+    "creatureStats": {
+        "power": 3,
+        "toughness": 4
+    },
+    "script": {
+        "replacementEffects": [
+            "EntersTapped"
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "215",
+        "rarity": "UNCOMMON",
+        "artist": "Jason Felix",
+        "flavorText": "It has to deliberate a moment on the best way to break your face.",
+        "imageUri": "https://cards.scryfall.io/normal/front/c/b/cba5fc44-4b9a-418b-a4e0-26d2c3a1eca4.jpg"
+    },
+    "colorIdentityOverride": []
+}
+
+// Scepter of Empires
+{
+    "name": "Scepter of Empires",
+    "manaCost": "{3}",
+    "typeLine": "Artifact",
+    "oracleText": "{T}: This artifact deals 1 damage to target player or planeswalker. It deals 3 damage instead if you control artifacts named Crown of Empires and Throne of Empires.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Scepter of Empires:1",
+                "cost": "CostTap",
+                "effect": {
+                    "type": "Gated",
+                    "gate": {
+                        "type": "Gate.WhenCondition",
+                        "condition": {
+                            "type": "All",
+                            "conditions": [
+                                {
+                                    "type": "Exists",
+                                    "player": "You",
+                                    "zone": "Battlefield",
+                                    "filter": {
+                                        "cardPredicates": [
+                                            "IsArtifact",
+                                            {
+                                                "type": "NameEquals",
+                                                "name": "Crown of Empires"
+                                            }
+                                        ]
+                                    }
+                                },
+                                {
+                                    "type": "Exists",
+                                    "player": "You",
+                                    "zone": "Battlefield",
+                                    "filter": {
+                                        "cardPredicates": [
+                                            "IsArtifact",
+                                            {
+                                                "type": "NameEquals",
+                                                "name": "Throne of Empires"
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "then": {
+                        "type": "DealDamage",
+                        "amount": {
+                            "type": "Fixed",
+                            "amount": 3
+                        },
+                        "target": {
+                            "type": "BoundVariable",
+                            "name": "t0"
+                        }
+                    },
+                    "otherwise": {
+                        "type": "DealDamage",
+                        "amount": {
+                            "type": "Fixed",
+                            "amount": 1
+                        },
+                        "target": {
+                            "type": "BoundVariable",
+                            "name": "t0"
+                        }
+                    }
+                },
+                "targetRequirements": [
+                    {
+                        "type": "TargetPlayerOrPlaneswalker",
+                        "id": "t0"
+                    }
+                ]
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "216",
+        "rarity": "UNCOMMON",
+        "artist": "John Avon",
+        "flavorText": "\"With this scepter, smite your enemies.\"\n—Scepter inscription",
+        "imageUri": "https://cards.scryfall.io/normal/front/5/4/54f1aaef-94cc-45ab-99c9-8ffdcf331a7b.jpg?1783941049",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "Whether or not you control the correct artifacts is determined when the ability resolves."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If any of the named cards stops being an artifact, it won't be considered by these abilities."
+            }
+        ]
+    },
+    "colorIdentityOverride": []
+}
+
+// Scrambleverse
+{
+    "name": "Scrambleverse",
+    "manaCost": "{6}{R}{R}",
+    "typeLine": "Sorcery",
+    "oracleText": "For each nonland permanent, choose a player at random. Then each player gains control of each permanent for which they were chosen. Untap those permanents.",
+    "script": {
+        "spellEffect": {
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "ForEach",
+                    "space": {
+                        "type": "IterationSpace.Group",
+                        "filter": {
+                            "baseFilter": "nonland permanent"
+                        }
+                    },
+                    "body": {
+                        "type": "Composite",
+                        "effects": [
+                            {
+                                "type": "SelectTarget",
+                                "requirement": {
+                                    "type": "TargetPlayer",
+                                    "descriptionOverride": "a player"
+                                },
+                                "storeAs": "target1",
+                                "nonTargeting": true,
+                                "atRandom": true
+                            },
+                            {
+                                "type": "GiveControlToTargetPlayer",
+                                "permanent": "IterationEntity",
+                                "newController": {
+                                    "type": "PipelineTarget",
+                                    "collectionName": "target1"
+                                }
+                            },
+                            {
+                                "type": "GatherCards",
+                                "source": {
+                                    "type": "Entity",
+                                    "entity": "IterationEntity"
+                                },
+                                "storeAs": "entities3"
+                            }
+                        ]
+                    },
+                    "collectCollections": {
+                        "entities3": "collected4"
+                    }
+                },
+                {
+                    "type": "TapUntapCollection",
+                    "collectionName": "collected4",
+                    "tap": false
+                }
+            ]
+        }
+    },
+    "metadata": {
+        "collectorNumber": "153",
+        "rarity": "RARE",
+        "artist": "Dan Murayama Scott",
+        "flavorText": "Sometimes a little chaos is in order.",
+        "imageUri": "https://cards.scryfall.io/normal/front/2/b/2b61fa9d-3f69-4632-be0e-09924ca88501.jpg?1783941065",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "Once Scrambleverse starts to resolve, no player may respond until it has finished resolving. For example, you can’t wait to see who will control a creature before deciding whether or not to activate one of its abilities."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "For each nonland permanent, any player may be randomly chosen, including the permanent’s current controller."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "All of the control-change effects happen at the same time."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "Each nonland permanent will untap, no matter which player was randomly chosen to gain control of it."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
+// Skinshifter
+{
+    "name": "Skinshifter",
+    "manaCost": "{1}{G}",
+    "typeLine": "Creature — Human Shaman",
+    "oracleText": "{G}: Choose one. Activate only once each turn.\n• Until end of turn, this creature becomes a Rhino with base power and toughness 4/4 and gains trample.\n• Until end of turn, this creature becomes a Bird with base power and toughness 2/2 and gains flying.\n• Until end of turn, this creature becomes a Plant with base power and toughness 0/8.",
+    "creatureStats": {
+        "power": 1,
+        "toughness": 1
+    },
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Skinshifter:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomMana",
+                        "cost": "{G}"
+                    }
+                },
+                "effect": {
+                    "type": "Modal",
+                    "modes": [
+                        {
+                            "effect": {
+                                "type": "BecomeCreature",
+                                "power": {
+                                    "type": "Fixed",
+                                    "amount": 4
+                                },
+                                "toughness": {
+                                    "type": "Fixed",
+                                    "amount": 4
+                                },
+                                "keywords": [
+                                    "TRAMPLE"
+                                ],
+                                "creatureTypes": [
+                                    "Rhino"
+                                ]
+                            },
+                            "description": "Until end of turn, this creature becomes a Rhino with base power and toughness 4/4 and gains trample"
+                        },
+                        {
+                            "effect": {
+                                "type": "BecomeCreature",
+                                "power": {
+                                    "type": "Fixed",
+                                    "amount": 2
+                                },
+                                "toughness": {
+                                    "type": "Fixed",
+                                    "amount": 2
+                                },
+                                "keywords": [
+                                    "FLYING"
+                                ],
+                                "creatureTypes": [
+                                    "Bird"
+                                ]
+                            },
+                            "description": "Until end of turn, this creature becomes a Bird with base power and toughness 2/2 and gains flying"
+                        },
+                        {
+                            "effect": {
+                                "type": "BecomeCreature",
+                                "power": {
+                                    "type": "Fixed",
+                                    "amount": 0
+                                },
+                                "toughness": {
+                                    "type": "Fixed",
+                                    "amount": 8
+                                },
+                                "creatureTypes": [
+                                    "Plant"
+                                ]
+                            },
+                            "description": "Until end of turn, this creature becomes a Plant with base power and toughness 0/8"
+                        }
+                    ]
+                },
+                "restrictions": [
+                    "OncePerTurn"
+                ],
+                "descriptionOverride": "{G}: Choose one — this creature becomes a 4/4 Rhino with trample, a 2/2 Bird with flying, or a 0/8 Plant until end of turn. Activate only once each turn."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "195",
+        "rarity": "RARE",
+        "artist": "Matt Stewart",
+        "imageUri": "https://cards.scryfall.io/normal/front/d/5/d56c82ad-5eb1-4653-8f02-e9bb1f6f3154.jpg?1783941054",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "You choose the ability's mode when you activate it."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "No matter which mode you choose, Skinshifter will cease to have any creature types it previously had. If you activate its ability choosing the first mode, it will become only a Rhino; it's no longer a Human or a Shaman."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "No matter which mode you choose, Skinshifter will retain any other card types it may have. For example, if an effect causes Skinshifter to be an artifact in addition to its other types and you activate its ability choosing the first mode, it will be both an artifact and a Rhino creature."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "Skinshifter's ability doesn't cause it to lose any other abilities it may have."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "Skinshifter's ability doesn't affect its copiable values. Creatures that enter as a copy of Skinshifter will enter as 1/1 Human Shaman creatures."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "You can activate Skinshifter's ability during any player's turn, but only once on each turn."
+            }
+        ]
+    }
+}
+
+// Skywinder Drake
+{
+    "name": "Skywinder Drake",
+    "manaCost": "{2}{U}",
+    "typeLine": "Creature — Drake",
+    "oracleText": "Flying\nThis creature can block only creatures with flying.",
+    "creatureStats": {
+        "power": 3,
+        "toughness": 1
+    },
+    "keywords": [
+        "FLYING"
+    ],
+    "script": {
+        "staticAbilities": [
+            {
+                "type": "CanOnlyBlockCreaturesWith",
+                "blockerFilter": {
+                    "cardPredicates": [
+                        "IsCreature",
+                        {
+                            "type": "HasKeyword",
+                            "keyword": "FLYING"
+                        }
+                    ]
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "75",
+        "artist": "Dan Murayama Scott",
+        "flavorText": "It's so light and fragile that it can glide where the air is thinnest.",
+        "imageUri": "https://cards.scryfall.io/normal/front/6/2/628213e9-bde9-43fd-a0d9-8c7fb17be879.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
 // Sorin's Thirst
 {
     "name": "Sorin's Thirst",
@@ -1240,6 +4558,231 @@
     },
     "colorIdentityOverride": [
         "BLACK"
+    ]
+}
+
+// Sorin's Vengeance
+{
+    "name": "Sorin's Vengeance",
+    "manaCost": "{4}{B}{B}{B}",
+    "typeLine": "Sorcery",
+    "oracleText": "Sorin's Vengeance deals 10 damage to target player or planeswalker and you gain 10 life.",
+    "script": {
+        "spellEffect": {
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "DealDamage",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 10
+                    },
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    }
+                },
+                {
+                    "type": "GainLife",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 10
+                    }
+                }
+            ]
+        },
+        "targetRequirements": [
+            {
+                "type": "TargetPlayerOrPlaneswalker",
+                "id": "t0"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "111",
+        "rarity": "RARE",
+        "artist": "Jana Schirmer & Johannes Voss",
+        "flavorText": "\"Cherish these last moments. Though your miserable life has come to nothing, I have given it a magnificent end.\"",
+        "imageUri": "https://cards.scryfall.io/normal/front/2/c/2cb62846-c5da-4c7c-b0d7-9b677dce68d1.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
+// Sphinx of Uthuun
+{
+    "name": "Sphinx of Uthuun",
+    "manaCost": "{5}{U}{U}",
+    "typeLine": "Creature — Sphinx",
+    "oracleText": "Flying\nWhen this creature enters, reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.",
+    "creatureStats": {
+        "power": 5,
+        "toughness": 6
+    },
+    "keywords": [
+        "FLYING"
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Sphinx of Uthuun:1",
+                "trigger": {
+                    "type": "ZoneChangeEvent",
+                    "to": "Battlefield"
+                },
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "GatherCards",
+                            "source": {
+                                "type": "TopOfLibrary",
+                                "count": {
+                                    "type": "Fixed",
+                                    "amount": 5
+                                }
+                            },
+                            "storeAs": "revealed",
+                            "revealed": true
+                        },
+                        {
+                            "type": "SelectFromCollection",
+                            "from": "revealed",
+                            "selection": "ChooseAnyNumber",
+                            "chooser": "Opponent",
+                            "storeSelected": "pileA",
+                            "storeRemainder": "pileB",
+                            "prompt": "Separate the revealed cards into two piles. The cards you select form Pile 1; the rest form Pile 2.",
+                            "selectedLabel": "Pile 1",
+                            "remainderLabel": "Pile 2",
+                            "alwaysPrompt": true
+                        },
+                        {
+                            "type": "ChoosePile",
+                            "pileA": "pileA",
+                            "pileB": "pileB",
+                            "storeChosenAs": "keepPile",
+                            "storeOtherAs": "otherPile",
+                            "prompt": "Choose which pile goes to your Hand; the other goes to your Graveyard."
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "keepPile",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Hand"
+                            }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "otherPile",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "76",
+        "rarity": "RARE",
+        "artist": "Kekai Kotaki",
+        "imageUri": "https://cards.scryfall.io/normal/front/a/2/a290648a-63c3-400b-98d3-5a5aa5505027.jpg",
+        "rulings": [
+            {
+                "date": "2017-11-17",
+                "text": "You (not your opponent) choose which pile to put into your hand and which to put into your graveyard."
+            },
+            {
+                "date": "2017-11-17",
+                "text": "A pile can have no cards in it. In this case, you'll choose whether to put all the revealed cards into your hand or into your graveyard."
+            },
+            {
+                "date": "2017-11-17",
+                "text": "In multiplayer games, you choose an opponent to separate the cards when the ability resolves. This doesn't target that opponent. Because the cards are revealed, all players may see the cards and offer opinions."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Spirit Mantle
+{
+    "name": "Spirit Mantle",
+    "manaCost": "{1}{W}",
+    "typeLine": "Enchantment — Aura",
+    "oracleText": "Enchant creature\nEnchanted creature gets +1/+1 and has protection from creatures.",
+    "script": {
+        "staticAbilities": [
+            {
+                "type": "ModifyStats",
+                "powerBonus": 1,
+                "toughnessBonus": 1
+            },
+            {
+                "type": "GrantProtectionFromCardType",
+                "cardType": "CREATURE"
+            }
+        ],
+        "auraTarget": {
+            "type": "TargetObject",
+            "filter": {
+                "baseFilter": "creature"
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "35",
+        "rarity": "UNCOMMON",
+        "artist": "Izzy",
+        "flavorText": "The shield of unimpeachable purity is as strong as any wrought on the anvil.",
+        "imageUri": "https://cards.scryfall.io/normal/front/9/3/930c8444-ccce-411e-bc4f-e5abca749608.jpg?1783941097"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Stave Off
+{
+    "name": "Stave Off",
+    "manaCost": "{W}",
+    "typeLine": "Instant",
+    "oracleText": "Target creature gains protection from the color of your choice until end of turn.",
+    "script": {
+        "spellEffect": {
+            "type": "ChooseColorThen",
+            "then": {
+                "type": "GrantProtectionFromChosenColor",
+                "target": {
+                    "type": "BoundVariable",
+                    "name": "t0"
+                }
+            }
+        },
+        "targetRequirements": [
+            {
+                "type": "TargetObject",
+                "filter": {
+                    "baseFilter": "creature"
+                },
+                "id": "t0"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "36",
+        "artist": "Mark Zug",
+        "imageUri": "https://cards.scryfall.io/normal/front/3/b/3bb09157-5d7a-4da2-92b6-9354489e607f.jpg"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
     ]
 }
 
@@ -1299,6 +4842,138 @@
     ]
 }
 
+// Stonehorn Dignitary
+{
+    "name": "Stonehorn Dignitary",
+    "manaCost": "{3}{W}",
+    "typeLine": "Creature — Rhino Soldier",
+    "oracleText": "When this creature enters, target opponent skips their next combat phase.",
+    "creatureStats": {
+        "power": 1,
+        "toughness": 4
+    },
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Stonehorn Dignitary:1",
+                "trigger": {
+                    "type": "ZoneChangeEvent",
+                    "to": "Battlefield"
+                },
+                "effect": {
+                    "type": "SkipStepOrPhaseEffect",
+                    "part": "COMBAT_PHASE",
+                    "duration": "NEXT",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    }
+                },
+                "targetRequirement": {
+                    "type": "TargetOpponent",
+                    "id": "t0"
+                },
+                "descriptionOverride": "When this creature enters, target opponent skips their next combat phase."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "37",
+        "artist": "Dave Kendall",
+        "flavorText": "It did not escape the ambassador's notice that the sound of war drums could also marshal the city to attention.",
+        "imageUri": "https://cards.scryfall.io/normal/front/c/3/c3797f7f-489d-4735-af56-6359e0fa0a6b.jpg?1783941097"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Stormblood Berserker
+{
+    "name": "Stormblood Berserker",
+    "manaCost": "{1}{R}",
+    "typeLine": "Creature — Human Berserker",
+    "oracleText": "Bloodthirst 2 (If an opponent was dealt damage this turn, this creature enters with two +1/+1 counters on it.)\nMenace (This creature can't be blocked except by two or more creatures.)",
+    "creatureStats": {
+        "power": 1,
+        "toughness": 1
+    },
+    "keywords": [
+        "MENACE"
+    ],
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 2,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "156",
+        "rarity": "UNCOMMON",
+        "artist": "Min Yum",
+        "flavorText": "Blood is holy to those whose god is War.",
+        "imageUri": "https://cards.scryfall.io/normal/front/f/c/fc9a50af-ca3e-461a-9dcb-444f56284165.jpg?1783941065"
+    },
+    "colorIdentityOverride": [
+        "RED"
+    ]
+}
+
+// Sundial of the Infinite
+{
+    "name": "Sundial of the Infinite",
+    "manaCost": "{2}",
+    "typeLine": "Artifact",
+    "oracleText": "{1}, {T}: End the turn. Activate only during your turn. (Exile all spells and abilities from the stack. Discard down to your maximum hand size. Damage wears off, and \"this turn\" and \"until end of turn\" effects end.)",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Sundial of the Infinite:1",
+                "cost": {
+                    "type": "CostComposite",
+                    "costs": [
+                        {
+                            "type": "CostAtomWrapper",
+                            "atom": {
+                                "type": "AtomMana",
+                                "cost": "{1}"
+                            }
+                        },
+                        "CostTap"
+                    ]
+                },
+                "effect": "EndTheTurn",
+                "restrictions": [
+                    "OnlyDuringYourTurn"
+                ]
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "218",
+        "rarity": "RARE",
+        "artist": "Vincent Proce",
+        "imageUri": "https://cards.scryfall.io/normal/front/3/6/36d3da9c-cb7a-4cea-b6e6-6722bd16c73c.jpg?1783941047"
+    },
+    "colorIdentityOverride": []
+}
+
 // Swiftfoot Boots
 {
     "name": "Swiftfoot Boots",
@@ -1355,6 +5030,54 @@
         "imageUri": "https://cards.scryfall.io/normal/front/8/b/8b82753b-284c-44ba-9d48-d28913f02a5f.jpg"
     },
     "colorIdentityOverride": []
+}
+
+// Taste of Blood
+{
+    "name": "Taste of Blood",
+    "manaCost": "{B}",
+    "typeLine": "Sorcery",
+    "oracleText": "Taste of Blood deals 1 damage to target player or planeswalker and you gain 1 life.",
+    "script": {
+        "spellEffect": {
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "DealDamage",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 1
+                    },
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    }
+                },
+                {
+                    "type": "GainLife",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            ]
+        },
+        "targetRequirements": [
+            {
+                "type": "TargetPlayerOrPlaneswalker",
+                "id": "t0"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "113",
+        "artist": "Howard Lyon",
+        "flavorText": "\"How blessed are some people, whose lives have no fears, no dreads, to whom sleep is a blessing that comes nightly, and brings nothing but sweet dreams.\"\n—Bram Stoker, *Dracula*",
+        "imageUri": "https://cards.scryfall.io/normal/front/2/9/29268cef-da18-4c1d-9066-e0d513a61bf9.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
 }
 
 // Tectonic Rift
@@ -1421,6 +5144,227 @@
     },
     "colorIdentityOverride": [
         "RED"
+    ]
+}
+
+// Throne of Empires
+{
+    "name": "Throne of Empires",
+    "manaCost": "{4}",
+    "typeLine": "Artifact",
+    "oracleText": "{1}, {T}: Create a 1/1 white Soldier creature token. Create five of those tokens instead if you control artifacts named Crown of Empires and Scepter of Empires.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Throne of Empires:1",
+                "cost": {
+                    "type": "CostComposite",
+                    "costs": [
+                        {
+                            "type": "CostAtomWrapper",
+                            "atom": {
+                                "type": "AtomMana",
+                                "cost": "{1}"
+                            }
+                        },
+                        "CostTap"
+                    ]
+                },
+                "effect": {
+                    "type": "Gated",
+                    "gate": {
+                        "type": "Gate.WhenCondition",
+                        "condition": {
+                            "type": "All",
+                            "conditions": [
+                                {
+                                    "type": "Exists",
+                                    "player": "You",
+                                    "zone": "Battlefield",
+                                    "filter": {
+                                        "cardPredicates": [
+                                            "IsArtifact",
+                                            {
+                                                "type": "NameEquals",
+                                                "name": "Crown of Empires"
+                                            }
+                                        ]
+                                    }
+                                },
+                                {
+                                    "type": "Exists",
+                                    "player": "You",
+                                    "zone": "Battlefield",
+                                    "filter": {
+                                        "cardPredicates": [
+                                            "IsArtifact",
+                                            {
+                                                "type": "NameEquals",
+                                                "name": "Scepter of Empires"
+                                            }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "then": {
+                        "type": "CreateToken",
+                        "count": {
+                            "type": "Fixed",
+                            "amount": 5
+                        },
+                        "power": 1,
+                        "toughness": 1,
+                        "colors": [
+                            "WHITE"
+                        ],
+                        "creatureTypes": [
+                            "Soldier"
+                        ],
+                        "imageUri": "https://cards.scryfall.io/normal/front/7/c/7c2a26d0-2687-41f6-99b9-6ed4e5e8a5e4.jpg?1783941037"
+                    },
+                    "otherwise": {
+                        "type": "CreateToken",
+                        "power": 1,
+                        "toughness": 1,
+                        "colors": [
+                            "WHITE"
+                        ],
+                        "creatureTypes": [
+                            "Soldier"
+                        ],
+                        "imageUri": "https://cards.scryfall.io/normal/front/7/c/7c2a26d0-2687-41f6-99b9-6ed4e5e8a5e4.jpg?1783941037"
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "221",
+        "rarity": "RARE",
+        "artist": "John Avon",
+        "flavorText": "\"With this throne, unite your nation.\"\n—Throne inscription",
+        "imageUri": "https://cards.scryfall.io/normal/front/8/7/87352716-4cf6-4b2f-bb0a-b7aafae64478.jpg?1783941046",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "Whether or not you control the correct artifacts is determined when the ability resolves."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "If any of the named cards stops being an artifact, it won't be considered by these abilities."
+            }
+        ]
+    },
+    "colorIdentityOverride": []
+}
+
+// Timely Reinforcements
+{
+    "name": "Timely Reinforcements",
+    "manaCost": "{2}{W}",
+    "typeLine": "Sorcery",
+    "oracleText": "If you have less life than an opponent, you gain 6 life. If you control fewer creatures than an opponent, create three 1/1 white Soldier creature tokens.",
+    "script": {
+        "spellEffect": {
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "Gated",
+                    "gate": {
+                        "type": "Gate.WhenCondition",
+                        "condition": {
+                            "type": "Compare",
+                            "left": {
+                                "type": "LifeTotal",
+                                "player": "You"
+                            },
+                            "operator": "LT",
+                            "right": {
+                                "type": "GreatestAmongPlayers",
+                                "players": "EachOpponent",
+                                "inner": {
+                                    "type": "LifeTotal",
+                                    "player": "You"
+                                }
+                            }
+                        }
+                    },
+                    "then": {
+                        "type": "GainLife",
+                        "amount": {
+                            "type": "Fixed",
+                            "amount": 6
+                        }
+                    }
+                },
+                {
+                    "type": "Gated",
+                    "gate": {
+                        "type": "Gate.WhenCondition",
+                        "condition": {
+                            "type": "Compare",
+                            "left": {
+                                "type": "GreatestAmongPlayers",
+                                "players": "EachOpponent",
+                                "inner": {
+                                    "type": "AggregateBattlefield",
+                                    "player": "You",
+                                    "filter": "creature"
+                                }
+                            },
+                            "operator": "GT",
+                            "right": {
+                                "type": "AggregateBattlefield",
+                                "player": "You",
+                                "filter": "creature"
+                            }
+                        }
+                    },
+                    "then": {
+                        "type": "CreateToken",
+                        "count": {
+                            "type": "Fixed",
+                            "amount": 3
+                        },
+                        "power": 1,
+                        "toughness": 1,
+                        "colors": [
+                            "WHITE"
+                        ],
+                        "creatureTypes": [
+                            "Soldier"
+                        ],
+                        "imageUri": "https://cards.scryfall.io/normal/front/7/c/7c2a26d0-2687-41f6-99b9-6ed4e5e8a5e4.jpg?1783941037"
+                    }
+                }
+            ]
+        }
+    },
+    "metadata": {
+        "collectorNumber": "40",
+        "rarity": "UNCOMMON",
+        "artist": "Tomasz Jedruszek",
+        "flavorText": "The gods are not always kind, but they do have a soft spot for plucky underdogs.",
+        "imageUri": "https://cards.scryfall.io/normal/front/6/a/6ae4669c-e526-4c24-9c25-38cb5c5ef59b.jpg?1783941096",
+        "rulings": [
+            {
+                "date": "2011-09-22",
+                "text": "You compare life totals with each of your opponents when Timely Reinforcements resolves. At that time, if you have less life than an opponent, you'll gain 6 life. Similarly, you compare the number of creatures you control with the number of creatures each opponent controls when Timely Reinforcements resolves."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "In a multiplayer game, you consider each opponent. If you have less life than one of your opponents and fewer creatures than one of your opponents (although this may be a different opponent), you'll get both bonuses."
+            },
+            {
+                "date": "2011-09-22",
+                "text": "In a Two-Headed Giant game, you'll compare your team's life total with the opposing team's life total. You'll then compare the number of creatures you control (ignoring creatures your teammate controls) to the number of creatures each opponent controls separately."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "WHITE"
     ]
 }
 
@@ -1635,6 +5579,198 @@
     },
     "colorIdentityOverride": [
         "BLUE"
+    ]
+}
+
+// Vampire Outcasts
+{
+    "name": "Vampire Outcasts",
+    "manaCost": "{2}{B}{B}",
+    "typeLine": "Creature — Vampire",
+    "oracleText": "Bloodthirst 2 (If an opponent was dealt damage this turn, this creature enters with two +1/+1 counters on it.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 2
+    },
+    "keywords": [
+        "LIFELINK"
+    ],
+    "script": {
+        "replacementEffects": [
+            {
+                "type": "EntersWithCounters",
+                "count": 2,
+                "selfOnly": true,
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "TurnTracking",
+                        "player": "EachOpponent",
+                        "tracker": "DAMAGE_RECEIVED"
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "115",
+        "rarity": "UNCOMMON",
+        "artist": "Clint Cearley",
+        "imageUri": "https://cards.scryfall.io/normal/front/1/2/1286132d-1697-44da-ab97-387735265c01.jpg?1783941076"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
+// Vengeful Pharaoh
+{
+    "name": "Vengeful Pharaoh",
+    "manaCost": "{2}{B}{B}{B}",
+    "typeLine": "Creature — Zombie",
+    "oracleText": "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)\nWhenever combat damage is dealt to you or a planeswalker you control, if this card is in your graveyard, destroy target attacking creature, then put this card on top of your library.",
+    "creatureStats": {
+        "power": 5,
+        "toughness": 4
+    },
+    "keywords": [
+        "DEATHTOUCH"
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Vengeful Pharaoh:1",
+                "trigger": {
+                    "type": "OneOrMoreDealCombatDamageToYouEvent",
+                    "orPlaneswalkersYouControl": true
+                },
+                "binding": "ANY",
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "MoveToZone",
+                            "target": {
+                                "type": "BoundVariable",
+                                "name": "t0"
+                            },
+                            "destination": "Graveyard",
+                            "byDestruction": true
+                        },
+                        {
+                            "type": "MoveToZone",
+                            "target": "Self",
+                            "destination": "Library",
+                            "placement": "Top"
+                        }
+                    ]
+                },
+                "targetRequirement": {
+                    "type": "TargetObject",
+                    "filter": {
+                        "baseFilter": "creature attacking"
+                    },
+                    "id": "t0"
+                },
+                "activeZones": [
+                    "Graveyard"
+                ],
+                "interveningIf": {
+                    "type": "SourceInZone",
+                    "zones": [
+                        "Graveyard"
+                    ]
+                },
+                "descriptionOverride": "Whenever combat damage is dealt to you or a planeswalker you control, if this card is in your graveyard, destroy target attacking creature, then put this card on top of your library."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "116",
+        "rarity": "RARE",
+        "artist": "Igor Kieryluk",
+        "imageUri": "https://cards.scryfall.io/normal/front/1/2/12e0ca97-bc57-4084-86b4-e2e06152cb1c.jpg?1783941076"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
+// Visions of Beyond
+{
+    "name": "Visions of Beyond",
+    "manaCost": "{U}",
+    "typeLine": "Instant",
+    "oracleText": "Draw a card. If a graveyard has twenty or more cards in it, draw three cards instead.",
+    "script": {
+        "spellEffect": {
+            "type": "DrawCards",
+            "count": {
+                "type": "Conditional",
+                "condition": {
+                    "type": "Compare",
+                    "left": {
+                        "type": "GreatestAmongPlayers",
+                        "inner": {
+                            "type": "AggregateZone",
+                            "player": "You",
+                            "zone": "Graveyard"
+                        }
+                    },
+                    "operator": "GTE",
+                    "right": {
+                        "type": "Fixed",
+                        "amount": 20
+                    }
+                },
+                "ifTrue": {
+                    "type": "Fixed",
+                    "amount": 3
+                },
+                "ifFalse": {
+                    "type": "Fixed",
+                    "amount": 1
+                }
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "80",
+        "rarity": "RARE",
+        "artist": "Terese Nielsen",
+        "imageUri": "https://cards.scryfall.io/normal/front/7/5/75657d26-b0f8-4892-8684-533c103c921d.jpg?1783941085"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Wall of Torches
+{
+    "name": "Wall of Torches",
+    "manaCost": "{1}{R}",
+    "typeLine": "Creature — Wall",
+    "oracleText": "Defender (This creature can't attack.)",
+    "creatureStats": {
+        "power": 4,
+        "toughness": 1
+    },
+    "keywords": [
+        "DEFENDER"
+    ],
+    "metadata": {
+        "collectorNumber": "159",
+        "artist": "Mike Bierek",
+        "flavorText": "The foolish try to leap through the unlit spaces. The arrogant believe the fires harmless. The wise find a different door.",
+        "imageUri": "https://cards.scryfall.io/normal/front/7/6/76f69b92-7435-4aa8-9d90-89ea078befb1.jpg"
+    },
+    "colorIdentityOverride": [
+        "RED"
     ]
 }
 

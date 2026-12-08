@@ -10716,7 +10716,7 @@
                         "name": "t0"
                     },
                     "affected": "Self",
-                    "sourceFromAnyZone": true,
+                    "sourceRead": "ANY_ZONE",
                     "exceptions": {
                         "powerOverride": 0,
                         "toughnessOverride": 0
@@ -13898,7 +13898,10 @@
                         "name": "t0"
                     },
                     "destination": "Library",
-                    "positionFromTop": 2
+                    "positionFromTop": {
+                        "type": "Fixed",
+                        "amount": 2
+                    }
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -16011,43 +16014,6 @@
         "artist": "Steve Ellis",
         "flavorText": "\"So many fears. Let's make them all come true.\"",
         "imageUri": "https://cards.scryfall.io/normal/front/8/6/860cb8af-a5f6-47e7-a34b-7b9f11ddc8c6.jpg?1783907903"
-    },
-    "colorIdentityOverride": [
-        "BLUE"
-    ]
-}
-
-// Spell Pierce
-{
-    "name": "Spell Pierce",
-    "manaCost": "{U}",
-    "typeLine": "Instant",
-    "oracleText": "Counter target noncreature spell unless its controller pays {2}.",
-    "script": {
-        "spellEffect": {
-            "type": "Counter",
-            "condition": {
-                "type": "CounterCondition.UnlessPaysMana",
-                "cost": "{2}"
-            }
-        },
-        "targetRequirements": [
-            {
-                "type": "TargetObject",
-                "filter": {
-                    "baseFilter": "noncreature",
-                    "zone": "Stack"
-                },
-                "id": "t0"
-            }
-        ]
-    },
-    "metadata": {
-        "collectorNumber": "64",
-        "rarity": "UNCOMMON",
-        "artist": "Maxime Minard",
-        "flavorText": "The druid's aim was dead on. But their choice of target was dead wrong.",
-        "imageUri": "https://cards.scryfall.io/normal/front/8/d/8dd4374f-0301-4b2e-bc99-2cd19568cb3b.jpg?1738359138"
     },
     "colorIdentityOverride": [
         "BLUE"

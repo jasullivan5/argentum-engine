@@ -320,8 +320,8 @@
                             "selection": {
                                 "type": "ChooseExactly",
                                 "count": {
-                                    "type": "CreaturesWithSubtypeDiedThisTurn",
-                                    "subtype": "Zubera"
+                                    "type": "CreaturesDiedThisTurnMatching",
+                                    "filter": "creature Zubera"
                                 }
                             },
                             "chooser": "TargetPlayer",
@@ -2938,8 +2938,8 @@
                 "effect": {
                     "type": "CreateToken",
                     "count": {
-                        "type": "CreaturesWithSubtypeDiedThisTurn",
-                        "subtype": "Zubera"
+                        "type": "CreaturesDiedThisTurnMatching",
+                        "filter": "creature Zubera"
                     },
                     "power": 1,
                     "toughness": 1,
@@ -3281,8 +3281,8 @@
                 "effect": {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "CreaturesWithSubtypeDiedThisTurn",
-                        "subtype": "Zubera"
+                        "type": "CreaturesDiedThisTurnMatching",
+                        "filter": "creature Zubera"
                     },
                     "target": {
                         "type": "BoundVariable",
@@ -3677,8 +3677,8 @@
                 "effect": {
                     "type": "DrawCards",
                     "count": {
-                        "type": "CreaturesWithSubtypeDiedThisTurn",
-                        "subtype": "Zubera"
+                        "type": "CreaturesDiedThisTurnMatching",
+                        "filter": "creature Zubera"
                     }
                 },
                 "descriptionOverride": "When this creature dies, draw a card for each Zubera that died this turn."
@@ -3708,12 +3708,7 @@
                 "id": "Forbidden Orchard:2",
                 "trigger": {
                     "type": "PermanentTappedForMana",
-                    "player": "You",
-                    "permanentFilter": {
-                        "cardPredicates": [
-                            "IsLand"
-                        ]
-                    }
+                    "player": "You"
                 },
                 "effect": {
                     "type": "CreateToken",
@@ -4751,7 +4746,11 @@
                             "destination": {
                                 "type": "ToZone",
                                 "zone": "Hand",
-                                "player": "OwnerOfSource"
+                                "player": {
+                                    "type": "OwnerOf",
+                                    "targetDescription": "this",
+                                    "entity": "Self"
+                                }
                             }
                         }
                     ]
@@ -9825,7 +9824,8 @@
                                     "amount": 1
                                 }
                             },
-                            "storeAs": "gathered0"
+                            "storeAs": "gathered0",
+                            "lookAudience": "None"
                         },
                         {
                             "type": "MoveCollection",
@@ -12557,7 +12557,11 @@
                                 "destination": {
                                     "type": "ToZone",
                                     "zone": "Hand",
-                                    "player": "OwnerOfSource"
+                                    "player": {
+                                        "type": "OwnerOf",
+                                        "targetDescription": "this",
+                                        "entity": "Self"
+                                    }
                                 }
                             }
                         ]
@@ -14817,8 +14821,8 @@
                     "amount": {
                         "type": "Multiply",
                         "amount": {
-                            "type": "CreaturesWithSubtypeDiedThisTurn",
-                            "subtype": "Zubera"
+                            "type": "CreaturesDiedThisTurnMatching",
+                            "filter": "creature Zubera"
                         },
                         "multiplier": 2
                     }
@@ -17212,7 +17216,13 @@
                 "powerBonus": 2,
                 "toughnessBonus": 2
             },
-            "MustAttack"
+            {
+                "type": "MustAttack",
+                "filter": {
+                    "baseFilter": "permanent",
+                    "scope": "AttachedTo"
+                }
+            }
         ],
         "auraTarget": {
             "type": "TargetObject",

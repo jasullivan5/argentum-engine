@@ -215,6 +215,7 @@ class DynamicAmountEvaluator(
         is DynamicAmount.CommanderColorIdentityCount,
         is DynamicAmount.DevotionTo,
         is DynamicAmount.DistinctCardTypesInCollections,
+        is DynamicAmount.DistinctNamesInCollections,
         is DynamicAmount.DistinctColorsManaSpent,
         is DynamicAmount.DistinctEntitiesInCollections,
         is DynamicAmount.Fixed,
@@ -238,15 +239,16 @@ class DynamicAmountEvaluator(
         is DynamicAmount.Speed,
         is DynamicAmount.DungeonsCompleted,
         is DynamicAmount.SpellsCastLastTurn,
-        is DynamicAmount.CombatDamageSourcesThisTurn,
+        is DynamicAmount.DamageSourcesThisTurn,
         is DynamicAmount.PermanentsSacrificedThisTurn,
         is DynamicAmount.SpellsCastThisTurn,
         is DynamicAmount.StartingLifeTotal,
         DynamicAmount.StationCharge,
         is DynamicAmount.StoredCardManaValue,
         is DynamicAmount.SubtypeEnteredUnderControlThisTurn,
-        is DynamicAmount.CardTypeEnteredUnderControlThisTurn,
-        is DynamicAmount.CreaturesWithSubtypeDiedThisTurn,
+        is DynamicAmount.PermanentsEnteredUnderControlThisTurn,
+        is DynamicAmount.CardTypeEnteredUnderControlLastTurn,
+        is DynamicAmount.CreaturesDiedThisTurnMatching,
         DynamicAmount.TotalManaSpent,
         DynamicAmount.TotalPowerSacrificedThisWay,
         is DynamicAmount.TurnTracking,
@@ -371,8 +373,13 @@ class DynamicAmountEvaluator(
                     // generically off the durable cast-choices bag as a NumberChoice — or, once an
                     // ability's source has left the battlefield, off its last-known snapshot
                     // (CR 113.7a), never off a new object that has since returned.
+                    // Last of all, the count announced for this very cast (CR 601.2b) when the
+                    // spell doesn't exist yet: the enumerator offering and the validator checking
+                    // "another target for each time this spell was kicked" (Comet Storm).
                     else -> context.lastKnownSourceSnapshot?.let { it.numberChoices[amount.slot] ?: 0 }
-                        ?: source?.numberChoice(amount.slot) ?: 0
+                        ?: source?.numberChoice(amount.slot)
+                        ?: context.declaredCostTimes.takeIf { context.declaredCostSlot == amount.slot }
+                        ?: 0
                 }
             }
 
@@ -454,13 +461,17 @@ class DynamicAmountEvaluator(
                 com.wingedsheep.engine.mechanics.dungeon.DungeonService.completedCount(state, playerId, amount.dungeon, amount.distinctNames)
             }
 
-            // Total unspent mana in the player's pool (Ozai, the Phoenix King's "six or more
-            // unspent mana"). Reads the base-state ManaPoolComponent.total, which is unaffected by
-            // continuous projection.
+            // Unspent mana in the player's pool: the whole pool (Ozai, the Phoenix King's "six or
+            // more unspent mana") or one colour of it, restricted entries of that colour included
+            // (Omnath, Locus of Mana's "each unspent green mana"). Reads the base-state
+            // ManaPoolComponent, which is unaffected by continuous projection.
             is DynamicAmount.UnspentMana -> {
                 val playerIds = resolveUnifiedPlayerIds(state, amount.player, context, projectedState)
                 val playerId = playerIds.firstOrNull() ?: return 0
-                state.getEntity(playerId)?.get<ManaPoolComponent>()?.total ?: 0
+                val pool = state.getEntity(playerId)?.get<ManaPoolComponent>() ?: return 0
+                val color = amount.color
+                if (color == null) pool.total
+                else pool.getAmount(color) + pool.restrictedMana.count { it.color == color }
             }
 
             // How many counters of a given kind a player has (poison, energy — CR 122.1, 107.14).
@@ -551,6 +562,19 @@ class DynamicAmountEvaluator(
                     }
                 }
                 cardTypes.size
+            }
+
+            is DynamicAmount.DistinctNamesInCollections -> {
+                // Same reading as DistinctCardTypesInCollections, keyed by card name instead.
+                val names = mutableSetOf<String>()
+                for (collectionName in amount.collections) {
+                    for (cardId in context.pipeline.storedCollections[collectionName].orEmpty()) {
+                        if (cardId in context.pipeline.storedCollections[com.wingedsheep.engine.handlers.effects.EffectDiscardDestinations.UNDEFINED + ":" + collectionName].orEmpty()) continue
+                        val card = state.getEntity(cardId)?.get<CardComponent>() ?: continue
+                        names.add(card.name)
+                    }
+                }
+                names.size
             }
 
             is DynamicAmount.ManaValueSumOfCollection -> {
@@ -728,6 +752,7 @@ class DynamicAmountEvaluator(
                 // existed on the battlefield (CR 608.2h). Captured at trigger time.
                 if (amount.entity is EffectTarget.EnchantedCreature &&
                     amount.numericProperty is EntityNumericProperty.Power &&
+                    (entityId == null || context.lkiSnapshotFor(amount.entity, entityId) == null) &&
                     (entityId == null || entityId !in state.getBattlefield())
                 ) {
                     return context.triggerContext?.enchantedCreatureLastKnownPower ?: 0
@@ -1127,17 +1152,22 @@ class DynamicAmountEvaluator(
                             ?.get<com.wingedsheep.engine.state.components.player.PlusOneCountersPutOnYourCreaturesThisTurnComponent>()
                             ?.count ?: 0
                     }
+                    TurnTracker.LIBRARY_SEARCHES -> playerIds.sumOf { playerId ->
+                        state.getEntity(playerId)
+                            ?.get<com.wingedsheep.engine.state.components.player.LibrariesSearchedThisTurnComponent>()
+                            ?.count ?: 0
+                    }
                 }
             }
 
-            // Each player's frozen record of the sources that dealt them combat damage this turn,
-            // counted once per source object (Admiral Beckett Brass, Blitzball).
-            is DynamicAmount.CombatDamageSourcesThisTurn -> {
+            // Each player's frozen record of the sources that dealt them damage this turn, counted
+            // once per source object (Admiral Beckett Brass, Blitzball, Inferno Trap).
+            is DynamicAmount.DamageSourcesThisTurn -> {
                 val you = context.controllerId
                 resolveUnifiedPlayerIds(state, amount.player, context, projectedState).sumOf { playerId ->
                     state.getEntity(playerId)
-                        ?.get<com.wingedsheep.engine.state.components.player.CombatDamageSourcesThisTurnComponent>()
-                        ?.countMatching(amount.sourceFilter, you) ?: 0
+                        ?.get<com.wingedsheep.engine.state.components.player.DamageReceivedSourcesThisTurnComponent>()
+                        ?.countMatching(amount.sourceFilter, you, amount.combatOnly) ?: 0
                 }
             }
             is DynamicAmount.PermanentsSacrificedThisTurn -> {
@@ -1239,12 +1269,35 @@ class DynamicAmountEvaluator(
                 }
             }
 
-            is DynamicAmount.CardTypeEnteredUnderControlThisTurn ->
+            // Matched against each entry's frozen characteristics, not the permanent as it is now.
+            is DynamicAmount.PermanentsEnteredUnderControlThisTurn -> {
+                val predicateContext = PredicateContext.fromEffectContext(context)
                 resolveUnifiedPlayerIds(state, amount.player, context, projectedState).sumOf { playerId ->
                     state.getEntity(playerId)
                         ?.get<com.wingedsheep.engine.state.components.player.PermanentsEnteredUnderControlThisTurnComponent>()
-                        ?.countOfType(amount.cardType) ?: 0
+                        ?.entries
+                        ?.count { predicateEvaluator.matchesSnapshot(state, it.asSnapshot(), amount.filter, predicateContext) }
+                        ?: 0
                 }
+            }
+
+            is DynamicAmount.CardTypeEnteredUnderControlLastTurn -> {
+                val sourceId = if (amount.excludeSource) context.sourceId else null
+                val sourceTimestamp = sourceId?.let {
+                    state.getEntity(it)?.get<BattlefieldEntryTimestampComponent>()?.timestamp
+                }
+                resolveUnifiedPlayerIds(state, amount.player, context, projectedState).sumOf { playerId ->
+                    val record = state.getEntity(playerId)
+                        ?.get<com.wingedsheep.engine.state.components.player.PermanentsEnteredUnderControlLastTurnComponent>()
+                        ?.takeIf { it.turnNumber == state.turnNumber - 1 }
+                    record?.entries.orEmpty().count { rec ->
+                        amount.cardType in rec.cardTypes && !(
+                            rec.entityId == sourceId &&
+                                (sourceTimestamp == null || rec.entryTimestamp == null || rec.entryTimestamp == sourceTimestamp)
+                            )
+                    }
+                }
+            }
 
             is DynamicAmount.SubtypeEnteredUnderControlThisTurn -> {
                 val playerIds = resolveUnifiedPlayerIds(state, amount.player, context, projectedState)
@@ -1274,15 +1327,17 @@ class DynamicAmountEvaluator(
                 }
             }
 
-            // One record per death, holding that creature's last-known (projected) subtypes — so a
-            // creature that was a Zubera only through a continuous effect still counts.
-            is DynamicAmount.CreaturesWithSubtypeDiedThisTurn -> {
-                val wanted = amount.subtype.value
+            // One record per death, holding that creature's last-known (projected) characteristics,
+            // token status, controller and owner — so a creature that was a Zubera only through a
+            // continuous effect still counts, and an owner filter ("put into your graveyard") reads
+            // the owner every seat's record froze rather than the controller it is filed under.
+            is DynamicAmount.CreaturesDiedThisTurnMatching -> {
+                val predicateContext = PredicateContext.fromEffectContext(context)
                 resolveUnifiedPlayerIds(state, amount.player, context, projectedState).sumOf { playerId ->
                     state.getEntity(playerId)
                         ?.get<com.wingedsheep.engine.state.components.player.CreatureDeathsThisTurnComponent>()
                         ?.deaths
-                        ?.count { died -> died.subtypes.any { it.equals(wanted, ignoreCase = true) } }
+                        ?.count { predicateEvaluator.matchesSnapshot(state, it, amount.filter, predicateContext) }
                         ?: 0
                 }
             }
@@ -1374,6 +1429,8 @@ class DynamicAmountEvaluator(
         ContextPropertyKey.PREVENTED_DAMAGE_AMOUNT,
         ContextPropertyKey.TRIGGER_LIFE_GAINED,
         ContextPropertyKey.TRIGGER_LIFE_LOST -> context.triggerContext?.damageAmount ?: 0
+        ContextPropertyKey.WOULD_BE_DAMAGE_AMOUNT ->
+            context.triggerContext?.let { it.wouldBeDamageAmount ?: it.damageAmount } ?: 0
 
         ContextPropertyKey.LAST_KNOWN_PLUS_ONE_COUNTER_COUNT,
         ContextPropertyKey.TRIGGER_COUNTERS_PLACED_AMOUNT -> context.triggerContext?.counterCount ?: 0
@@ -1381,6 +1438,10 @@ class DynamicAmountEvaluator(
         ContextPropertyKey.LAST_KNOWN_TOTAL_COUNTER_COUNT -> context.triggerContext?.totalCounterCount ?: 0
 
         ContextPropertyKey.ADDITIONAL_COST_EXILED_COUNT -> context.exiledCardCount
+
+        // Every permanent tapped to pay the cost, recorded at payment (CR 601.2h): untapping or
+        // leaving the battlefield since doesn't undo that it was tapped this way.
+        ContextPropertyKey.TAPPED_AS_COST_COUNT -> context.tappedPermanents.size
 
         // Every card discarded to pay the cost, in whatever zone it is now: the discard is a fact
         // of the cast, not a reference to an object that must still be in the graveyard (Nahiri's
@@ -1405,6 +1466,7 @@ class DynamicAmountEvaluator(
 
         ContextPropertyKey.TRIGGERING_SPELL_MANA_VALUE -> context.triggerContext?.manaValueOfTriggeringSpell ?: 0
 
+        ContextPropertyKey.TIMES_TRIGGERING_SPELL_WAS_KICKED -> context.triggerContext?.timesTriggeringSpellWasKicked ?: 0
         ContextPropertyKey.X_VALUE_OF_TRIGGERING_SPELL -> context.triggerContext?.xValueOfTriggeringSpell ?: 0
 
         ContextPropertyKey.TRIGGER_DIE_RESULT -> context.triggerContext?.dieResult ?: 0
@@ -1663,15 +1725,15 @@ class DynamicAmountEvaluator(
             Aggregation.COUNT -> matchingEntities.size
             Aggregation.MAX -> {
                 val prop = amount.property ?: return 0
-                matchingEntities.maxOfOrNull { resolveCardNumericProperty(state, null, it, prop) } ?: 0
+                matchingEntities.maxOfOrNull { resolveCardNumericProperty(state, null, it, prop, explicitProjection) } ?: 0
             }
             Aggregation.MIN -> {
                 val prop = amount.property ?: return 0
-                matchingEntities.minOfOrNull { resolveCardNumericProperty(state, null, it, prop) } ?: 0
+                matchingEntities.minOfOrNull { resolveCardNumericProperty(state, null, it, prop, explicitProjection) } ?: 0
             }
             Aggregation.SUM -> {
                 val prop = amount.property ?: return 0
-                matchingEntities.sumOf { resolveCardNumericProperty(state, null, it, prop) }
+                matchingEntities.sumOf { resolveCardNumericProperty(state, null, it, prop, explicitProjection) }
             }
             Aggregation.DISTINCT_TYPES -> {
                 matchingEntities.flatMapTo(mutableSetOf()) { entityId ->
@@ -1740,7 +1802,7 @@ class DynamicAmountEvaluator(
             Aggregation.DISTINCT_VALUES -> {
                 val prop = amount.property ?: return 0
                 matchingEntities.mapTo(mutableSetOf()) {
-                    resolveCardNumericProperty(state, null, it, prop)
+                    resolveCardNumericProperty(state, null, it, prop, explicitProjection)
                 }.size
             }
             Aggregation.DISTINCT_MANA_COSTS -> distinctManaCostCount(state, matchingEntities)
@@ -1765,9 +1827,9 @@ class DynamicAmountEvaluator(
             is Player.ControllerOfAffectedEntity -> listOfNotNull(
                 context.affectedEntityId?.let { controllerOf(state, resolveProjection(state, projectedState), it) }
             )
-            // "its controller" / "its owner" inside a ForEach over entities — a single player, or
+            // "its controller" inside a ForEach over entities — a single player, or
             // none outside such a loop.
-            is Player.ControllerOfIterationEntity, is Player.OwnerOfIterationEntity ->
+            is Player.ControllerOfIterationEntity ->
                 listOfNotNull(TargetResolutionUtils.resolvePlayerRef(player, context, state))
             is Player.EachOpponent -> state.getOpponents(context.controllerId)
             is Player.EachOtherPlayer -> state.getOtherPlayers(context.controllerId)
@@ -1802,9 +1864,9 @@ class DynamicAmountEvaluator(
             // resolver (parity with resolvePlayerRef), so aggregates like "creatures that target's
             // controller controls" work (Skulking Killer's "if that opponent controls no other
             // creatures" = AggregateBattlefield(ControllerOf("target"), Creature) == 1).
-            is Player.ControllerOf, is Player.OwnerOf, is Player.OwnerOfSource,
+            is Player.ControllerOf, is Player.OwnerOf,
             is Player.ControllerOfSource, is Player.ControllerOfCause,
-            is Player.ControllerOfTriggeringEntity, is Player.OwnerOfTriggeringEntity,
+            is Player.ControllerOfTriggeringEntity,
             is Player.ControllerOfGrantingSource -> listOfNotNull(
                 TargetResolutionUtils.resolvePlayerRef(player, context, state)
             )
@@ -1846,11 +1908,20 @@ class DynamicAmountEvaluator(
             }
         }.size
 
+    /**
+     * [entityId]'s [property]. Power and toughness come from [projected] when the object has an
+     * entry there (a creature on the battlefield); anywhere else they are its [offBattlefieldStat] —
+     * a characteristic-defining ability still functions in exile or a graveyard (CR 604.3), so a
+     * `*` creature card counts its CDA value, not its printed `0` (Sutured Ghoul exiling a Dungrove
+     * Elder). [cdaProjection] is the projection that CDA reads the battlefield through — a
+     * mid-projection caller passes its intermediate one so it doesn't re-enter the lazy projection.
+     */
     private fun resolveCardNumericProperty(
         state: GameState,
         projected: ProjectedState?,
         entityId: EntityId,
-        property: CardNumericProperty
+        property: CardNumericProperty,
+        cdaProjection: ProjectedState? = projected
     ): Int {
         return when (property) {
             CardNumericProperty.MANA_VALUE -> {
@@ -1859,16 +1930,14 @@ class DynamicAmountEvaluator(
                 if (entity?.has<FaceDownComponent>() == true) 0
                 else ManaValues.of(state, entityId)
             }
-            CardNumericProperty.POWER -> {
+            CardNumericProperty.POWER ->
                 projected?.getPower(entityId)
-                    ?: state.getEntity(entityId)?.get<CardComponent>()?.baseStats?.basePower
+                    ?: offBattlefieldStat(state, entityId, isPower = true, cdaProjection)
                     ?: 0
-            }
-            CardNumericProperty.TOUGHNESS -> {
+            CardNumericProperty.TOUGHNESS ->
                 projected?.getToughness(entityId)
-                    ?: state.getEntity(entityId)?.get<CardComponent>()?.baseStats?.baseToughness
+                    ?: offBattlefieldStat(state, entityId, isPower = false, cdaProjection)
                     ?: 0
-            }
             CardNumericProperty.COUNTERS -> counterCountOf(state, entityId, counterType = null)
             CardNumericProperty.COLOR_COUNT ->
                 resolveColorCount(state, entityId, useProjected = projected != null, explicitProjected = projected)
@@ -1974,6 +2043,20 @@ class DynamicAmountEvaluator(
                 state.getEntity(entityId)
                     ?.get<com.wingedsheep.engine.state.components.battlefield.EnteredWithValueComponent>()
                     ?.value ?: 0
+
+            // How many it devoured as it entered (CR 702.82b); per-object state, LKI off the battlefield.
+            // A filter is matched against each devoured permanent as it last existed (CR 608.2h).
+            is EntityNumericProperty.DevouredCount -> {
+                val devoured = state.getEntity(entityId)
+                    ?.get<com.wingedsheep.engine.state.components.battlefield.DevouredComponent>()
+                    ?.devoured.orEmpty()
+                val filter = property.filter
+                if (filter == null) devoured.size
+                else {
+                    val predicateContext = PredicateContext.fromEffectContext(context)
+                    devoured.count { predicateEvaluator.matchesSnapshot(state, it, filter, predicateContext) }
+                }
+            }
 
             is EntityNumericProperty.AttachmentCount -> {
                 val attachedIds = state.getEntity(entityId)?.get<AttachmentsComponent>()?.attachedIds ?: emptyList()

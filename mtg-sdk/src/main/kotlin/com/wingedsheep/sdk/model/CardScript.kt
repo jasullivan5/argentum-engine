@@ -399,6 +399,16 @@ data class CardScript(
     val selfAlternativeCost: SelfAlternativeCost? = null,
 
     /**
+     * "Spend only mana produced by <sources> to cast this spell" (Myr Superion: creatures). Applies
+     * to every way the spell is cast — its mana cost, an alternative cost, additional mana — the
+     * card-wide counterpart of [SelfAlternativeCost.manaSources], judged the same way: only mana
+     * abilities of permanents matching the filter may be activated for the payment, and floating
+     * mana counts only when its source matched as it made the mana. Keep the filter to type-line
+     * predicates. `null` (the default) means mana from any source.
+     */
+    val castManaSources: com.wingedsheep.sdk.scripting.GameObjectFilter? = null,
+
+    /**
      * Colors that may be spent on the `{X}` portion of this spell's mana cost.
      * Empty means no restriction (X can be paid with any mana, the default).
      *
@@ -421,6 +431,18 @@ data class CardScript(
      * `spell { xMaximum = ... }`.
      */
     val xMaximum: DynamicAmount? = null,
+
+    /**
+     * "X can't be 0." — the smallest X this spell may be cast with (Mind Grind: `xMinimum = 1`),
+     * checked as X is announced (CR 601.2b) on every casting rail: the cast offer's X slider starts
+     * there, an offer whose affordable X falls short of it can't be cast, and the cast validator
+     * rejects a smaller announced X. Casting it without paying its mana cost leaves 0 as the only
+     * legal X (CR 107.3b), so such a cast is impossible. A copy isn't cast and keeps its X. `0`
+     * (the default) is no floor. Route-scoped floors ("if you cast this spell this way") stay on
+     * their route: `Flashback.minimumXValue`, `OptionalAdditionalCost.minimumXValue`. Declared with
+     * `spell { xMinimum = 1 }`.
+     */
+    val xMinimum: Int = 0,
 
     /**
      * "If this card is in your opening hand, you may begin the game with it on the battlefield"

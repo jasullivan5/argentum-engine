@@ -85,7 +85,20 @@ enum class TargetChooser {
      * target permanent …" (Confusion in the Ranks). Distinct from [TriggeringPlayer], which treats
      * the triggering entity itself as the deciding player.
      */
-    ControllerOfTriggeringEntity
+    ControllerOfTriggeringEntity,
+
+    /**
+     * Nobody decides — "target creature an opponent controls **chosen at random**" (Scab-Clan
+     * Giant), "any target chosen at random" (Goblin Test Pilot). As the triggered ability is put on
+     * the stack, or the activated ability is announced (before its costs are paid), the engine draws
+     * one legal target uniformly from the game's seeded RNG with no decision; it is still a real
+     * target (hexproof and protection keep a creature out of the draw, and an illegal target at
+     * resolution fizzles the ability, CR 608.2b). Only a single mandatory target can be drawn —
+     * [TargetObject] and [AnyTarget] reject any other count, and it must be the ability's only
+     * target requirement — and only the triggered- and activated-ability announcement paths honor
+     * it (`CardLinter` fails it anywhere else).
+     */
+    Random
 }
 
 /**
@@ -250,18 +263,30 @@ data class AnyTarget(
      * "Each of up to X targets" (Crackle with Power) — see [TargetRequirement.dynamicMaxCount].
      * Author it with `optional = true` so fewer (or none) may be chosen.
      */
-    override val dynamicMaxCount: DynamicAmount? = null
+    override val dynamicMaxCount: DynamicAmount? = null,
+    /**
+     * The dynamic floor, exactly as on [TargetObject.dynamicMinCount]: set to the same amount as
+     * [dynamicMaxCount] for an exact count — "choose any target, then another target for each time
+     * this spell was kicked" (Comet Storm) is exactly 1 + the kick count. Author it through
+     * `Targets.AnyExactly(count)`.
+     */
+    override val dynamicMinCount: DynamicAmount? = null,
 ) : TargetRequirement {
     override fun applyTextReplacement(replacer: TextReplacer): TargetRequirement {
         val replaced = filter.applyTextReplacement(replacer)
         return if (replaced !== filter) copy(filter = replaced) else this
     }
 
+    /** A [dynamicMinCount] is unknown until read and may resolve to 0, so the static floor is 0. */
+    override val effectiveMinCount: Int
+        get() = if (optional || unlimited || dynamicMinCount != null) 0 else minCount
+
     override val description: String = descriptionOverride
         ?: buildString {
             append(
                 when {
                     unlimited -> "any number of targets"
+                    dynamicMaxCount != null && dynamicMinCount == dynamicMaxCount -> "${dynamicMaxCount.description} targets"
                     dynamicMaxCount != null -> "up to ${dynamicMaxCount.description} targets"
                     count == 1 -> "any target"
                     minCount < count -> "${countRange(maxOf(minCount, 1), count)} targets"
@@ -270,8 +295,23 @@ data class AnyTarget(
             )
             if (filter != GameObjectFilter.Any) append(" that ${filter.description}")
             if (chooser == TargetChooser.Opponent) append(" of an opponent's choice")
+            if (chooser == TargetChooser.Random) append(" chosen at random")
         }
+
+    init {
+        require(chooser != TargetChooser.Random ||
+            (isSingleMandatoryTarget(count, minCount, optional, unlimited, dynamicMaxCount) && dynamicMinCount == null)) {
+            RANDOM_CHOOSER_SHAPE
+        }
+    }
 }
+
+/** A [TargetChooser.Random] draw picks exactly one mandatory target. */
+private fun isSingleMandatoryTarget(count: Int, minCount: Int, optional: Boolean, unlimited: Boolean, dynamicMax: DynamicAmount?) =
+    count == 1 && minCount == 1 && !optional && !unlimited && dynamicMax == null
+
+private const val RANDOM_CHOOSER_SHAPE =
+    "TargetChooser.Random draws exactly one mandatory target: count and minCount must be 1, not optional, unlimited or dynamic"
 
 /**
  * "Target creature or player" - classic burn spell targeting.
@@ -517,6 +557,15 @@ data class TargetObject(
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val ownerDistribution: OwnerDistribution? = null,
     /**
+     * With [ownerDistribution], group the candidates by their *projected controller* instead of their
+     * owner — "for each opponent, destroy target noncreature permanent that player controls" (Sylvan
+     * Primordial): one target per player who controls a legal candidate, so a stolen permanent counts
+     * for the player controlling it now. Meaningless (and rejected) without [ownerDistribution].
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val distributeByController: Boolean = false,
+    /**
      * All targets in this requirement must have equal values of this property, both when chosen
      * and when resolving. Battlefield characteristics use projected state; other zones use the
      * card's characteristics. COUNTERS compares the total number of counters of every kind.
@@ -621,11 +670,19 @@ data class TargetObject(
     override val chooser: TargetChooser = TargetChooser.Controller
 ) : TargetRequirement {
     init {
+        require(!distributeByController || ownerDistribution != null) {
+            "distributeByController only regroups an ownerDistribution requirement"
+        }
         // Both are announced as exclusive pools (one pick per value / per owner) and an equality
         // restriction contradicts a difference one, so they don't combine on one requirement.
         require(differentNumericProperty == null || (sameNumericProperty == null && ownerDistribution == null &&
             !onePerCardType && !onePerColor)) {
             "differentNumericProperty doesn't combine with sameNumericProperty, ownerDistribution or one-per-category targets"
+        }
+        require(chooser != TargetChooser.Random ||
+            (isSingleMandatoryTarget(count, minCount, optional, unlimited, dynamicMaxCount) && dynamicMinCount == null &&
+                ownerDistribution == null && !onePerCardType && !onePerColor)) {
+            RANDOM_CHOOSER_SHAPE
         }
     }
 
@@ -654,7 +711,8 @@ data class TargetObject(
             dynamicMaxCount == DynamicAmount.PlayerCount(com.wingedsheep.sdk.scripting.references.Player.EachOpponent)
         val target = if (other) "other target" else "target"
         val base = when {
-            ownerDistribution != null -> "${if (ownerDistribution == OwnerDistribution.UP_TO_ONE) "up to one" else "one"} $target $noun per eligible owner"
+            ownerDistribution != null -> "${if (ownerDistribution == OwnerDistribution.UP_TO_ONE) "up to one" else "one"} $target $noun per " +
+                if (distributeByController) "eligible controller" else "eligible owner"
             onePerCardType -> "up to one $target $noun of each card type"
             onePerColor -> "up to one $target $noun of each color"
             unlimited && minCount > 0 -> "${numberToWord(minCount)} or more $target $plural"
@@ -681,7 +739,8 @@ data class TargetObject(
         }
         val numericQualified = sameNumericProperty?.let { "$qualified with equal ${it.description}" }
             ?: differentNumericProperty?.let { "$qualified with different ${it.pluralDescription}" } ?: qualified
-        totalAtMost?.let { "$numericQualified with ${it.description}" } ?: numericQualified
+        val capped = totalAtMost?.let { "$numericQualified with ${it.description}" } ?: numericQualified
+        if (chooser == TargetChooser.Random) "$capped chosen at random" else capped
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): TargetRequirement {
@@ -762,21 +821,22 @@ data class TargetOther(
  * walks aligned.
  */
 fun TargetRequirement.withCount(newCount: Int): TargetRequirement {
-    if (newCount == count && !(this is TargetObject && dynamicMinCount != null)) return this
+    if (newCount == count && dynamicMinCount == null) return this
     val clampedMin = minOf(minCount, newCount)
+    // A dynamic minimum is settled once the number of targets is (CR 601.2c): the bound
+    // requirement takes exactly the targets chosen, and becomes the static shape.
     return when (this) {
         is TargetPlayer -> copy(count = newCount)
         is TargetOpponent -> copy(count = newCount)
-        is AnyTarget -> copy(count = newCount, minCount = clampedMin)
+        is AnyTarget -> if (dynamicMinCount != null) {
+            copy(count = newCount, minCount = newCount, dynamicMinCount = null, dynamicMaxCount = null)
+        } else copy(count = newCount, minCount = clampedMin)
         is TargetCreatureOrPlayer -> copy(count = newCount)
         is TargetPermanentOrPlayer -> copy(count = newCount)
         is TargetOpponentOrPlaneswalker -> copy(count = newCount)
         is TargetPlayerOrPlaneswalker -> copy(count = newCount)
         is TargetCreatureOrPlaneswalker -> copy(count = newCount)
         is TargetSpellOrPermanent -> copy(count = newCount)
-        // A dynamic minimum is settled once the number of targets is (CR 601.2c: "Once the number
-        // of targets the spell has is determined, that number doesn't change"): the bound
-        // requirement takes exactly the targets chosen, and becomes the static shape.
         is TargetObject -> if (dynamicMinCount != null) {
             copy(count = newCount, minCount = newCount, dynamicMinCount = null, dynamicMaxCount = null)
         } else copy(count = newCount, minCount = clampedMin)

@@ -12,6 +12,7 @@ import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWas
 import com.wingedsheep.sdk.scripting.effects.SkipDuration
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
+import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.values.CardNumericProperty
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.KSerializer
@@ -110,8 +111,27 @@ internal object RetiredSdkTypeLift {
                 ?: throw UnsupportedGameStateFormatException("Unsupported GameState format: TriggeringEntityHadCardType($cardType)")
             condition(TriggeringEntityWas(filter))
         },
+        // DynamicAmount — the card-type entry count, now the filter-shaped one over the same log
+        "CardTypeEnteredUnderControlThisTurn" to { old ->
+            val cardType = old.string("cardType")
+            val filter = cardTypeFilters[cardType.uppercase()]
+                ?: throw UnsupportedGameStateFormatException(
+                    "Unsupported GameState format: CardTypeEnteredUnderControlThisTurn($cardType)"
+                )
+            JsonObject(
+                buildMap {
+                    put("type", JsonPrimitive("PermanentsEnteredUnderControlThisTurn"))
+                    old["player"]?.let { put("player", it) }
+                    put("filter", encode(GameObjectFilter.serializer(), filter))
+                }
+            )
+        },
         // Condition — the cast-time flag reader, now a comparison over the numeric capture
         "CastTimeFlagSet" to { old -> condition(Conditions.CapturedAtCast(old.string("flag"))) },
+        // Player — the role-specific owners, now OwnerOf over the entity it names
+        "OwnerOfSource" to { _ -> encode(Player.serializer(), Player.OwnerOfSource) },
+        "OwnerOfTriggeringEntity" to { _ -> encode(Player.serializer(), Player.OwnerOfTriggeringEntity) },
+        "OwnerOfIterationEntity" to { _ -> encode(Player.serializer(), Player.OwnerOfIterationEntity) },
         // Effect — the skip effects, now one type over a duration
         "SkipNextDrawStep" to { old -> skipEffect(TurnPart.DRAW_STEP, SkipDuration.NEXT, old["target"]) },
         "SkipNextUntapStep" to { old -> skipEffect(TurnPart.UNTAP_STEP, SkipDuration.NEXT, old["target"]) },
@@ -131,6 +151,16 @@ internal object RetiredSdkTypeLift {
         "SkipDrawStep" to { _ -> static(SkipStepOrPhase(TurnPart.DRAW_STEP)) },
         "GrantHexproofFromMonocoloredToGroup" to { old -> hexproofGrant(ProtectionScope.Monocolored, old) },
         "GrantHexproofFromMulticoloredToGroup" to { old -> hexproofGrant(ProtectionScope.Multicolored, old) },
+        // Effect — the single-stamp next-spell rider, now the general one carrying a ManaSpellRider
+        "MakeNextSpellUncounterable" to { old ->
+            JsonObject(
+                buildMap {
+                    put("type", JsonPrimitive("GrantNextSpellRider"))
+                    put("rider", JsonObject(mapOf("type" to JsonPrimitive("MakesSpellUncounterable"))))
+                    old["spellFilter"]?.let { put("spellFilter", it) }
+                }
+            )
+        },
         // StaticAbility — the toughness-only base setter, now the null-power half of the fixed one
         "SetBaseToughnessForCreatureGroup" to { old ->
             JsonObject(old + ("type" to JsonPrimitive("SetBasePowerToughnessStatic")) + ("power" to JsonNull))

@@ -886,16 +886,26 @@ object Conditions {
         )
 
     /**
-     * If you have more life than an opponent.
+     * If you have more life than an opponent — any single opponent, so it compares against the
+     * fewest life among opponents.
      */
     val MoreLifeThanOpponent: ConditionInterface =
-        Compare(DynamicAmount.LifeTotal(Player.You), ComparisonOperator.GT, DynamicAmount.LifeTotal(Player.EachOpponent))
+        Compare(
+            DynamicAmount.LifeTotal(Player.You),
+            ComparisonOperator.GT,
+            DynamicAmount.LeastAmongPlayers(Player.EachOpponent, DynamicAmount.LifeTotal(Player.You))
+        )
 
     /**
-     * If you have less life than an opponent.
+     * If you have less life than an opponent — any single opponent, so it compares against the
+     * greatest life among opponents.
      */
     val LessLifeThanOpponent: ConditionInterface =
-        Compare(DynamicAmount.LifeTotal(Player.You), ComparisonOperator.LT, DynamicAmount.LifeTotal(Player.EachOpponent))
+        Compare(
+            DynamicAmount.LifeTotal(Player.You),
+            ComparisonOperator.LT,
+            DynamicAmount.GreatestAmongPlayers(Player.EachOpponent, DynamicAmount.LifeTotal(Player.You))
+        )
 
     // =========================================================================
     // Hand Conditions (via Compare / Exists)
@@ -1108,6 +1118,13 @@ object Conditions {
         WasCastFromZoneCondition(Zone.GRAVEYARD)
 
     /**
+     * "If tribute wasn't paid" (CR 702.104b) — the intervening-if of a Tribute creature's enters
+     * trigger. See [tribute] (`dsl/mechanics/TributeDsl.kt`).
+     */
+    val TributeNotPaid: ConditionInterface =
+        TributeNotPaidCondition
+
+    /**
      * If this spell was kicked.
      * Used for kicker spells like Shivan Fire.
      */
@@ -1209,6 +1226,23 @@ object Conditions {
      */
     val SurgeCostWasPaid: ConditionInterface =
         CastChoiceMadeCondition(com.wingedsheep.sdk.scripting.ChoiceSlot.SURGE_CAST)
+
+    /**
+     * "If you do" after "You may cast this card from your graveyard by paying {W}{U}{B}{R}{G} rather
+     * than paying its mana cost" — the spell was cast through the card's own priced cast-from-zone
+     * permission ([com.wingedsheep.sdk.scripting.MayCastSelfFromZones.alternativeManaCost], CR 118.9).
+     * False for a cast from hand and for a cast from the same zone through any *other* permission
+     * (Muldrotha, a graveyard-cast grant), which pays the printed mana cost. Pair it with an
+     * `EntersWithCounters(condition = …)` replacement for Worldheart Phoenix's "it enters with two
+     * +1/+1 counters on it".
+     *
+     * A facade over the durable choice-slot read
+     * ([com.wingedsheep.sdk.scripting.ChoiceSlot.SELF_ZONE_COST_PAID]): read from the spell on the
+     * stack while it resolves (a copy keeps the original's answer, CR 707.10), and from the flag
+     * stamped on the permanent a permanent spell becomes.
+     */
+    val SelfZoneCostWasPaid: ConditionInterface =
+        CastChoiceMadeCondition(com.wingedsheep.sdk.scripting.ChoiceSlot.SELF_ZONE_COST_PAID)
 
     /**
      * If **evidence was collected** for this spell (CR 701.59c, Murders at Karlov Manor) — its
@@ -1912,6 +1946,14 @@ object Conditions {
         trackerAtLeast(com.wingedsheep.sdk.scripting.values.TurnTracker.DILEMMAS_FACED, atLeast, player)
 
     /**
+     * "If [player] searched their library this turn" — at least one search of their own library
+     * ([com.wingedsheep.sdk.scripting.values.TurnTracker.LIBRARY_SEARCHES]). Over
+     * `Player.EachOpponent` it is "if an opponent searched their library this turn" (Archive Trap).
+     */
+    fun SearchedTheirLibraryThisTurn(player: Player = Player.You): ConditionInterface =
+        trackerAtLeast(com.wingedsheep.sdk.scripting.values.TurnTracker.LIBRARY_SEARCHES, 1, player)
+
+    /**
      * "If you've paid or lost N or more {E} this turn" (Izzet Generatorium) — every energy counter
      * removed from the player this turn, paid as a cost or lost to an effect
      * ([com.wingedsheep.sdk.scripting.values.TurnTracker.ENERGY_PAID_OR_LOST]).
@@ -2144,6 +2186,13 @@ object Conditions {
         trackerAtLeast(com.wingedsheep.sdk.scripting.values.TurnTracker.LIFE_LOST, player = Player.EachOpponent)
 
     /**
+     * If an opponent was dealt damage this turn, combat or noncombat — bloodthirst's condition
+     * (CR 702.54a). Damage, not life loss: Blood Seeker's life loss doesn't count.
+     */
+    val OpponentWasDealtDamageThisTurn: ConditionInterface =
+        trackerAtLeast(com.wingedsheep.sdk.scripting.values.TurnTracker.DAMAGE_RECEIVED, player = Player.EachOpponent)
+
+    /**
      * If an opponent lost life last turn — the turn before this one, whoever's it was (Feast on
      * the Fallen).
      */
@@ -2201,7 +2250,7 @@ object Conditions {
     /**
      * If [player] was dealt combat damage this turn by [atLeast] or more distinct sources matching
      * [sourceFilter], each judged as it was when it dealt the damage — a [Compare] over
-     * [DynamicAmount.CombatDamageSourcesThisTurn]. "A player who was dealt combat damage by three or
+     * [DynamicAmount.DamageSourcesThisTurn]. "A player who was dealt combat damage by three or
      * more Pirates this turn" (Admiral Beckett Brass, inside `StatePredicate.ControllerMeets`, where
      * [Player.You] is the candidate's controller); "an opponent was dealt combat damage by a legendary
      * creature this turn" (Blitzball).
@@ -2212,7 +2261,24 @@ object Conditions {
         player: Player = Player.You,
     ): ConditionInterface =
         Compare(
-            DynamicAmount.CombatDamageSourcesThisTurn(player, sourceFilter),
+            DynamicAmount.DamageSourcesThisTurn(player, sourceFilter, combatOnly = true),
+            ComparisonOperator.GTE,
+            DynamicAmount.Fixed(atLeast)
+        )
+
+    /**
+     * If [player] was dealt damage — combat or noncombat — this turn by [atLeast] or more distinct
+     * sources matching [sourceFilter], each judged as it was when it dealt the damage: a [Compare]
+     * over [DynamicAmount.DamageSourcesThisTurn]. "If you've been dealt damage by two or more
+     * creatures this turn" (Inferno Trap). The combat-only form is [PlayerWasDealtCombatDamageThisTurnBy].
+     */
+    fun PlayerWasDealtDamageThisTurnBy(
+        sourceFilter: GameObjectFilter,
+        atLeast: Int = 1,
+        player: Player = Player.You,
+    ): ConditionInterface =
+        Compare(
+            DynamicAmount.DamageSourcesThisTurn(player, sourceFilter),
             ComparisonOperator.GTE,
             DynamicAmount.Fixed(atLeast)
         )
@@ -2576,6 +2642,32 @@ object Conditions {
         com.wingedsheep.sdk.scripting.conditions.CreatureDiedThisTurnMatching(GameObjectFilter.Creature.notNamed(name), player)
 
     /**
+     * "if a [filter] permanent under [player]'s control was destroyed this turn by a spell or ability
+     * [destroyedBy] controlled". Cobra Trap (ZEN): `PermanentDestroyedThisTurn(
+     * GameObjectFilter.NoncreaturePermanent, Player.You, destroyedBy = Player.EachOpponent)`.
+     * Sacrifices and state-based destruction (lethal damage) don't count.
+     */
+    fun PermanentDestroyedThisTurn(
+        filter: GameObjectFilter = GameObjectFilter.Permanent,
+        player: Player = Player.You,
+        destroyedBy: Player = Player.Each
+    ): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.PermanentDestroyedThisTurn(filter, player, destroyedBy)
+
+    /**
+     * "if a [filter] spell [player] cast this turn was countered by a spell or ability [counteredBy]
+     * controlled". Summoning Trap (ZEN): `SpellCounteredThisTurn(GameObjectFilter.Creature,
+     * Player.You, counteredBy = Player.EachOpponent)`. A spell that fizzles on resolution (CR 608.2b)
+     * wasn't countered.
+     */
+    fun SpellCounteredThisTurn(
+        filter: GameObjectFilter = GameObjectFilter.Any,
+        player: Player = Player.You,
+        counteredBy: Player = Player.Each
+    ): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.SpellCounteredThisTurn(filter, player, counteredBy)
+
+    /**
      * Intervening-if: "if a permanent you controlled left the battlefield this turn".
      * Per-player (scoped to the source's controller), counts every permanent type
      * including lands and tokens — broader than [CreatureDiedThisTurn]/[ControlledCreatureDiedThisTurn].
@@ -2630,6 +2722,13 @@ object Conditions {
      */
     val IsFirstUpkeepStepOfTurn: ConditionInterface =
         com.wingedsheep.sdk.scripting.conditions.IsFirstUpkeepStepOfTurn
+
+    /**
+     * If this turn is an extra turn (CR 500.7) — "during extra turns". Gate a `CantAttack` on it
+     * for "can't attack during extra turns" (Medomai the Ageless).
+     */
+    val IsExtraTurn: ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.IsExtraTurn
 
     /**
      * If it's the first combat phase of the turn (not an extra combat phase inserted by

@@ -35,6 +35,12 @@ import com.wingedsheep.engine.state.components.identity.MorphDataComponent
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.conditions.AllConditions
+import com.wingedsheep.sdk.scripting.conditions.AnyCondition
+import com.wingedsheep.sdk.scripting.conditions.Condition
+import com.wingedsheep.sdk.scripting.conditions.EntityMatches
+import com.wingedsheep.sdk.scripting.conditions.NotCondition
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
 import com.wingedsheep.sdk.scripting.predicates.ControllerPredicate
@@ -251,14 +257,7 @@ internal class AffectsFilterResolver(
         }
     }
 
-    fun isSubtypeDependentFilter(filter: AffectsFilter): Boolean {
-        return filter is AffectsFilter.OtherCreaturesWithSubtype ||
-            filter is AffectsFilter.WithSubtype ||
-            (filter is AffectsFilter.Generic && (
-                filter.groupFilter.baseFilter.cardPredicates.any { it is CardPredicate.HasSubtype } ||
-                filter.groupFilter.chosenSubtypeKey != null
-            ))
-    }
+    fun isSubtypeDependentFilter(filter: AffectsFilter): Boolean = readsSubtypes(filter)
 
     /**
      * True when the filter reads keywords ("creatures without flying" — Moat). Such a filter must
@@ -298,7 +297,9 @@ internal class AffectsFilterResolver(
             filter is AffectsFilter.OtherCreaturesYouControl ||
             filter is AffectsFilter.OwnCreaturesWithCounter ||
             filter is AffectsFilter.OtherCreaturesWithSubtype ||
-            (filter is AffectsFilter.Generic && filter.groupFilter.baseFilter.controllerPredicate != null)
+            (filter is AffectsFilter.Generic && withNestedHostFilters(filter.groupFilter.baseFilter).any {
+                it.controllerPredicate != null
+            })
     }
 
     /**
@@ -318,9 +319,31 @@ internal class AffectsFilterResolver(
             filter is AffectsFilter.OwnCreaturesWithCounter ||
             filter is AffectsFilter.CreaturesWithCounter ||
             filter is AffectsFilter.FaceDownCreatures ||
-            (filter is AffectsFilter.Generic && filter.groupFilter.baseFilter.cardPredicates.any {
-                it is CardPredicate.IsCreature
+            (filter is AffectsFilter.Generic && withNestedHostFilters(filter.groupFilter.baseFilter).any { f ->
+                f.cardPredicates.any { it is CardPredicate.IsCreature }
             })
+    }
+
+    /**
+     * The Layer-4 form of [isCreatureDependentFilter]: also true for a group that reads
+     * *non*creature status, at any depth. Inside Layer 4 a "noncreature artifact" group (Bludgeon
+     * Brawl, March of the Machines) depends on the type effects that make an artifact a creature
+     * (Ensoul Artifact) exactly as a "creature" group does (CR 613.8a), so it applies after them with
+     * its set re-resolved. Only the type layer asks this: a later-layer part of such an effect keeps
+     * the set its Layer-4 part saw (a CR 613.6 group lock, or March's own "noncreature" P/T static,
+     * which must still reach the artifacts it just animated).
+     */
+    fun isCreatureStatusDependentFilter(filter: AffectsFilter): Boolean =
+        isCreatureDependentFilter(filter) ||
+            (filter is AffectsFilter.Generic && filter.groupFilter.baseFilter.cardPredicates.any(::readsCreatureStatus))
+
+    /** Whether [predicate] reads creature status — "creature" or "noncreature", at any depth. */
+    private fun readsCreatureStatus(predicate: CardPredicate): Boolean = when (predicate) {
+        is CardPredicate.IsCreature, is CardPredicate.IsNoncreature -> true
+        is CardPredicate.Not -> readsCreatureStatus(predicate.predicate)
+        is CardPredicate.And -> predicate.predicates.any(::readsCreatureStatus)
+        is CardPredicate.Or -> predicate.predicates.any(::readsCreatureStatus)
+        else -> false
     }
 
     private fun resolveGenericFilter(
@@ -368,6 +391,7 @@ internal class AffectsFilterResolver(
 
         return state.getBattlefield().filter { entityId ->
             if (groupFilter.excludeSelf && entityId == sourceId) return@filter false
+            if (entityId in groupFilter.excludedEntities) return@filter false
 
             val container = state.getEntity(entityId) ?: return@filter false
             val card = container.get<CardComponent>() ?: return@filter false
@@ -412,14 +436,15 @@ internal class AffectsFilterResolver(
 
             // Check card predicates using projected values when available
             val types = projected?.types ?: card.typeLine.cardTypes.map { it.name }.toSet()
-            val subtypes = projected?.subtypes ?: run {
+            val isFaceDown = projected?.isFaceDown ?: container.has<FaceDownComponent>()
+            // A face-down permanent has only the subtypes it gained (CR 708.2a).
+            val subtypes = projected?.subtypes ?: if (isFaceDown) emptySet() else run {
                 val baseSubtypes = card.typeLine.subtypes.map { it.value }.toSet()
                 if (Keyword.CHANGELING in card.baseKeywords) baseSubtypes + Subtype.ALL_CREATURE_TYPES
                 else baseSubtypes
             }
             val colors = projected?.colors ?: card.colors.map { it.name }.toSet()
             val keywords = projected?.keywords ?: (card.baseKeywords.map { it.name } + card.baseFlags.map { it.name }).toSet()
-            val isFaceDown = projected?.isFaceDown ?: container.has<FaceDownComponent>()
 
             fun matchesPredicate(predicate: CardPredicate): Boolean = when (predicate) {
                 is CardPredicate.And -> predicate.predicates.all(::matchesPredicate)
@@ -464,7 +489,7 @@ internal class AffectsFilterResolver(
 
             // Check state predicates
             for (predicate in baseFilter.statePredicates) {
-                if (!matchesStatePredicateForProjection(state, entityId, predicate, container, isFaceDown, projectedValues, controller, sourceId)) {
+                if (!matchesStatePredicateForProjection(state, entityId, predicate, container, isFaceDown, projectedValues, controller, sourceId) { relationalProjection }) {
                     return@filter false
                 }
             }
@@ -498,7 +523,15 @@ internal class AffectsFilterResolver(
          * [StatePredicate.IsAttackingEnchantedPlayer], which has to find the player the source Aura
          * enchants. Null when there is no source in scope, in which case those predicates fail closed.
          */
-        sourceId: EntityId?
+        sourceId: EntityId?,
+        /**
+         * The projection as it stands at this point of the pass (layers applied so far), built at
+         * most once per filter. Predicates that nest a whole filter evaluated against *another*
+         * permanent ([StatePredicate.AttachedTo], [StatePredicate.HasAttached]) hand that filter to
+         * the shared [PredicateEvaluator] over it, so the other permanent's control, types and
+         * keywords are the ones the layers have produced so far.
+         */
+        relationalProjection: () -> ProjectedState
     ): Boolean = when (predicate) {
         // Everything this resolver is handed is already a battlefield permanent, so the predicate
         // is trivially satisfied here; it only does work in PredicateEvaluator, where an object
@@ -596,20 +629,27 @@ internal class AffectsFilterResolver(
         // (there's no per-recipient "source" here); it's only evaluated in damage-prevention
         // recipient filters via PredicateEvaluator. Never match in this context.
         StatePredicate.InSameBandAsSource -> false
-        // Source-relative: "blocking the source" needs the ability's source permanent, absent in
-        // group-static projection. Only meaningful in target/group-damage contexts via
-        // PredicateEvaluator. Never match here.
-        StatePredicate.IsBlockingSource -> false
-        // The reverse direction ("creatures it's blocking") — same: no source permanent here.
-        StatePredicate.IsBlockedBySource -> false
-        // Same reasoning for the both-directions live pairing — no source permanent here.
-        StatePredicate.IsCombatPairedWithSource -> false
+        // Source-relative combat pairing (CR 509), read live against the static ability's own source
+        // permanent: "Creatures blocking or blocked by this creature have lifelink" (Alms Beast).
+        // Combat components aren't projected, so reading base state is correct here.
+        StatePredicate.IsBlockingSource ->
+            sourceId != null && CombatStatusQueries.isBlockingSource(container, sourceId)
+        StatePredicate.IsBlockedBySource ->
+            sourceId != null && CombatStatusQueries.isBlockedBySource(state, entityId, sourceId)
+        StatePredicate.IsCombatPairedWithSource ->
+            sourceId != null && CombatStatusQueries.isCombatPairedWithSource(state, entityId, container, sourceId)
         // Loop-relative; only meaningful inside a ForEach at resolution, never in projection.
         StatePredicate.IsBlockingIterationEntity -> false
         // Role-relative ("blocking it"); needs an effect context, never present in projection.
         is StatePredicate.IsBlockingEntity -> false
-        // Reference-relative identity; projection has no effect context to resolve it.
-        is StatePredicate.IsEntity -> false
+        // Nested partner filter needs the full evaluator — fails closed in projection like the
+        // other relational predicates here.
+        is StatePredicate.IsPairedWith -> false
+        // Reference-relative identity: a reference pinned at resolution (ResolutionFilterBaker)
+        // names its object outright; any other needs an effect context projection doesn't have.
+        is StatePredicate.IsEntity ->
+            (predicate.reference as? EffectTarget.SpecificEntity)
+                ?.entityId == entityId
         // Source-relative: "created with the source" needs the ability's source permanent, absent
         // in group-static projection. Only meaningful in target/gather-filter contexts via
         // PredicateEvaluator. Never match here.
@@ -771,7 +811,7 @@ internal class AffectsFilterResolver(
         is StatePredicate.BlockPairedWithMatchingThisTurn -> false
         // Relative to a referenced entity a static's affected-set has no way to name; no static
         // uses it, so projection matches nothing rather than guessing.
-        is StatePredicate.BlockPairedWithEntityThisTurn -> false
+        is StatePredicate.BlockPairedWithEntity -> false
         StatePredicate.IsFaceDown -> isFaceDown
         StatePredicate.IsFaceUp -> !isFaceDown
         StatePredicate.IsCommander ->
@@ -859,11 +899,27 @@ internal class AffectsFilterResolver(
         StatePredicate.IsModified -> com.wingedsheep.engine.handlers.predicates.isModified(state, entityId) {
             projectedController(state, it, projectedValues)
         }
-        // A general "attached to <filter>" host constraint whose nested filter may carry a controller
-        // predicate ("a creature you control"). Group-static projection has no ability controller to
-        // resolve that "you", so this predicate is only meaningful in target/condition contexts via
-        // PredicateEvaluator (where the controllerId is supplied). Never match in projection.
-        is StatePredicate.AttachedTo -> false
+        // "Auras attached to permanents you control" (Umbra Mystic): the nested filter is evaluated
+        // against the host through the shared PredicateEvaluator, over the projection built so far,
+        // with its "you" bound to the static's controller. Fails closed without a controller, as
+        // IsEnchantedByAura does — a "you" nobody holds must not match every host.
+        is StatePredicate.AttachedTo -> {
+            val hostId = container.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId
+            hostId != null && sourceController != null && relationalEvaluator.matches(
+                state, relationalProjection(), hostId, predicate.filter,
+                com.wingedsheep.engine.handlers.PredicateContext(controllerId = sourceController, sourceId = sourceId)
+            )
+        }
+        // Its inverse ("with <filter> attached"): the same evaluation over each attachment.
+        is StatePredicate.HasAttached -> {
+            val attachedIds = container.get<AttachmentsComponent>()?.attachedIds.orEmpty()
+            sourceController != null && attachedIds.any {
+                relationalEvaluator.matches(
+                    state, relationalProjection(), it, predicate.filter,
+                    com.wingedsheep.engine.handlers.PredicateContext(controllerId = sourceController, sourceId = sourceId)
+                )
+            }
+        }
         // "whose controller <condition>" needs a condition evaluated for the candidate's
         // controller, which the group-static projection pass cannot do here.
         // Only meaningful in target/condition contexts via PredicateEvaluator.
@@ -930,13 +986,13 @@ internal class AffectsFilterResolver(
         StatePredicate.HasLockedDoor ->
             container.get<RoomComponent>()?.lockedFaces?.isNotEmpty() == true
         is StatePredicate.Or -> predicate.predicates.any {
-            matchesStatePredicateForProjection(state, entityId, it, container, isFaceDown, projectedValues, sourceController, sourceId)
+            matchesStatePredicateForProjection(state, entityId, it, container, isFaceDown, projectedValues, sourceController, sourceId, relationalProjection)
         }
         is StatePredicate.And -> predicate.predicates.all {
-            matchesStatePredicateForProjection(state, entityId, it, container, isFaceDown, projectedValues, sourceController, sourceId)
+            matchesStatePredicateForProjection(state, entityId, it, container, isFaceDown, projectedValues, sourceController, sourceId, relationalProjection)
         }
         is StatePredicate.Not -> !matchesStatePredicateForProjection(
-            state, entityId, predicate.predicate, container, isFaceDown, projectedValues, sourceController, sourceId
+            state, entityId, predicate.predicate, container, isFaceDown, projectedValues, sourceController, sourceId, relationalProjection
         )
     }
 
@@ -1086,9 +1142,9 @@ internal class AffectsFilterResolver(
         CardPredicate.HasActivatedAbility -> card.hasActivatedAbility
         CardPredicate.HasCycling -> card.hasCycling
         CardPredicate.HasKicker -> card.hasKicker
-        is CardPredicate.HasSubtype -> if (isFaceDown) false else subtypes.any { it.equals(predicate.subtype.value, ignoreCase = true) }
-        is CardPredicate.NotSubtype -> if (isFaceDown) true else subtypes.none { it.equals(predicate.subtype.value, ignoreCase = true) }
-        is CardPredicate.HasAnyOfSubtypes -> if (isFaceDown) false else predicate.subtypes.any { sub -> subtypes.any { it.equals(sub.value, ignoreCase = true) } }
+        is CardPredicate.HasSubtype -> subtypes.any { it.equals(predicate.subtype.value, ignoreCase = true) }
+        is CardPredicate.NotSubtype -> subtypes.none { it.equals(predicate.subtype.value, ignoreCase = true) }
+        is CardPredicate.HasAnyOfSubtypes -> predicate.subtypes.any { sub -> subtypes.any { it.equals(sub.value, ignoreCase = true) } }
         is CardPredicate.HasColor -> predicate.color.name in colors
         is CardPredicate.NotColor -> predicate.color.name !in colors
         // No resolution-time chosen color in a static-ability projection context.
@@ -1156,7 +1212,7 @@ internal class AffectsFilterResolver(
         }
         CardPredicate.ManaValueIsEven -> faceDownAwareManaValue(card, isFaceDown) % 2 == 0
         CardPredicate.ManaValueIsOdd -> faceDownAwareManaValue(card, isFaceDown) % 2 != 0
-        CardPredicate.HasXInManaCost -> if (isFaceDown) false else card.manaCost.hasX
+        is CardPredicate.HasManaSymbolInCost -> if (isFaceDown) false else card.manaCost.has(predicate.kind)
         CardPredicate.HasRepeatedManaSymbol -> if (isFaceDown) false else card.manaCost.hasRepeatedSymbol
         is CardPredicate.ManaCostIs -> if (isFaceDown) false else card.manaCost == predicate.manaCost
         is CardPredicate.ColoredManaSymbolsAtLeast ->
@@ -1170,7 +1226,7 @@ internal class AffectsFilterResolver(
         CardPredicate.NameNotSharedWithControlledRoom -> false
         is CardPredicate.OriginallyPrintedInSet ->
             card.originalSetCode?.equals(predicate.setCode, ignoreCase = true) == true
-        is CardPredicate.HasBasicLandType -> if (isFaceDown) false else subtypes.any { it.equals(predicate.landType, ignoreCase = true) }
+        is CardPredicate.HasBasicLandType -> subtypes.any { it.equals(predicate.landType, ignoreCase = true) }
         is CardPredicate.And -> predicate.predicates.all { matchesCardPredicateForProjection(it, card, container, projected, types, subtypes, colors, keywords, isFaceDown) }
         is CardPredicate.Or -> predicate.predicates.any { matchesCardPredicateForProjection(it, card, container, projected, types, subtypes, colors, keywords, isFaceDown) }
         is CardPredicate.Not ->
@@ -1203,6 +1259,7 @@ internal class AffectsFilterResolver(
         is CardPredicate.SharesNameWith,
         is CardPredicate.SharesColorWithPermanentYouControl,
         is CardPredicate.SharesNameWithYourCard,
+        is CardPredicate.SharesNameWithAttachment,
         is CardPredicate.DoesNotShareCreatureTypeWithPermanentYouControl,
         is CardPredicate.DoesNotShareLandTypeWithPermanentYouControl,
         is CardPredicate.HasSubtypeFromVariable,
@@ -1240,11 +1297,78 @@ internal class AffectsFilterResolver(
 }
 
 /**
+ * True when [filter] picks its objects by subtype ("other Goblins", "non-Human creatures",
+ * "creatures of the chosen type"), looking through `And`/`Or`/`Not`.
+ */
+internal fun readsSubtypes(filter: AffectsFilter): Boolean =
+    filter is AffectsFilter.OtherCreaturesWithSubtype ||
+        filter is AffectsFilter.WithSubtype ||
+        (filter is AffectsFilter.Generic && (
+            withNestedHostFilters(filter.groupFilter.baseFilter).any { f -> f.cardPredicates.any(::readsSubtypes) } ||
+                filter.groupFilter.chosenSubtypeKey != null
+            ))
+
+private fun readsSubtypes(predicate: CardPredicate): Boolean = when (predicate) {
+    is CardPredicate.HasSubtype, is CardPredicate.NotSubtype, is CardPredicate.HasAnyOfSubtypes,
+    is CardPredicate.HasBasicLandType, CardPredicate.HasChosenSubtype, is CardPredicate.HasSubtypeFromVariable,
+    is CardPredicate.HasSubtypeInStoredList, is CardPredicate.HasSubtypeInEachStoredGroup,
+    is CardPredicate.SharesCreatureTypeWith -> true
+    is CardPredicate.Not -> readsSubtypes(predicate.predicate)
+    is CardPredicate.And -> predicate.predicates.any(::readsSubtypes)
+    is CardPredicate.Or -> predicate.predicates.any(::readsSubtypes)
+    else -> false
+}
+
+/**
  * The keywords a [AffectsFilter.Generic] filter's card predicates read, looking through
  * `And`/`Or`/`Not`; empty for every other filter shape.
  */
 internal fun keywordsReadBy(filter: AffectsFilter): Set<Keyword> {
     if (filter !is AffectsFilter.Generic) return emptySet()
+    return withNestedHostFilters(filter.groupFilter.baseFilter).flatMapTo(mutableSetOf(), ::keywordsReadBy)
+}
+
+/**
+ * [filter] plus every filter nested in its [StatePredicate.AttachedTo] / [StatePredicate.HasAttached]
+ * predicates, at any depth. Those nested filters are read against another permanent (the host, or
+ * an attachment) during projection, so whatever they read — its controller, creature status,
+ * subtypes, keywords — is a layer dependency of the group exactly as if the group read it itself:
+ * "Auras attached to permanents you control" has to be re-resolved once control is settled.
+ */
+internal fun withNestedHostFilters(filter: GameObjectFilter): List<GameObjectFilter> {
+    val out = mutableListOf<GameObjectFilter>()
+    fun visitFilter(f: GameObjectFilter) {
+        out += f
+        fun visit(p: StatePredicate) {
+            when (p) {
+                is StatePredicate.AttachedTo -> visitFilter(p.filter)
+                is StatePredicate.HasAttached -> visitFilter(p.filter)
+                is StatePredicate.And -> p.predicates.forEach(::visit)
+                is StatePredicate.Or -> p.predicates.forEach(::visit)
+                is StatePredicate.Not -> visit(p.predicate)
+                else -> {}
+            }
+        }
+        f.statePredicates.forEach(::visit)
+    }
+    visitFilter(filter)
+    return out
+}
+
+/**
+ * The keywords a condition reads through an [EntityMatches] filter ("as long as it has
+ * defender", Manor Gargoyle), looking through [AllConditions] / [AnyCondition] / [NotCondition];
+ * empty for every other condition shape.
+ */
+internal fun keywordsReadBy(condition: Condition): Set<Keyword> = when (condition) {
+    is EntityMatches -> keywordsReadBy(condition.filter)
+    is AllConditions -> condition.conditions.flatMapTo(mutableSetOf(), ::keywordsReadBy)
+    is AnyCondition -> condition.conditions.flatMapTo(mutableSetOf(), ::keywordsReadBy)
+    is NotCondition -> keywordsReadBy(condition.condition)
+    else -> emptySet()
+}
+
+private fun keywordsReadBy(filter: GameObjectFilter): Set<Keyword> {
     val out = mutableSetOf<Keyword>()
     fun visit(p: CardPredicate) {
         when (p) {
@@ -1256,6 +1380,6 @@ internal fun keywordsReadBy(filter: AffectsFilter): Set<Keyword> {
             else -> {}
         }
     }
-    filter.groupFilter.baseFilter.cardPredicates.forEach(::visit)
+    filter.cardPredicates.forEach(::visit)
     return out
 }

@@ -27,8 +27,8 @@ import kotlinx.serialization.json.encodeToJsonElement
  * be missed the way a hand-written `when` over the composite amounts could.
  *
  * Two entries that look like they belong on the safe side but do not:
- *  - `ControllerOf` / `OwnerOf` take a `targetDescription` string and resolve through
- *    `context.targets`, so they are chosen-target reads despite naming no target type.
+ *  - `ControllerOf` / `OwnerOf` resolve through `context.targets` by default, and a default entity
+ *    isn't in the scanned JSON, so they are rejected whichever entity they name.
  *  - `VariableReference` reads the resolution pipeline's stored numbers, which the projector has no
  *    copy of.
  * And four that look unsafe but are not, so they are deliberately absent: `DistinctColorsManaSpent`,
@@ -38,7 +38,8 @@ import kotlinx.serialization.json.encodeToJsonElement
 private val CONTEXT_SCOPED_SERIAL_NAMES: Set<String> = setOf(
     // DynamicAmount
     "XValue", "CastX", "CastChoice", "ContextProperty", "VariableReference", "StoredCardManaValue",
-    "DistinctEntitiesInCollections", "DistinctCardTypesInCollections", "ManaValueSumOfCollection",
+    "DistinctEntitiesInCollections", "DistinctCardTypesInCollections", "DistinctNamesInCollections",
+    "ManaValueSumOfCollection",
     "TotalManaSpent", "ManaSpentOnX", "PermanentsSacrificedThisWay",
     "TotalPowerSacrificedThisWay", "CountersRemovedAsCost", "StationCharge",
     "LastKnownSourceCounters", "LastKnownDamageDealtToSource",

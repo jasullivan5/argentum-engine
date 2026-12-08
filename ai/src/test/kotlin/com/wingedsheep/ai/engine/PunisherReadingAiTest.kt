@@ -1,5 +1,6 @@
 package com.wingedsheep.ai.engine
 
+import com.wingedsheep.ai.engine.knowledge.CardIntentAnalyzer
 import com.wingedsheep.ai.engine.knowledge.IntentCatalog
 import com.wingedsheep.ai.engine.knowledge.IntentTag
 import com.wingedsheep.ai.engine.knowledge.TargetPolarity
@@ -40,6 +41,32 @@ class PunisherReadingAiTest : ScenarioTestBase() {
         test("an opponent's choice of losses that includes a discard reads as discard") {
             withClue("Thornplate Intimidator: sacrifice, discard or lose 3 life, the opponent's pick") {
                 intents.forEffect(trigger("Thornplate Intimidator").effect).tags shouldContain IntentTag.DISCARD
+            }
+        }
+
+        test("a life-loss toll an opponent may buy off with mana still reads as draining them") {
+            withClue("Isolation Cell: the caster pays {2} or loses 2 life — either way it costs them") {
+                intents.forCard(cardRegistry.requireCard("Isolation Cell")).tags shouldContain IntentTag.DAMAGE_TO_PLAYERS
+            }
+        }
+
+        test("an opponent's mana tax on our payoff reads as that payoff") {
+            withClue("Rhystic Study: the draw an opponent may tax away is still card draw") {
+                CardIntentAnalyzer.analyze(cardRegistry.requireCard("Rhystic Study")).tags shouldContain IntentTag.DRAW
+            }
+            withClue("Kazuul, Tyrant of the Cliffs: the Ogre an attacker's controller may pay {3} to stop is a token maker") {
+                CardIntentAnalyzer.analyze(cardRegistry.requireCard("Kazuul, Tyrant of the Cliffs")).tags shouldContain IntentTag.TOKEN_MAKER
+            }
+            withClue("Elesh Norn: a damage source's controller loses 2 life unless they pay {1} — a drain either way") {
+                CardIntentAnalyzer.analyze(cardRegistry.requireCard("Elesh Norn")).tags shouldContain IntentTag.DAMAGE_TO_PLAYERS
+            }
+        }
+
+        test("the target of an opponent-taxed payoff reads as the payoff does") {
+            val ability = cardRegistry.requireCard("Scarwood Bandits").script.activatedAbilities.single()
+            withClue("Scarwood Bandits: gaining control of the artifact, unless an opponent pays {2}, is aimed at theirs") {
+                intents.effectTargetPolarities(ability.effect, ability.targetRequirements, "Scarwood Bandits") shouldBe
+                    listOf(TargetPolarity.HARMFUL)
             }
         }
     }

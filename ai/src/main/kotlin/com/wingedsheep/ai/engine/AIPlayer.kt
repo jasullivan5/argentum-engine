@@ -108,6 +108,13 @@ class AIPlayer(
     }
 
     /**
+     * Whether the engine accepts [action] as the next step from [state] — for a declaration this
+     * seat builds for another seat (a routed block declaration it wants to leave empty), where the
+     * owing seat's requirements decide what's legal.
+     */
+    fun isAccepted(state: GameState, action: GameAction): Boolean = simulator.accepts(state, action)
+
+    /**
      * Respond to a pending decision.
      */
     fun respondToDecision(state: GameState, decision: PendingDecision): DecisionResponse {
@@ -302,6 +309,7 @@ class AIPlayer(
                     walkersFaceTheNextAttack = profile.defendPlaneswalkers,
                     grantedLoyaltyAbilities = profile.spendFuelWalkers,
                     walkersAsEngines = profile.walkersPricedAsEngines,
+                    misaimedAurasAreNoAsset = profile.misaimedAurasAreNoAsset,
                 ),
                 priceLandsInHandAsMana = profile.priceLandsInHandAsMana,
                 evasionAfterAttacking = profile.evasionAfterAttacking,

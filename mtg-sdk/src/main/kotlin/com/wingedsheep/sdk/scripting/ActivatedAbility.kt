@@ -15,6 +15,7 @@ import com.wingedsheep.sdk.scripting.effects.UnattachEquipmentEffect
 import com.wingedsheep.sdk.scripting.effects.ZonePlacement
 import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.sdk.scripting.targets.TargetChooser
 import com.wingedsheep.sdk.scripting.targets.TargetObject
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
@@ -266,6 +267,14 @@ data class ActivatedAbility(
         require(payOnlyWithManaOf == null || !isManaAbility) {
             "payOnlyWithManaOf is not supported on mana abilities"
         }
+        // The activation path draws a random target only when it is the ability's one target and
+        // no mode adds more; beside other targets the controller would silently pick it instead.
+        val modeTargets = (effect as? com.wingedsheep.sdk.scripting.effects.ModalEffect)
+            ?.modes?.flatMap { it.targetRequirements }.orEmpty()
+        require((targetRequirements + modeTargets).none { it.chooser == TargetChooser.Random } ||
+            (targetRequirements.size == 1 && modeTargets.isEmpty() && !isManaAbility)) {
+            "A TargetChooser.Random target must be a non-mana activated ability's only target requirement"
+        }
     }
 
     /** Backward-compatible secondary constructor for single-target abilities. */
@@ -394,11 +403,24 @@ data class ActivatedAbility(
             targetFilter: TargetFilter = TargetFilter.CreatureYouControl,
             genericCostReduction: DynamicAmount? = null,
             id: AbilityId = AbilityId.next(),
+        ): ActivatedAbility = equip(AbilityCost.Atom(CostAtom.Mana(cost)), quality, targetFilter, genericCostReduction, id)
+
+        /**
+         * [equip] with a cost that isn't a printed mana cost — the "equip {X}, where X is that
+         * artifact's mana value" Bludgeon Brawl grants ([AbilityCost.OwnManaValue]). A granted
+         * equip ability has no `CardDefinition.equipCost` to record, so only this body is shared.
+         */
+        fun equip(
+            cost: AbilityCost,
+            quality: String? = null,
+            targetFilter: TargetFilter = TargetFilter.CreatureYouControl,
+            genericCostReduction: DynamicAmount? = null,
+            id: AbilityId = AbilityId.next(),
         ): ActivatedAbility {
             val label = equipTargetLabel(quality)
             return ActivatedAbility(
                 id = id,
-                cost = AbilityCost.Atom(CostAtom.Mana(cost)),
+                cost = cost,
                 effect = AttachEquipmentEffect(EffectTarget.BoundVariable(label)),
                 targetRequirements = listOf(TargetObject(filter = targetFilter, id = label)),
                 isManaAbility = false,
@@ -910,6 +932,45 @@ sealed interface AbilityCost : TextReplaceable<AbilityCost> {
     @Serializable
     data object OwnManaCost : AbilityCost {
         override val description: String = "Pay its mana cost"
+    }
+
+    /**
+     * Pay {X}, where X is this object's mana value — the equip cost Bludgeon Brawl grants: "Each
+     * noncreature, non-Equipment artifact is an Equipment with equip {X} … where X is that
+     * artifact's mana value." One granted ability, a different generic price per permanent.
+     *
+     * A member of the referenced-mana-cost family beside [OwnManaCost] and
+     * [AttachedPermanentManaCost], neither of which takes it: both pay a printed cost symbol for
+     * symbol (coloured pips stay coloured), while this pays only generic mana equal to the mana
+     * value. Lowered to a plain generic [Atom] by the same pass, so every downstream path —
+     * pricing, equip-cost reductions, payment — sees a uniform shape. An object with no mana cost
+     * has mana value 0 (CR 202.3a) and lowers to a payable {0} — unlike [OwnManaCost], whose cost
+     * names a mana cost such an object doesn't have (CR 118.6).
+     */
+    @SerialName("OwnManaValue")
+    @Serializable
+    data object OwnManaValue : AbilityCost {
+        override val description: String = "{X}, where X is its mana value"
+    }
+
+    /**
+     * Pay the mana cost of the card this same activation exiles as a cost — Back from the Brink's
+     * "Exile a creature card from your graveyard and pay its mana cost". It always sits in a
+     * [Composite] beside the `CostAtom.ExileFrom` that picks the card (`Costs.ExileAndPayItsManaCost`).
+     *
+     * The third member of the referenced-mana-cost family. [OwnManaCost] and
+     * [AttachedPermanentManaCost] name an object the board already fixes when the activation is
+     * announced; this one names an object the payer *chooses* while determining the total cost
+     * (CR 601.2f), so it can't be lowered until that choice is on the action. The engine lowers it
+     * to a plain mana [Atom] against the chosen card's printed cost (X counts as 0, CR 107.3h; a
+     * double-faced card prices its front face), offers only cards whose cost the payer can afford —
+     * never one with no mana cost (CR 118.6) — and asks which card even when only one qualifies:
+     * the choice sets the price.
+     */
+    @SerialName("ExiledCardManaCost")
+    @Serializable
+    data object ExiledCardManaCost : AbilityCost {
+        override val description: String = "pay its mana cost"
     }
 
     /** Tap the creature this aura is attached to ({T} enchanted creature) */

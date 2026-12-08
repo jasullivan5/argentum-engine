@@ -101,14 +101,10 @@ class CastPermissionUtils(
      * Whether [playerId] has already cast as many spells this turn as an *unfiltered*
      * [RestrictSpellsCastPerTurn] permanent allows — the blanket lock that blocks every spell.
      * Filtered caps (Phyrexian Censor's "non-Phyrexian") depend on which spell is being cast and
-     * live in [hasReachedFilteredSpellCastLimit]. Two scopes are folded:
-     *
-     *  - **controller-scoped** ([RestrictSpellsCastPerTurn.eachPlayer] = false) — only counts
-     *    permanents [playerId] themselves controls (Yawgmoth's Agenda: "You can't cast more than
-     *    one spell each turn.").
-     *  - **global** ([RestrictSpellsCastPerTurn.eachPlayer] = true) — counts any such permanent
-     *    anywhere on the battlefield, binding every player (High Noon: "Each player can't cast
-     *    more than one spell each turn.").
+     * live in [hasReachedFilteredSpellCastLimit]. Which caps bind [playerId] is the
+     * [RestrictSpellsCastPerTurn.affected] who-axis, read relative to each source's controller
+     * (Yawgmoth's Agenda binds only its controller, High Noon every player, Curse of Exhaustion
+     * the enchanted player).
      *
      * When several such permanents apply, the most restrictive (smallest
      * [RestrictSpellsCastPerTurn.maxPerTurn]) applies. Returns false when no permanent restricts
@@ -140,15 +136,21 @@ class CastPermissionUtils(
     }
 
     /**
-     * Every [RestrictSpellsCastPerTurn] binding [playerId]: the controller-scoped ones on permanents
-     * they control plus the global ([RestrictSpellsCastPerTurn.eachPlayer]) ones anywhere.
+     * Every [RestrictSpellsCastPerTurn] binding [playerId]: those whose
+     * [RestrictSpellsCastPerTurn.affected] group, read relative to the source's (projected)
+     * controller, includes [playerId].
      */
     private fun spellCastCapsBinding(state: GameState, playerId: EntityId): List<RestrictSpellsCastPerTurn> {
-        val controlled = state.getBattlefield(playerId).toSet()
+        val projected = state.projectedState
         return state.getBattlefield().flatMap { entityId ->
-            val cardDef = state.getEntity(entityId)?.faceUpCardDefinition(cardRegistry) ?: return@flatMap emptyList()
-            cardDef.liveStaticAbilities(state, entityId).filterIsInstance<RestrictSpellsCastPerTurn>()
-                .filter { it.eachPlayer || entityId in controlled }
+            val container = state.getEntity(entityId) ?: return@flatMap emptyList()
+            val cardDef = container.faceUpCardDefinition(cardRegistry) ?: return@flatMap emptyList()
+            val caps = cardDef.liveStaticAbilities(state, entityId).filterIsInstance<RestrictSpellsCastPerTurn>()
+            if (caps.isEmpty()) return@flatMap emptyList()
+            val controller = projected.getController(entityId)
+                ?: container.get<ControllerComponent>()?.playerId
+                ?: return@flatMap emptyList()
+            caps.filter { affectedPlayerMatches(it.affected, controller, playerId, state, entityId) }
         }
     }
 
@@ -1422,6 +1424,20 @@ class CastPermissionUtils(
     }
 
     /**
+     * True when the mana abilities of [sourceId], activated by [activatorId], cost more mana than
+     * printed — an [com.wingedsheep.sdk.scripting.IncreaseActivatedAbilityCost] that reaches mana
+     * abilities (Oppressive Rays: "Activated abilities of enchanted creature cost {3} more to
+     * activate") and isn't cancelled by a reduction. The same net [applyActivatedAbilityCostReduction]
+     * charges a manual activation, asked for a mana ability with no targets (CR 605.1a: a mana ability
+     * never targets).
+     */
+    fun taxesManaAbilities(state: GameState, sourceId: EntityId, activatorId: EntityId): Boolean =
+        sumActivatedAbilityCostModifications(
+            state, sourceId, activatorId, onceOnlyKind = null, isManaAbility = true,
+            chosenTargetIds = emptyList(), abilityKeyword = null, isLoyaltyAbility = false,
+        ).first < 0
+
+    /**
      * True when either kind of activation prohibition forbids [activatingPlayerId] from activating
      * an ability of [sourceId]: a who-blind [PreventActivatedAbilities] lock
      * ([isActivationPrevented] — Pithing Needle, Cursed Totem) or a who/when-scoped
@@ -1476,6 +1492,20 @@ class CastPermissionUtils(
         if (abilityIsManaAbility && !state.manaAbilitySourceAllowed(activatingPlayerId, sourceId, predicateEvaluator)) return true
         val projected = state.projectedState
         val sourceOnBattlefield = sourceId in state.getBattlefield()
+        fun forbids(sa: PlayersCantActivateAbilities, granterId: EntityId, controller: EntityId): Boolean {
+            if (!sa.abilities.covers(abilityIsManaAbility, abilityIsLoyaltyAbility)) return false
+            if (!sourceOnBattlefield && !sa.anyZone) return false
+            if (!affectedPlayerMatches(sa.affected, controller, activatingPlayerId, state, granterId)) return false
+            val condition = sa.condition
+            if (condition != null) {
+                val ctx = EffectContext(sourceId = granterId, controllerId = controller)
+                if (!conditionEvaluator.evaluate(state, condition, ctx)) return false
+            }
+            return predicateEvaluator.matches(
+                state, projected, sourceId, sa.permanentFilter,
+                PredicateContext(controllerId = activatingPlayerId)
+            )
+        }
         for (permanentId in state.getBattlefield()) {
             val container = state.getEntity(permanentId) ?: continue
             if (container.has<FaceDownComponent>()) continue
@@ -1483,25 +1513,20 @@ class CastPermissionUtils(
                 ?.let { cardRegistry.getCard(it.cardDefinitionId) } ?: continue
             for (sa in cardDef.liveStaticAbilities(state, permanentId)) {
                 if (sa !is PlayersCantActivateAbilities) continue
-                if (!sa.abilities.covers(abilityIsManaAbility, abilityIsLoyaltyAbility)) continue
-                if (!sourceOnBattlefield && !sa.anyZone) continue
                 val controller = projected.getController(permanentId)
                     ?: container.get<ControllerComponent>()?.playerId
                     ?: continue
-                if (!affectedPlayerMatches(sa.affected, controller, activatingPlayerId, state, permanentId)) continue
-                val condition = sa.condition
-                if (condition != null) {
-                    val ctx = EffectContext(sourceId = permanentId, controllerId = controller)
-                    if (!conditionEvaluator.evaluate(state, condition, ctx)) continue
-                }
-                if (predicateEvaluator.matches(
-                        state, projected, sourceId, sa.permanentFilter,
-                        PredicateContext(controllerId = activatingPlayerId)
-                    )
-                ) {
-                    return true
-                }
+                if (forbids(sa, permanentId, controller)) return true
             }
+        }
+        // A prohibition granted onto a *player* for a duration — Sen Triplets' "this turn, that
+        // player can't … activate abilities" is `PlayersCantActivateAbilities(affected = You)`
+        // held by the target opponent, so the holder is its "you". Only player-anchored grants are
+        // read here; no card grants this prohibition onto a permanent.
+        for (grant in state.grantedStaticAbilities) {
+            val sa = grant.ability as? PlayersCantActivateAbilities ?: continue
+            if (grant.entityId !in state.turnOrder) continue
+            if (forbids(sa, grant.entityId, grant.entityId)) return true
         }
         return false
     }
@@ -1522,8 +1547,8 @@ class CastPermissionUtils(
      * (own-permanent and any-player-may paths), `ManaAbilityEnumerator`, `ZoneActivatedAbilityEnumerator`
      * (graveyard, hand and command zone) — the enumerators that construct an `ActivateAbility`.
      * Not literally every path: `ManaSolver`'s auto-tap payment search filters on `isManaAbility`
-     * with no permission check, so a power-up *mana* ability (none is printed today) could still be
-     * auto-tapped for a cost.
+     * and its `ManaAbilityActivationGate` (activation locks and taxes) but not on this check, so a
+     * power-up *mana* ability (none is printed today) could still be auto-tapped for a cost.
      */
     fun isPowerUpActivationRestricted(state: GameState, ability: ActivatedAbility): Boolean =
         ability.isPowerUp && state.turnNumber in state.powerUpRestrictedTurns
@@ -1770,48 +1795,26 @@ class CastPermissionUtils(
                     continue
                 }
                 if (ability !is com.wingedsheep.sdk.scripting.GrantActivatedAbility) continue
-                if (state.logicalZone(entityId)?.zoneType != ability.recipientZone) continue
                 if (projected.hasLostAllAbilities(permanentId)) continue
-                when (val scope = ability.filter.scope) {
-                    is com.wingedsheep.sdk.scripting.filters.unified.Scope.Battlefield -> {
-                        if (ability.filter.excludeSelf && permanentId == entityId) continue
-                        val granterController = projected.getController(permanentId) ?: continue
-                        val matches = predicateEvaluator.matches(
-                            state,
-                            projected,
-                            entityId,
-                            ability.filter.baseFilter,
-                            PredicateContext(controllerId = granterController, sourceId = permanentId)
-                        )
-                        if (matches) {
-                            result.add(StaticGrantedAbility(ability.ability, permanentId))
-                        }
-                    }
-                    is com.wingedsheep.sdk.scripting.filters.unified.Scope.AttachedTo -> {
-                        val attachedTo = container.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()
-                        if (attachedTo != null && attachedTo.targetId == entityId) {
-                            result.add(StaticGrantedAbility(ability.ability, permanentId))
-                        }
-                    }
-                    is com.wingedsheep.sdk.scripting.filters.unified.Scope.Self -> {
-                        if (permanentId == entityId) result.add(StaticGrantedAbility(ability.ability, permanentId))
-                    }
-                    // Soulbond payoff (CR 702.95b): "each of those creatures has …" hands the
-                    // ability to both halves of the granter's pair — Deadeye Navigator's blink
-                    // ability appears on the Navigator and on the creature it's paired with. The
-                    // granter stays the Navigator, so the ability's cost and controller are read
-                    // from it, while `{T}` / self-references bind to the receiver.
-                    is com.wingedsheep.sdk.scripting.filters.unified.Scope.SoulbondPair -> {
-                        if (com.wingedsheep.engine.mechanics.SoulbondPairing.isInPairOf(state, permanentId, entityId)) {
-                            result.add(StaticGrantedAbility(ability.ability, permanentId))
-                        }
-                    }
-                    is com.wingedsheep.sdk.scripting.filters.unified.Scope.Specific -> {
-                        if (scope.entityId == entityId) result.add(StaticGrantedAbility(ability.ability, permanentId))
-                    }
-                    is com.wingedsheep.sdk.scripting.filters.unified.Scope.ChosenCreature -> {
-                        if (state.chosenCreatureOf(permanentId) == entityId) result.add(StaticGrantedAbility(ability.ability, permanentId))
-                    }
+                if (grantReaches(state, projected, permanentId, container, ability, entityId)) {
+                    result.add(StaticGrantedAbility(ability.ability, permanentId))
+                }
+            }
+            // A GrantActivatedAbility the permanent *holds in projection* — handed to it by a
+            // layer-6 GrantStaticAbility rather than printed on it. Bludgeon Brawl's one ability
+            // (a CompositeStaticAbility) makes each noncreature, non-Equipment artifact an Equipment
+            // *and* gives it "equip {X}": the grant rides the same locked CR 613.6 set as the type
+            // change, so the artifact keeps its equip ability even though, once it is an Equipment,
+            // it no longer matches "non-Equipment". The holder is the granter, so `Scope.Self`
+            // binds the ability to the artifact itself. Printed grants never reach projection
+            // (StaticAbilityHandler reads them here, above), so nothing is counted twice. Projection
+            // already applied any lose-all-abilities effect in timestamp order, so a grant held here
+            // is live as it stands. A *mana* ability granted this way would be activatable but isn't
+            // indexed for auto-pay (ManaStaticsIndex reads printed grants); no card does that yet.
+            for (held in projected.getStaticAbilities(permanentId)) {
+                if (held !is com.wingedsheep.sdk.scripting.GrantActivatedAbility) continue
+                if (grantReaches(state, projected, permanentId, container, held, entityId)) {
+                    result.add(StaticGrantedAbility(held.ability, permanentId))
                 }
             }
         }
@@ -1839,6 +1842,46 @@ class CastPermissionUtils(
         // first granter found.
         return result.groupBy { it.ability.id }.values.map { grants ->
             grants.maxBy { state.getEntity(it.granterId)?.get<TimestampComponent>()?.timestamp ?: Long.MIN_VALUE }
+        }
+    }
+
+    /**
+     * Whether the [GrantActivatedAbility] [ability] held by the permanent [permanentId] reaches
+     * [entityId] — the recipient-zone and scope checks shared by a printed grant and one the
+     * permanent holds in projection.
+     */
+    private fun grantReaches(
+        state: GameState,
+        projected: ProjectedState,
+        permanentId: EntityId,
+        container: com.wingedsheep.engine.state.ComponentContainer,
+        ability: GrantActivatedAbility,
+        entityId: EntityId,
+    ): Boolean {
+        if (state.logicalZone(entityId)?.zoneType != ability.recipientZone) return false
+        return when (val scope = ability.filter.scope) {
+            is Scope.Battlefield -> {
+                if (ability.filter.excludeSelf && permanentId == entityId) return false
+                val granterController = projected.getController(permanentId) ?: return false
+                predicateEvaluator.matches(
+                    state,
+                    projected,
+                    entityId,
+                    ability.filter.baseFilter,
+                    PredicateContext(controllerId = granterController, sourceId = permanentId)
+                )
+            }
+            is Scope.AttachedTo ->
+                container.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId == entityId
+            is Scope.Self -> permanentId == entityId
+            // Soulbond payoff (CR 702.95b): "each of those creatures has …" hands the
+            // ability to both halves of the granter's pair — Deadeye Navigator's blink
+            // ability appears on the Navigator and on the creature it's paired with. The
+            // granter stays the Navigator, so the ability's cost and controller are read
+            // from it, while `{T}` / self-references bind to the receiver.
+            is Scope.SoulbondPair -> com.wingedsheep.engine.mechanics.SoulbondPairing.isInPairOf(state, permanentId, entityId)
+            is Scope.Specific -> scope.entityId == entityId
+            is Scope.ChosenCreature -> state.chosenCreatureOf(permanentId) == entityId
         }
     }
 
@@ -2058,11 +2101,20 @@ class CastPermissionUtils(
      *   to its mana cost", Young Deathclaws). A source with no mana cost — a land, or a card printed
      *   without one — is left un-lowered: such a cost can't be paid (CR 118.6), and the cost
      *   handler reports it unpayable. A printed {0} lowers to {0}.
+     * - [AbilityCost.OwnManaValue] reads the source's mana value and lowers to that much generic
+     *   mana (Bludgeon Brawl's granted "equip {X}, where X is that artifact's mana value"). An
+     *   object with no mana cost has mana value 0 and lowers to {0}.
      */
     fun lowerReferencedManaCost(
         state: GameState,
         sourceId: EntityId,
-        cost: AbilityCost
+        cost: AbilityCost,
+        /**
+         * The cards this activation's cost exiles (`costPayment.exiledCards`), which price an
+         * [AbilityCost.ExiledCardManaCost]. Null or empty — the card isn't chosen yet — leaves it
+         * un-lowered, for the choice pause to ask and the enumerator to price per candidate.
+         */
+        exiledCards: List<EntityId>? = null,
     ): AbilityCost {
         fun lower(c: AbilityCost): AbilityCost = when (c) {
             is AbilityCost.AttachedPermanentManaCost -> {
@@ -2077,10 +2129,29 @@ class CastPermissionUtils(
             }
             is AbilityCost.OwnManaCost -> com.wingedsheep.engine.handlers.ownManaCostOrNull(state, sourceId)
                 ?.let { AbilityCost.Atom(CostAtom.Mana(it)) } ?: c
-            is AbilityCost.Composite -> AbilityCost.Composite(c.costs.map { lower(it) })
+            is AbilityCost.OwnManaValue -> AbilityCost.Atom(CostAtom.Mana(com.wingedsheep.engine.handlers.ownManaValueCost(state, sourceId)))
+            is AbilityCost.ExiledCardManaCost -> exiledCards?.firstOrNull()
+                ?.let { com.wingedsheep.engine.handlers.ownManaCostOrNull(state, it) }
+                ?.let { AbilityCost.Atom(CostAtom.Mana(it)) } ?: c
+            is AbilityCost.Composite -> AbilityCost.Composite(
+                c.costs.map { lower(it) }.let { lowered ->
+                    // The chosen card's price joins any mana the cost already names, so the
+                    // activation keeps one mana atom (every pricing path reads the first).
+                    if (AbilityCost.ExiledCardManaCost in c.costs) mergeManaAtoms(lowered) else lowered
+                }
+            )
             else -> c
         }
         return lower(cost)
+    }
+
+    private fun mergeManaAtoms(costs: List<AbilityCost>): List<AbilityCost> {
+        val mana = costs.mapNotNull { ((it as? AbilityCost.Atom)?.atom as? CostAtom.Mana)?.cost }
+        if (mana.size < 2) return costs
+        val merged = AbilityCost.Atom(CostAtom.Mana(mana.reduce { a, b -> a + b }))
+        val first = costs.indexOfFirst { (it as? AbilityCost.Atom)?.atom is CostAtom.Mana }
+        return costs.filterIndexed { i, it -> i == first || (it as? AbilityCost.Atom)?.atom !is CostAtom.Mana }
+            .map { if ((it as? AbilityCost.Atom)?.atom is CostAtom.Mana) merged else it }
     }
 
     fun relaxAbilityCostColorsIfAny(

@@ -13,19 +13,48 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
+ * Which attachments a granted protection *doesn't remove* — the "This effect doesn't remove …"
+ * clause some protection-granting Auras print. CR 702.16c/d make a permanent with protection from
+ * a quality unable to be enchanted or equipped by attachments with that quality, so the
+ * unattached-Aura state-based action (CR 704.5m/n) would knock them off; a sparing grant opts its
+ * own protection out of that leg, and only that leg — targeting, blocking and damage are still
+ * prevented, and an Aura can't newly become attached to the protected permanent.
+ *
+ * The sparing is per effect, not per quality: if the host also has the same protection from a
+ * source that doesn't spare an attachment (printed, or another grant), that attachment still falls
+ * off ("if the enchanted creature gains protection from white in another way, Spectra Ward will be
+ * put into its owner's graveyard").
+ */
+@Serializable
+enum class ProtectionSpares(val clause: String?) {
+    /** The ordinary protection: every attachment with the quality is removed. */
+    NONE(null),
+    /** "This effect doesn't remove this Aura" — the Ward cycle, Pledge of Loyalty. */
+    SELF("This effect doesn't remove this Aura."),
+    /** "This effect doesn't remove Auras" — Spectra Ward (one [GrantProtection] per color). */
+    AURAS("This effect doesn't remove Auras.");
+
+    /** [base] with this sparing's clause appended, for a static ability's description. */
+    fun describe(base: String): String = clause?.let { "$base. $it" } ?: base
+}
+
+/**
  * Grants protection from a color to the target creature.
  * Used for auras like Crown of Awe: "Enchanted creature has protection from black and from red."
  *
  * @property color The color to grant protection from
  * @property filter What this ability applies to (typically AttachedCreature for auras)
+ * @property spares Which attachments this protection doesn't remove (the Ward cycle's [ProtectionSpares.SELF])
  */
 @SerialName("GrantProtection")
 @Serializable
 data class GrantProtection(
     val color: Color,
-    val filter: GroupFilter = GroupFilter.attachedCreature()
+    val filter: GroupFilter = GroupFilter.attachedCreature(),
+    val spares: ProtectionSpares = ProtectionSpares.NONE
 ) : StaticAbility {
-    override val description: String = "${filter.description} have protection from ${color.displayName.lowercase()}"
+    override val description: String =
+        spares.describe("${filter.description} have protection from ${color.displayName.lowercase()}")
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
         return if (newFilter !== filter) copy(filter = newFilter) else this
@@ -69,13 +98,16 @@ data class GrantProtectionFromCardType(
  * Example: Ward Sliver (all Slivers have protection from the chosen color)
  *
  * @property filter The group of creatures that gain protection
+ * @property spares Which attachments this protection doesn't remove (Flickering Ward's [ProtectionSpares.SELF])
  */
 @SerialName("GrantProtectionFromChosenColorToGroup")
 @Serializable
 data class GrantProtectionFromChosenColorToGroup(
-    val filter: GroupFilter = GroupFilter(GameObjectFilter.Companion.Creature.youControl())
+    val filter: GroupFilter = GroupFilter(GameObjectFilter.Companion.Creature.youControl()),
+    val spares: ProtectionSpares = ProtectionSpares.NONE
 ) : StaticAbility {
-    override val description: String = "Creatures of the chosen group have protection from the chosen color"
+    override val description: String =
+        spares.describe("Creatures of the chosen group have protection from the chosen color")
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
         return if (newFilter !== filter) copy(filter = newFilter) else this
@@ -149,10 +181,11 @@ data class GrantHexproofFromToGroup(
         fun isSupported(scope: ProtectionScope): Boolean = when (scope) {
             is ProtectionScope.Color, is ProtectionScope.Colors, is ProtectionScope.NonColor,
             ProtectionScope.Monocolored, ProtectionScope.Multicolored, is ProtectionScope.CardType,
-            ProtectionScope.Spells, ProtectionScope.PermanentsCastThisTurn, ProtectionScope.RingBearers,
+            ProtectionScope.Spells, ProtectionScope.ColoredSpells, ProtectionScope.PermanentsCastThisTurn, ProtectionScope.RingBearers,
             ProtectionScope.ActivatedAbilities, ProtectionScope.TriggeredAbilities,
             is ProtectionScope.ManaValueParity -> true
             is ProtectionScope.Subtype, is ProtectionScope.Supertype, is ProtectionScope.ChosenCardType,
+            is ProtectionScope.ChosenSubtype,
             is ProtectionScope.ChosenCardName, ProtectionScope.Everything, ProtectionScope.EachOpponent,
             is ProtectionScope.ManaValueOtherThan -> false
         }
@@ -201,11 +234,13 @@ data class GrantProtectionFromToGroup(
         fun isSupported(scope: ProtectionScope): Boolean = when (scope) {
             is ProtectionScope.Colors, ProtectionScope.Multicolored,
             is ProtectionScope.Subtype, is ProtectionScope.Supertype,
-            ProtectionScope.EachOpponent, is ProtectionScope.ChosenCardType,
-            ProtectionScope.Spells, ProtectionScope.PermanentsCastThisTurn, ProtectionScope.RingBearers,
+            ProtectionScope.EachOpponent, is ProtectionScope.ChosenCardType, is ProtectionScope.ChosenSubtype,
+            ProtectionScope.Spells, ProtectionScope.ColoredSpells, ProtectionScope.PermanentsCastThisTurn, ProtectionScope.RingBearers,
             ProtectionScope.ActivatedAbilities, ProtectionScope.TriggeredAbilities,
             is ProtectionScope.ManaValueParity, is ProtectionScope.ManaValueOtherThan -> true
-            is ProtectionScope.Color, is ProtectionScope.CardType,
+            // A plain card type keeps its older spelling; one scoped to opponents has none.
+            is ProtectionScope.CardType -> scope.controller != null
+            is ProtectionScope.Color,
             is ProtectionScope.NonColor, ProtectionScope.Monocolored, ProtectionScope.Everything,
             is ProtectionScope.ChosenCardName -> false
         }
@@ -227,10 +262,12 @@ data class GrantProtectionFromToGroup(
 @SerialName("GrantProtectionFromControlledColors")
 @Serializable
 data class GrantProtectionFromControlledColors(
-    val filter: GroupFilter = GroupFilter.attachedCreature()
+    val filter: GroupFilter = GroupFilter.attachedCreature(),
+    /** Which attachments this protection doesn't remove (Pledge of Loyalty's [ProtectionSpares.SELF]). */
+    val spares: ProtectionSpares = ProtectionSpares.NONE
 ) : StaticAbility {
     override val description: String =
-        "${filter.description} have protection from the colors of permanents you control"
+        spares.describe("${filter.description} have protection from the colors of permanents you control")
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
         return if (newFilter !== filter) copy(filter = newFilter) else this
@@ -330,6 +367,41 @@ data class PlayersCantGetCounters(
         }
         val what = counterType?.let { "${it.printed} counters" } ?: "counters"
         "$who can't get $what"
+    }
+}
+
+/**
+ * "You can't lose life" — a static prohibition on life loss (CR 119.8) for the [affected] players,
+ * relative to the source's controller. While it holds, damage and "lose N life" leave a covered
+ * player's total unchanged, an exchange or "your life total becomes N" can't lower it, and a cost
+ * that pays more than 0 life can't be paid (CR 119.4 / 119.8).
+ *
+ * Paired with a `PreventLifeGain` replacement on the same players it reads "your life total can't
+ * change" (CR 119.7 + 119.8 — Platinum Emperion). Every life-lowering path already asks
+ * `GameState.isLifeLossLocked`, so the static reaches them all through that one query. It holds
+ * only while the source is on the battlefield with its abilities.
+ *
+ * Closest types: `LockLifeLossEffect` (Flare of Fortitude, Teferi's Protection) is a one-shot that
+ * stamps a lock on a player for a duration, so it can't follow a static's source changing controller
+ * or losing its abilities; [PlayersCantGetCounters] is the same player-scoped static shape over a
+ * different resource (counters, not life), and a life axis on it would make its `counterType`
+ * meaningless half the time.
+ */
+@SerialName("PlayersCantLoseLife")
+@Serializable
+data class PlayersCantLoseLife(
+    val affected: Player = Player.You
+) : StaticAbility {
+    init {
+        require(affected is Player.Each || affected is Player.You || affected is Player.EachOpponent) {
+            "PlayersCantLoseLife supports Player.Each, You and EachOpponent, not $affected"
+        }
+    }
+
+    override val description: String = when (affected) {
+        is Player.You -> "You can't lose life"
+        is Player.EachOpponent -> "Your opponents can't lose life"
+        else -> "Players can't lose life"
     }
 }
 
@@ -503,14 +575,16 @@ data class GrantProtectionToController(
             is ProtectionScope.NonColor -> "non" + s.color.displayName.lowercase()
             ProtectionScope.Multicolored -> "multicolored"
             ProtectionScope.Monocolored -> "monocolored"
-            is ProtectionScope.CardType -> s.cardType.lowercase() + "s"
+            is ProtectionScope.CardType -> s.cardType.lowercase() + "s" + (s.controller?.let { " your opponents control" } ?: "")
             is ProtectionScope.ChosenCardType -> "the chosen card type"
+            is ProtectionScope.ChosenSubtype -> s.cardType?.let { it.lowercase() + "s of the chosen type" } ?: "the chosen type"
             is ProtectionScope.ChosenCardName -> "the chosen card name"
-            is ProtectionScope.Subtype -> s.subtype + "s"
+            is ProtectionScope.Subtype -> if (s.negated) s.describe() else s.subtype + "s"
             is ProtectionScope.Supertype -> s.supertype.lowercase() + " permanents"
             ProtectionScope.Everything -> "everything"
             ProtectionScope.EachOpponent -> "each of your opponents"
             ProtectionScope.Spells -> "spells"
+            ProtectionScope.ColoredSpells -> "colored spells"
             ProtectionScope.PermanentsCastThisTurn -> "permanents that were cast this turn"
             ProtectionScope.RingBearers -> "Ring-bearers"
             ProtectionScope.ActivatedAbilities -> "activated abilities"
@@ -768,13 +842,16 @@ data class CardsInZonesCantBeTargeted(
 }
 
 /**
- * You can't lose the game.
- * Grants the "can't lose the game" effect to the permanent's controller.
- * Used for Lich's Mastery, Platinum Angel, etc.
+ * "[affected] can't lose the game", relative to the holder's controller.
  *
- * When active, prevents all game loss conditions: life at 0 or less,
- * 10+ poison counters, drawing from empty library, and card effects.
- * Note: opponents can still WIN the game via effects that say so.
+ * - `Player.You` (the default) — "You can't lose the game": Platinum Angel, Lich's Mastery.
+ * - `Player.EachOpponent` — "Your opponents can't lose the game": Abyssal Persecutor, whose
+ *   drawback keeps an opponent at 0 or less life in the game until it leaves.
+ *
+ * When active, every loss of an affected player is suppressed: life at 0 or less, 10+ poison
+ * counters, drawing from an empty library, and "loses the game" effects. Winning is a separate
+ * axis — see [GrantCantWinGame]. CR 810.8a: where players win and lose as a team, an affected
+ * player's whole team can't lose.
  *
  * A [ProjectedStaticAbility], so an Equipment or Aura can grant it to the creature it's attached
  * to through [GrantStaticAbility] ("Equipped creature has 'You can't lose the game …'", Cloudsteel
@@ -782,26 +859,52 @@ data class CardsInZonesCantBeTargeted(
  */
 @SerialName("GrantCantLoseGame")
 @Serializable
-data object GrantCantLoseGame : ProjectedStaticAbility {
-    override val description: String = "You can't lose the game"
+data class GrantCantLoseGame(
+    val affected: Player = Player.You
+) : ProjectedStaticAbility {
+    init {
+        require(affected is Player.You || affected is Player.EachOpponent) {
+            "GrantCantLoseGame supports Player.You and Player.EachOpponent, not $affected"
+        }
+    }
+
+    override val description: String = when (affected) {
+        is Player.You -> "You can't lose the game"
+        else -> "Your opponents can't lose the game"
+    }
 }
 
 /**
- * Your opponents can't win the game.
- * Grants the "opponents can't win the game" effect from the permanent's controller.
- * Used for Herald of Eternal Dawn, etc.
+ * "[affected] can't win the game", relative to the holder's controller.
  *
- * When active, any effect that would cause an opponent of the controller to win the game
- * (e.g. an alternate "you win the game" win condition) does nothing at all — so it also
- * doesn't collaterally eliminate the winner's *other* opponents. This is distinct from, and
- * complementary to, [GrantCantLoseGame] on the same permanent: can't-lose protects the
- * controller from being made to lose, while this clause fizzles the opponent's win outright.
- * Grantable through [GrantStaticAbility] like [GrantCantLoseGame].
+ * - `Player.EachOpponent` (the default) — "Your opponents can't win the game": Platinum Angel,
+ *   Herald of Eternal Dawn.
+ * - `Player.You` — "You can't win the game": Abyssal Persecutor.
+ *
+ * When active, an effect that would make an affected player win the game does nothing at all — so
+ * it also doesn't collaterally eliminate the would-be winner's other opponents. It never stops the
+ * last player standing from winning (CR 104.2a overrides it). Complementary to [GrantCantLoseGame]
+ * on the same permanent. CR 810.8a: where players win and lose as a team, an affected player's
+ * whole team can't win. Grantable through [GrantStaticAbility] like [GrantCantLoseGame].
+ *
+ * Keeps the serial name of `GrantOpponentsCantWinGame`, the opponents-only type it was renamed from,
+ * so saved games and card JSON written before the rename still load.
  */
 @SerialName("GrantOpponentsCantWinGame")
 @Serializable
-data object GrantOpponentsCantWinGame : ProjectedStaticAbility {
-    override val description: String = "Your opponents can't win the game"
+data class GrantCantWinGame(
+    val affected: Player = Player.EachOpponent
+) : ProjectedStaticAbility {
+    init {
+        require(affected is Player.You || affected is Player.EachOpponent) {
+            "GrantCantWinGame supports Player.You and Player.EachOpponent, not $affected"
+        }
+    }
+
+    override val description: String = when (affected) {
+        is Player.You -> "You can't win the game"
+        else -> "Your opponents can't win the game"
+    }
 }
 
 /**
@@ -818,6 +921,31 @@ data object GrantOpponentsCantWinGame : ProjectedStaticAbility {
 @Serializable
 data object GrantCantLoseGameFromLife : StaticAbility {
     override val description: String = "You don't lose the game for having 0 or less life"
+}
+
+/**
+ * Grants the controller "all damage is dealt to you as though its source had infect" — Phyrexian
+ * Unlife (NPH): "As long as you have 0 or less life, all damage is dealt to you as though its
+ * source had infect." Gate it with [ConditionalStaticAbility] (`Conditions.LifeAtMost(0)`); the
+ * condition travels on the marker and is re-read each time damage is dealt.
+ *
+ * Damage to the controller from any source — combat or not — gives poison counters instead of
+ * causing life loss (CR 702.90b, CR 120.3b), and the source's controller gives them. It is still
+ * damage dealt to the player, so lifelink, "whenever ~ deals damage" and "whenever you're dealt
+ * damage" all see it. Damage to the controller's creatures and planeswalkers is untouched — the
+ * source doesn't actually gain infect.
+ *
+ * Not [com.wingedsheep.sdk.scripting.GrantKeyword] of INFECT: that hands the keyword to sources,
+ * so it would also wither their damage to creatures and show up to "creatures with infect"
+ * counts. Not [ReplaceDamageWithCounters]: that is an "instead" replacement, so the damage is
+ * never dealt and lifelink and damage triggers miss it. Not an axis on
+ * [GrantCantLoseGameFromLife], the grant it is usually printed beside: that one is read by the
+ * life SBA, this one by the damage-to-player result.
+ */
+@SerialName("DamageToYouAsThoughInfect")
+@Serializable
+data object DamageToYouAsThoughInfect : StaticAbility {
+    override val description: String = "All damage is dealt to you as though its source had infect"
 }
 
 /**

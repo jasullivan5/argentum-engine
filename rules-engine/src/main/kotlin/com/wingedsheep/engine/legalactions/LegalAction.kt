@@ -412,6 +412,14 @@ data class TargetInfo(
      */
     fun distinctPickCount(candidates: List<EntityId> = validTargets): Int =
         exclusiveGroups?.count { group -> group.any { it in candidates } } ?: candidates.size
+
+    /**
+     * The most targets this requirement can take under any one choice of the earlier slots: a
+     * dependent slot ([validTargetsByPrefix], "X target cards from target player's graveyard")
+     * offers only one prefix's list at a time, so its union of [validTargets] over-counts.
+     */
+    fun mostPicksUnderAnyPrefix(): Int =
+        validTargetsByPrefix?.values?.maxOfOrNull { distinctPickCount(it) } ?: distinctPickCount()
 }
 
 /**
@@ -540,6 +548,17 @@ data class AdditionalCostData(
     val tapBatchMaxActivations: Int = 1,
     val validDiscardTargets: List<EntityId> = emptyList(),
     val discardCount: Int = 0,
+    /**
+     * The [discardCount] cards must all share one name ([com.wingedsheep.sdk.scripting.costs.CostAtom.Discard.sameName],
+     * Sphinx of the Chimes). [validDiscardTargets] already holds only cards whose name has enough
+     * copies, grouped by name, largest group first; a mixed-name payment is rejected at payment.
+     */
+    val discardSameName: Boolean = false,
+    /**
+     * For a [discardSameName] cost, [validDiscardTargets] split into its name groups: the cards one
+     * payment may take together, so the client narrows the picks to the first pick's name.
+     */
+    val discardSelectionGroups: List<List<EntityId>>? = null,
     /**
      * Upper bound for a variable discard ("discard X cards", Channeled Force): the caster picks
      * [discardCount]..[discardMaxCount] cards. `null` means exactly [discardCount].

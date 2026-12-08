@@ -1,6 +1,7 @@
 package com.wingedsheep.ai.engine.knowledge
 
 import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 
 /**
  * What a card is *for*, derived structurally from its [com.wingedsheep.sdk.model.CardScript].
@@ -65,6 +66,13 @@ data class CardIntent(
      * lord behind five creatures — and `BoardPresence` already has the creature count in hand.
      */
     val anthemBonus: Int,
+    /**
+     * Which creatures [anthemBonus] reaches — the anthem's own [GroupFilter] ("each creature you
+     * control with a level counter on it", Time of Heroes; "other Merfolk you control"), or null
+     * when the card is no anthem. `BoardPresence` counts only the creatures it matches, so a tribal
+     * lord behind an off-tribe board is not priced as if it pumped every creature there.
+     */
+    val anthemFilter: GroupFilter? = null,
     /**
      * Toughness a single resolution of an *expiring* pump grants one creature — Giant Growth is 3.
      * Zero for everything else, including an Aura or a +1/+1 counter, whose bonus does not expire
@@ -431,7 +439,10 @@ enum class IntentTag {
     /** Makes a player discard. */
     DISCARD,
 
-    /** Returns cards from a graveyard, or onto our battlefield from the pile a permanent exiled. */
+    /**
+     * Returns cards from a graveyard, or from our own exile (Mirror of Fate), or onto our battlefield
+     * from the pile a permanent exiled.
+     */
     RECURSION,
 
     /** Creates tokens. */
@@ -503,7 +514,10 @@ enum class IntentTag {
      * [CAST_BAN]: nothing is stopped, every matching spell is a turn slower, so the tag carries no
      * timing ([HoldPolicy] reads only the ban). Like the ban, its payoff is spells that come late or
      * never, which no board simulation sees. A tax on spells aimed at our permanents is the
-     * ward-like [PROTECTION] instead; a symmetric tax (Sphere of Resistance) earns no tag.
+     * ward-like [PROTECTION] instead. A symmetric tax that spares a class of spells (Lodestone Golem's
+     * "nonartifact spells", Thalia, Guardian of Thraben's "noncreature spells") is a hoser its
+     * controller builds around, so it earns the tag too; an unfiltered one (Sphere of Resistance)
+     * slows both sides alike and earns none.
      */
     SPELL_TAX,
 
@@ -544,6 +558,16 @@ enum class IntentTag {
     TRIGGER_LOCK,
 
     /**
+     * Stops activated abilities being activated — Phyrexian Revoker's and Pithing Needle's "activated
+     * abilities of sources with the chosen name can't be activated", Cursed Totem's "…of creatures".
+     * Like [TRIGGER_LOCK], a lock moves nothing: its payoff is the activations that never happen,
+     * which no board simulation sees. A symmetric lock hits its controller's side too, and a named one
+     * only answers the card it names, so the draft heuristic prices it as a hoser. An Aura's lock on
+     * what it enchants (Arrest) reads [NEUTRALIZE] instead.
+     */
+    ACTIVATION_LOCK,
+
+    /**
      * Stops counters going on players or permanents — Solemnity's "Players can't get counters.
      * Counters can't be put on artifacts, creatures, enchantments, or lands", a battlefield-wide
      * "can't have +1/+1 counters put on them" (Blightbeetle's opponents-only form).
@@ -555,16 +579,59 @@ enum class IntentTag {
     COUNTER_LOCK,
 
     /**
+     * Stops opponents searching libraries — Leonin Arbiter's "Players can't search libraries"
+     * (with its {2} opt-out, a tax on every tutor and fetch), Ashiok, Dream Render's "spells and
+     * abilities your opponents control can't cause their controller to search their library".
+     *
+     * Like [COUNTER_LOCK], a lock moves nothing — its payoff is the land or card a search never
+     * finds — so no board simulation sees it. An opponents-only lock and a symmetric one both read;
+     * one over its controller alone is a price. A sideboard hoser against a ramp or tutor deck.
+     */
+    SEARCH_LOCK,
+
+    /**
      * Stops opponents gaining life, or turns their life gain into life loss — Archfiend of
      * Despair's "your opponents can't gain life", Tainted Remedy's "if an opponent would gain life,
      * that player loses that much life instead" ([LifeGainLocks]).
      *
      * Like [COUNTER_LOCK], a lock moves nothing — its payoff is life the opponent never gains — so
-     * no board simulation sees it. Only an opponents-only lock reads: one over its controller (Lich)
-     * is a price, and a symmetric one (Sulfuric Vortex) binds us as hard. A sideboard hoser against
-     * a lifegain deck in Limited.
+     * no board simulation sees it. An opponents-only lock and a symmetric one (Sulfuric Vortex,
+     * Leyline of Punishment) both read; one over its controller alone (Lich) is a price. A sideboard
+     * hoser against a lifegain deck in Limited.
      */
     LIFEGAIN_LOCK,
+
+    /**
+     * Stops damage being prevented — Leyline of Punishment's and Sunspine Lynx's "damage can't be
+     * prevented": the opponent's fogs, damage shields and protection no longer blunt our burn and
+     * attacks ([PreventionLocks]).
+     *
+     * Like [LIFEGAIN_LOCK], a lock moves nothing — its payoff is damage that would have been
+     * prevented — so no board simulation sees it. A sideboard hoser against prevention in Limited.
+     */
+    PREVENTION_LOCK,
+
+    /**
+     * Caps how many cards opponents may draw each turn — Spirit of the Labyrinth's "each player
+     * can't draw more than one card each turn", Narset, Parter of Veils's "each opponent can't draw
+     * more than one card each turn".
+     *
+     * Like [LIFEGAIN_LOCK], a lock moves nothing: its payoff is the extra draws an opponent never
+     * gets, which no board simulation sees. An opponents-only cap and a symmetric one both read (the
+     * symmetric one binds us too, as Torpor Orb's [TRIGGER_LOCK] does); a cap on its controller
+     * alone is a price and earns no tag. A sideboard hoser against a card-draw deck in Limited.
+     */
+    DRAW_LOCK,
+
+    /**
+     * Caps how many spells opponents may cast each turn — Rule of Law's and High Noon's "each player
+     * can't cast more than one spell each turn", Curse of Exhaustion's "enchanted player can't …",
+     * Deafening Silence's "… more than one noncreature spell". The cast-side sibling of
+     * [DRAW_LOCK]: it moves nothing, and its payoff is the second spell an opponent never casts,
+     * which no board simulation sees. An opponents-only, enchanted-player or symmetric cap reads; a
+     * cap on its controller alone (Yawgmoth's Agenda, Fires of Invention) is a price and earns no tag.
+     */
+    CAST_CAP,
 
     /**
      * Takes the tokens an opponent would create — Crafty Cutpurse's "each token that would be
@@ -601,12 +668,41 @@ enum class IntentTag {
     GAME_WIN,
 
     /**
+     * Keeps the game from ending in its controller's favour while it is out — Abyssal Persecutor's
+     * "you can't win the game and your opponents can't lose the game". The body's price: an opponent
+     * at 0 life stays in until its controller removes it themselves.
+     *
+     * Tagged so the card reads as more than its bare body (the static was "abilities not
+     * recognised"); [com.wingedsheep.ai.engine.LimitedCardRater] prices it as a drawback. Pointed the
+     * other way ("you can't lose", "your opponents can't win") it is [PROTECTION] instead.
+     */
+    GAME_END_DENIAL,
+
+    /**
      * Its controller takes an extra turn — Time Walk, Timestream Navigator's "take an extra turn
      * after this one". Its payoff is a whole turn: an untap, a draw and another attack, none of which
      * the board simulation sees when the effect resolves, so without the tag the ability read as
      * "no intent". An extra turn handed to an opponent is never a play and earns no tag.
      */
     EXTRA_TURN,
+
+    /**
+     * Its controller gets an additional combat phase this turn — Relentless Assault, Aggravated
+     * Assault, World at War, Aurelia's "after this phase, there is an additional combat phase". Its
+     * payoff is another attack, which the board simulation doesn't see when the effect resolves, so
+     * without the tag the ability read as "no intent". A trailing extra main phase is part of the
+     * same plan and needs no tag of its own.
+     */
+    EXTRA_COMBAT,
+
+    /**
+     * Its controller controls another player during that player's next turn — Mindslaver, Worst
+     * Fears, Emrakul, the Promised End, Secret of Bloodbending (CR 722). Its payoff is a turn of the
+     * opponent's decisions played against them: their attacks, blocks and spells, none of which the
+     * board simulation sees when the effect resolves, so without the tag the ability read as "no
+     * intent". Controlling your own turn changes nothing and earns no tag.
+     */
+    TURN_CONTROL,
 
     /**
      * Casts a spell without paying its mana cost — Wildfire Eternal's and Omnispell Adept's "cast an
@@ -629,6 +725,38 @@ enum class IntentTag {
      * read as "abilities not recognised". Worth next to nothing in a Limited pick.
      */
     HIDDEN_INFO,
+
+    /**
+     * Lets its controller play on an opponent's turn — "you may cast creature spells as though they
+     * had flash" (Prophet of Kruphix, Vedalken Orrery, Leyline of Anticipation), or "untap all lands
+     * you control during each other player's untap step" (Prophet of Kruphix, Seedborn Muse), which
+     * hands back the mana to do it with. Its payoff is a card held up and cast where the board has
+     * moved on — an ambush blocker, a removal spell in their end step — which no board simulation
+     * sees when the permanent lands, so without the tag the static read as "abilities not
+     * recognised". A symmetric grant ("each player may …") helps the opponent as much and earns none.
+     */
+    OFF_TURN_PLAY,
+
+    /**
+     * Sets an opponent's land to another land type — Spreading Seas's "enchanted land is an
+     * Island", Phantasmal Terrain's and Convincing Mirage's "enchanted land is the chosen type".
+     * The land loses its other land types and the abilities its rules text gives it (CR 305.7), so
+     * it taps for the wrong colour, and a utility land is stripped. Like a lock it moves no
+     * permanent: its payoff is the colour of mana the opponent no longer has, which no board
+     * simulation sees, so without the tag the static read as "abilities not recognised". The enchant
+     * slot is aimed at an opponent's land by the polarity reader; this tag says what the card is for.
+     */
+    MANA_DENIAL,
+
+    /**
+     * Lifts its controller's maximum hand size — Spellbook's and Reliquary Tower's "you have no
+     * maximum hand size" static, Praetor's Counsel's and Enter the Infinite's one-shot grant
+     * ([com.wingedsheep.sdk.scripting.effects.RemoveMaximumHandSizeEffect]). Its payoff is the cards
+     * the cleanup step would have discarded, which no board simulation sees, so without the tag the
+     * static read as "abilities not recognised". In Limited a hand rarely passes seven: a rider worth
+     * very little on its own, and only a grant that covers its controller earns the tag.
+     */
+    NO_HAND_SIZE_LIMIT,
 }
 
 /** When a card's payoff happens — the axis the hold policy reasons about. */

@@ -91,6 +91,9 @@ object CardLinter {
     /** `Scope.AttachedTo`'s serial name. */
     private const val ATTACHED_TO = "AttachedTo"
 
+    /** `GrantStaticAbility`'s serial name. */
+    private const val GRANT_STATIC_ABILITY = "GrantStaticAbility"
+
 
     fun lint(card: CardDefinition): List<CardValidationError> {
         val findings = mutableListOf<CardValidationError>()
@@ -512,7 +515,14 @@ object CardLinter {
                 is JsonObject -> (scope["type"] as? JsonPrimitive)?.contentOrNull == ATTACHED_TO
                 else -> false
             }
-            isAttached || tree.values.any { hasAttachedScope(it) }
+            // A GrantStaticAbility's inner ability is read relative to each *holder*, not this card:
+            // Bludgeon Brawl hands its artifacts "Equipped creature gets +X/+0", attach-scoped to
+            // the artifact once it is an Equipment. Only the grant's own filter speaks for the card.
+            if ((tree["type"] as? JsonPrimitive)?.contentOrNull == GRANT_STATIC_ABILITY) {
+                isAttached || tree["filter"]?.let { hasAttachedScope(it) } == true
+            } else {
+                isAttached || tree.values.any { hasAttachedScope(it) }
+            }
         }
         is JsonArray -> tree.any { hasAttachedScope(it) }
         else -> false
@@ -529,6 +539,8 @@ object CardLinter {
      *   than one opponent, the controller picks which); nothing else does.
      * - `TriggeringPlayer` / `ControllerOfTriggeringEntity` — triggered abilities only, because
      *   both are read off a trigger context that nothing else has.
+     * - `Random` ("… chosen at random") — activated or triggered abilities: both announcement
+     *   paths draw the target.
      *
      * Walks the JSON tree carrying which ability subtree we're inside, so the check covers every
      * container structurally (granted abilities, class levels, token abilities) regardless of which
@@ -551,19 +563,20 @@ object CardLinter {
                 val chooser = (element["chooser"] as? JsonPrimitive)?.contentOrNull
                 if (type in CHOOSER_BEARING_TARGET_TYPES) {
                     val misplaced = when (chooser) {
-                        "Opponent" -> !withinActivatedAbility && !withinTriggeredAbility
+                        "Opponent", "Random" -> !withinActivatedAbility && !withinTriggeredAbility
                         "TriggeringPlayer", "ControllerOfTriggeringEntity" -> !withinTriggeredAbility
                         else -> false
                     }
                     if (misplaced) {
                         val expected =
-                            if (chooser == "Opponent") "an activated or triggered ability"
+                            if (chooser == "Opponent" || chooser == "Random") "an activated or triggered ability"
                             else "a triggered ability"
                         // Name the printed wording, not just the enum: that is what lets an author
                         // recognise the clause they were modelling.
                         val wording = when (chooser) {
                             "Opponent" -> "… of an opponent's choice"
                             "TriggeringPlayer" -> "that player … of their choice"
+                            "Random" -> "target … chosen at random"
                             else -> "its controller chooses target …"
                         }
                         findings.add(
@@ -750,6 +763,7 @@ object CardLinter {
         put("PlayerGuessesConditionEffect" to "storeGuessedRightAs", write(Space.NUMBER))
         put("ForEachCapturedController" to "countVariable", write(Space.NUMBER))
         put("DrawUpTo" to "storeNotDrawnAs", write(Space.NUMBER))
+        put("LoseLife" to "storeLostAs", write(Space.NUMBER))
         put("Fight" to "excessDamageVariable", write(Space.NUMBER))
         put("DealDamage" to "excessDamageVariable", write(Space.NUMBER))
         put("DealDamage" to "damageDealtVariable", write(Space.NUMBER))
@@ -803,6 +817,7 @@ object CardLinter {
         put("DistributeDamageAmongCollection" to "collectionName", read(Space.COLLECTION))
         put("DistinctEntitiesInCollections" to "collections", read(Space.COLLECTION))
         put("DistinctCardTypesInCollections" to "collections", read(Space.COLLECTION))
+        put("DistinctNamesInCollections" to "collections", read(Space.COLLECTION))
         put("ShufflePile" to "from", read(Space.COLLECTION))
         put("ExcludeOtherCollection" to "otherCollectionName", read(Space.COLLECTION))
         put("VariableReference" to "variableName", read(Space.NUMBER))
@@ -945,6 +960,10 @@ object CardLinter {
         // its alternative cost and stamps the slot on the permanent it becomes (see PermanentEntry),
         // read by Conditions.SurgeCostWasPaid.
         "Surge" to listOf("SURGE_CAST"),
+        // A card's own priced cast-from-zone permission answers "cast this way" from its
+        // alternative cost (SELF_ZONE) and stamps the slot on the permanent (see PermanentEntry),
+        // read by Conditions.SelfZoneCostWasPaid.
+        "MayCastSelfFromZones" to listOf("SELF_ZONE_COST_PAID"),
         "BlightVariable" to listOf("BLIGHT_AMOUNT"),
         "BlightOrPay" to listOf("BLIGHT_AMOUNT"),
         // Resolution-time color choices: ChooseColorThen sets EffectContext.chosenColor for its

@@ -11,6 +11,7 @@ import com.wingedsheep.ai.engine.evaluation.EvaluationWeights
 import com.wingedsheep.ai.engine.evaluation.LibraryClock
 import com.wingedsheep.ai.engine.evaluation.ThreatAssessment
 import com.wingedsheep.ai.engine.knowledge.CastBanWindow
+import com.wingedsheep.ai.engine.knowledge.CounterThresholds
 import com.wingedsheep.ai.engine.knowledge.ForcedAttackWindow
 import com.wingedsheep.ai.engine.knowledge.EffectWalker
 import com.wingedsheep.ai.engine.knowledge.ExpiringGrantWindow
@@ -38,6 +39,7 @@ import com.wingedsheep.engine.core.CrewVehicle
 import com.wingedsheep.engine.core.DeclareAttackers
 import com.wingedsheep.engine.core.DeclareBlockers
 import com.wingedsheep.engine.core.GameAction
+import com.wingedsheep.engine.core.IgnoreStaticEffect
 import com.wingedsheep.engine.core.PaymentStrategy
 import com.wingedsheep.engine.core.PassPriority
 import com.wingedsheep.engine.core.PlayLand
@@ -73,6 +75,7 @@ import com.wingedsheep.sdk.scripting.AdditionalCostPayment
 import com.wingedsheep.sdk.scripting.AlternativePaymentChoice
 import com.wingedsheep.sdk.scripting.ConvokePayment
 import com.wingedsheep.sdk.scripting.Duration
+import com.wingedsheep.sdk.scripting.EventPattern
 import com.wingedsheep.sdk.scripting.TimingRule
 import com.wingedsheep.sdk.scripting.effects.DrawCardsEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
@@ -402,9 +405,16 @@ class Strategist(
         }
 
         val pass = legalActions.find { it.actionType == "PassPriority" }
-        val candidates = if (forcedPlay) {
+        val offered = if (forcedPlay) {
             legalActions.filter { it.affordable && !it.hasUnfillableTargetRequirement }
-        } else candidatesFrom(legalActions)
+        } else (candidatesFrom(legalActions) + optOutOffers(legalActions)).distinct()
+        // Crew activations that buy nothing are set aside before they cost a simulation — see [idleCrew].
+        // So is an activation that only charges a permanent already past its last threshold — see
+        // [CounterThresholds.idle].
+        val idleCrews = if (forcedPlay) emptyList() else offered.mapNotNull { action ->
+            (idleCrew(state, action) ?: idleCharge(state, action))?.let { action to it }
+        }
+        val candidates = if (idleCrews.isEmpty()) offered else offered.filter { o -> idleCrews.none { it.first === o } }
         // A forced play has to play *something*, so nothing is vetoed there.
         val aimed = if (targetPolarityFromEffect && !forcedPlay) {
             candidates.filterNot { TargetSelection.aimsOnlyAtTheWrongSide(state, it, playerId, intents) }
@@ -430,6 +440,9 @@ class Strategist(
         // Local testing mode only: the candidates that never reached scoring. Reading the panel
         // without them makes the AI look like it never considered a play it in fact discarded.
         val dropped = if (insightSink != null) mutableListOf<AiActionOption>() else null
+        idleCrews.forEach { (action, why) ->
+            dropped?.add(droppedOption(evaluationState, action, action.action, note = "not searched — $why", submittable = false))
+        }
         var searched = 0
         // Leaves whose line starts with a sacrifice-mana activation rather than the action itself —
         // see [sacrificeManaFirst]. Keyed by identity: the leaf is scored as the cast it leads to.
@@ -531,6 +544,10 @@ class Strategist(
             if (!forcedPlay) {
                 addAll(answerBreakerFollowUps(evaluationState, leaves, leafStates, playerId, budget))
             }
+            // ── Pass 1g: what paying to ignore a static effect lets through — see [optOutFollowUps] ──
+            if (!forcedPlay) {
+                addAll(optOutFollowUps(leaves, leafStates, playerId, budget))
+            }
         }
 
         // ── Pass 2: score every leaf at once ──
@@ -575,9 +592,15 @@ class Strategist(
                         rooted.evaluate(leafStates[sibling], leafStates[sibling].projectedState, playerId)
                     siblingScore.copy(score = siblingScore.score + pairGain)
                 } else {
-                    adjustScore(leafStates[i], followUp.action, playerId, followUpScores[f], passScore, followUp.leaf)
+                    val score = adjustScore(leafStates[i], followUp.action, playerId, followUpScores[f], passScore, followUp.leaf)
+                    // Paying to ignore an effect the play never meets buys nothing: the pair must
+                    // beat the same play made without paying, or a tie would spend the mana for
+                    // nothing ([optOutFollowUps]).
+                    val unpaid = followUp.mustBeat?.maxOfOrNull { owns[it]!!.score }
+                    if (unpaid != null && score.score <= unpaid + SCORE_EPSILON) return@map null
+                    score
                 }
-            }.maxByOrNull { it.second.score }
+            }.filterNotNull().maxByOrNull { it.second.score }
             val adjustment = if (unlocked != null && unlocked.second.score > own.score) {
                 val name = resolveCardName(leafStates[i], unlocked.first.action) ?: "a spell"
                 val why = when {
@@ -863,6 +886,36 @@ class Strategist(
         return null
     }
 
+    /**
+     * A graveyard card exiled as the cost *is* the payoff when the ability's effect reads it back
+     * (`CardSource.ExiledAsCost`): Back from the Brink and Dollhouse of Horrors copy it, so the
+     * exile takes the biggest creature offered — highest mana value, then power — rather than the
+     * first one listed. The offer already lists only cards whose cost (Back from the Brink's
+     * "pay its mana cost") is affordable. Null for every other exile cost.
+     */
+    private fun exiledCardPayoffPicks(
+        state: GameState,
+        action: GameAction,
+        info: com.wingedsheep.engine.legalactions.AdditionalCostData,
+        existing: AdditionalCostPayment,
+    ): AdditionalCostPayment? {
+        val activation = action as? ActivateAbility ?: return null
+        if (info.costType != "ExileFromGraveyard" || info.validExileTargets.isEmpty()) return null
+        val card = state.getEntity(activation.sourceId)?.get<CardComponent>() ?: return null
+        val ability = simulator.cardRegistry.getCard(card.cardDefinitionId)?.script?.activatedAbilities
+            ?.firstOrNull { it.id == activation.abilityId } ?: return null
+        val readsExiled = com.wingedsheep.ai.engine.knowledge.EffectWalker.leaves(ability.effect).any {
+            it is com.wingedsheep.sdk.scripting.effects.GatherCardsEffect &&
+                it.source == com.wingedsheep.sdk.scripting.effects.CardSource.ExiledAsCost
+        }
+        if (!readsExiled) return null
+        val ranked = info.validExileTargets.sortedWith(
+            compareByDescending<EntityId> { state.getEntity(it)?.get<CardComponent>()?.manaValue ?: 0 }
+                .thenByDescending { state.getEntity(it)?.get<CardComponent>()?.baseStats?.basePower ?: 0 }
+        )
+        return existing.copy(exiledCards = ranked.take(info.exileMinCount.coerceAtLeast(1)))
+    }
+
     /** Whether [action] activates a mana ability whose cost sacrifices its own source. */
     private fun sacrificesItself(state: GameState, action: GameAction): Boolean {
         val activation = action as? ActivateAbility ?: return false
@@ -923,6 +976,51 @@ class Strategist(
      * Mana abilities are excluded either way: activating one on its own is never the AI's move —
      * mana is produced as part of paying for something, by the engine's own auto-tap.
      */
+    /**
+     * Why crewing is certain to buy nothing here, or null when it might.
+     *
+     * Crew may be activated at any time and any number of times, so the enumerator keeps offering
+     * it on a Vehicle that is already a creature, and on a tapped one. Neither activation changes
+     * what the Vehicle can do: crewing a creature makes it the creature it already is, and a tapped
+     * Vehicle crewed neither attacks nor blocks. Both tap the crew for it. The leaf can't tell —
+     * it prices the first as a tapped creature of ours and the second as one more body — and every
+     * priority window paid a simulation to find out (local game log 2026-11-29, turn 11:
+     * Unidentified Hovership crewed twice on the opponent's turn).
+     *
+     * The exception is a crew trigger on our side — "whenever … becomes crewed" (Mobilizer Mech),
+     * which pays out each time a crew ability resolves (CR 702.122e), or "whenever this creature
+     * crews a Vehicle" (Gearshift Ace) — where the activation itself is the point; those keep
+     * their simulation. With the catalog off there is no way to read that, so nothing is set aside.
+     */
+    private fun idleCrew(state: GameState, action: LegalAction): String? {
+        val crew = action.action as? CrewVehicle ?: return null
+        if (!intents.isEnabled) return null
+        val vehicle = state.getEntity(crew.vehicleId) ?: return null
+        val projected = state.projectedState
+        val why = when {
+            vehicle.has<TappedComponent>() -> "a tapped Vehicle neither attacks nor blocks"
+            projected.isCreature(crew.vehicleId) -> "the Vehicle is already a creature"
+            else -> return null
+        }
+        val crewPaysOut = projected.getBattlefieldControlledBy(crew.playerId).any { id ->
+            val name = state.getEntity(id)?.get<CardComponent>()?.name ?: return@any false
+            intents.definition(name)?.script?.triggeredAbilities.orEmpty()
+                .any { it.trigger is EventPattern.BecameCrewedEvent || it.trigger is EventPattern.CrewsEvent }
+        }
+        return why.takeUnless { crewPaysOut }
+    }
+
+    /**
+     * Why an activation that only adds counters to its own source buys nothing here, or null when
+     * it might: the source reads those counters by thresholds alone and is already past the last
+     * one ([CounterThresholds]). A stationed Spacecraft keeps offering Station, and the leaf can't
+     * tell the counter is worthless — it scored charging a Warmaker Gunship at 8 exactly as it
+     * scored charging one at 0.
+     */
+    private fun idleCharge(state: GameState, action: LegalAction): String? =
+        "its source is already past its last counter threshold"
+            .takeIf { CounterThresholds.idle(state, action.action, intents) }
+
     private fun candidatesFrom(legalActions: List<LegalAction>): List<LegalAction> =
         if (useMeaningfulFilter) {
             MeaningfulActionFilter.filterMeaningful(legalActions).filter { it.affordable && !it.isManaAbility }
@@ -1381,7 +1479,88 @@ class Strategist(
         val sibling: Int? = null,
         /** How the panel names the pair, when the default wording for its shape would mislabel it. */
         val note: String? = null,
+        /**
+         * The leaf indices of the same play made from the root without this line's first action; the
+         * pair counts only when it scores above the best of them ([optOutFollowUps]). Unlike [sibling], the pair
+         * keeps its own score — a search the payment lets through stops at its choice, a position
+         * the static evaluator can't price against the resolved one.
+         */
+        val mustBeat: List<Int>? = null,
     )
+
+    /**
+     * The affordable offers to pay a static ability's opt-out cost (CR 116.2d — Leonin Arbiter's
+     * {2}). Never "meaningful" on their own, so [candidatesFrom] drops them; they are candidates
+     * only so [optOutFollowUps] can price the play the payment lets through.
+     */
+    private fun optOutOffers(legalActions: List<LegalAction>): List<LegalAction> =
+        legalActions.filter { it.action is IgnoreStaticEffect && it.affordable }
+
+    /**
+     * For each leaf that paid to ignore a static effect (CR 116.2d), the plays from the position
+     * right after it, each priced against the same play made without paying.
+     *
+     * The search is one action deep, so Leonin Arbiter's "any player may pay {2} for that player to
+     * ignore this effect" reads as {2} spent on nothing, and Rampant Growth cast under it finds no
+     * land — the payment is worth exactly what it lets the next play do. A pair counts only when it
+     * beats the play alone ([LandFollowUp.mustBeat]), so a spell that never searches is not preceded
+     * by a payment that changes nothing. Only a quiet leaf where we still hold priority.
+     */
+    private fun optOutFollowUps(
+        leaves: List<LegalAction>,
+        leafStates: List<GameState>,
+        playerId: EntityId,
+        budget: DecisionBudget,
+    ): List<LandFollowUp> {
+        val followUps = mutableListOf<LandFollowUp>()
+        for (i in leaves.indices) {
+            if (leaves[i].action !is IgnoreStaticEffect) continue
+            val after = leafStates[i]
+            if (after.pendingDecision != null || after.stack.isNotEmpty() || after.priorityPlayerId != playerId) continue
+            val here = StateProgress.digest(after)
+            val plays = candidatesFrom(simulator.getLegalActions(after, playerId)).filter { !it.hasUnfillableTargetRequirement }
+            for (action in plays) {
+                if (budget.expired()) return followUps
+                // Only a play also open without paying: the pair is priced against it.
+                val unpaid = leaves.indices.filter { j -> j != i && sameOptOutPlay(leaves[j].action, action.action) }
+                if (unpaid.isEmpty()) continue
+                val (materialized, simulation) = materialize(after, action, playerId, budget, here)
+                if (simulation is SimulationResult.Illegal || simulation is SimulationResult.StoppedAtLimit) continue
+                // A play the ban never touches ends the same whether or not we paid — only two more
+                // lands tapped — and two rollout scores of near-identical boards differ by noise.
+                // Keep the pair only when the payment changed what the play did: a library or a
+                // hand that the unpaid play left alone, or a search choice it never offered.
+                val changed = unpaid.all { j -> searchedDifferently(simulation.state, leafStates[j]) }
+                if (!changed) continue
+                followUps += LandFollowUp(
+                    i, action.copy(action = materialized), simulation.state,
+                    note = "pay to ignore first:", mustBeat = unpaid,
+                )
+            }
+        }
+        return followUps
+    }
+
+    /**
+     * Whether a paid line [paid] reached a different search outcome than the unpaid [unpaid]: some
+     * player's library or hand holds different cards, or [paid] stopped at a choice [unpaid] never
+     * reached. Card sets, not order — a forbidden "search, then shuffle" still shuffles.
+     */
+    private fun searchedDifferently(paid: GameState, unpaid: GameState): Boolean {
+        if (paid.pendingDecision != null && unpaid.pendingDecision == null) return true
+        return paid.turnOrder.any { player ->
+            listOf(Zone.LIBRARY, Zone.HAND).any { zone ->
+                paid.getZone(ZoneKey(player, zone)).toSet() != unpaid.getZone(ZoneKey(player, zone)).toSet()
+            }
+        }
+    }
+
+    /** Whether two actions are the same play — the same card cast, or the same ability activated. */
+    private fun sameOptOutPlay(a: GameAction, b: GameAction): Boolean = when {
+        a is CastSpell && b is CastSpell -> a.cardId == b.cardId
+        a is ActivateAbility && b is ActivateAbility -> a.sourceId == b.sourceId && a.abilityId == b.abilityId
+        else -> false
+    }
 
     /**
      * For each land-drop leaf, the spells castable after the land that were not castable before it
@@ -2316,12 +2495,15 @@ class Strategist(
         }
         val cheapestFirst = SelectionCostPayment.CandidateOrder(
             state, payerId, intents, SelectionCostPayment.discardsByManaValue(state, gameAction, intents),
+            SelectionCostPayment.tapsForPayoff(state, gameAction, intents),
         )
         val xValue = (gameAction as? CastSpell)?.xValue ?: 0
         val discountPicks = if (info.reductionPerPick > 0 && gameAction is CastSpell && !action.hasXCost) {
             costReductionPicks(state, action, gameAction.playerId, info, existing, cheapestFirst)
         } else null
-        val primary = discountPicks ?: SelectionCostPayment.plain(info, existing, cheapestFirst, xValue) ?: when (info.costType) {
+        val payoffPicks = exiledCardPayoffPicks(state, gameAction, info, existing)
+        val thresholdPick = SelectionCostPayment.thresholdTap(state, gameAction, info, existing, cheapestFirst, intents)
+        val primary = discountPicks ?: payoffPicks ?: thresholdPick ?: SelectionCostPayment.plain(info, existing, cheapestFirst, xValue) ?: when (info.costType) {
             // Teamwork N (CR 702.194a): tap as *few* creatures as will clear the total-power
             // threshold, and among equally-few selections the *smallest* bodies — a board with a
             // 5/5 and a 1/1 paying teamwork 1 should turn the 1/1 sideways and keep the better
@@ -2971,7 +3153,7 @@ class Strategist(
             if (state.getEntity(id)?.get<CardComponent>()?.isLand == true) 1 else 0
         }
         return com.wingedsheep.sdk.scripting.AdditionalCostPayment(
-            discardedCards = ranked.take(info.discardCount)
+            discardedCards = SelectionCostPayment.discards(state, info, ranked, info.discardCount)
         )
     }
 

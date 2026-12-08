@@ -10,9 +10,11 @@ import com.wingedsheep.engine.state.LifePaymentPurpose
 import com.wingedsheep.engine.handlers.effects.AnnouncedDivision
 import com.wingedsheep.engine.handlers.effects.combat.eligibleLeavingAmountSources
 import com.wingedsheep.engine.mechanics.cost.SharedCreatureTypeTapCost
+import com.wingedsheep.engine.mechanics.cost.SameNameDiscardCost
 import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.handlers.costs.CostAtomAmounts
 import com.wingedsheep.engine.mechanics.cost.PlayerCounterPayment
+import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.core.ActivateAbility
 import com.wingedsheep.engine.handlers.effects.composite.asConditional
@@ -36,9 +38,14 @@ import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.*
+import com.wingedsheep.sdk.scripting.conditions.Condition
+import com.wingedsheep.sdk.scripting.conditions.EntityMatches
 import com.wingedsheep.sdk.scripting.costs.CostAtom
+import com.wingedsheep.sdk.scripting.predicates.CardPredicate
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.costs.manaCostOrNull
+import com.wingedsheep.engine.mechanics.cost.ExiledCardManaCostPricing
 import com.wingedsheep.sdk.scripting.effects.*
 
 /**
@@ -122,15 +129,16 @@ class ActivatedAbilityEnumerator(
             val emblemOwnAbilities = container.get<EmblemOwnedActivatedAbilityComponent>()?.abilities.orEmpty()
             val allAbilities = grantedAbilities + staticAbilities + emblemAbilities + emblemOwnAbilities
 
-            // If no card definition (e.g., tokens) and no granted abilities, skip
-            if (cardDef == null && allAbilities.isEmpty()) continue
+            // If no card definition (e.g., tokens) and no granted or copiable abilities, skip.
+            // A token's own activated abilities are copiable text on its CardComponent (CR 111.3).
+            if (cardDef == null && allAbilities.isEmpty() && cardComponent.copyActivatedAbilities.isEmpty()) continue
 
             // Get class level for Class enchantments (null for non-Class cards)
             val classLevelComponent = container.get<ClassLevelComponent>()
             val classLevel = classLevelComponent?.currentLevel
 
             // If entity lost all abilities — or is face down — suppress its own non-mana abilities
-            val ownNonManaAbilities = if (cardDef == null || isFaceDown || projected.hasLostAllAbilities(entityId)) emptyList()
+            val ownNonManaAbilities = if (isFaceDown || projected.hasLostAllAbilities(entityId)) emptyList()
             else com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(cardComponent, cardDef, classLevel).filter { !it.isManaAbility && it.activateFromZone == Zone.BATTLEFIELD }
 
             // Generate level-up abilities for Class enchantments
@@ -236,7 +244,11 @@ class ActivatedAbilityEnumerator(
                 // Cards with an explicit descriptionOverride keep it (we can't safely splice a cost
                 // into custom text).
                 val displayDescription = AbilityCostReduction.describe(ability, effectiveCost, rawCost)
-                val abilityInertReason = inertReason(state, ability.effect, playerId, entityId, context.predicateEvaluator)
+                val abilityInertReason = inertReason(
+                    context,
+                    if (textReplacement != null) ability.effect.applyTextReplacement(textReplacement) else ability.effect,
+                    entityId
+                )
 
                 // Ability payment context — lets the solver consider restricted mana that's
                 // only spendable on this kind of activation (e.g., Steelswarm Operator's mana
@@ -390,7 +402,9 @@ class ActivatedAbilityEnumerator(
                             if (context.costUtils.findDiscardTargets(state, playerId, atom.filter).size < atom.count) continue
                         }
                         is CostAtom.Discard -> {
-                            val targets = context.costUtils.findDiscardTargets(state, playerId, atom.filter)
+                            val targets = SameNameDiscardCost.eligible(
+                                state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter)
+                            )
                             if (targets.size < atom.count) continue
                             // Random discard is paid automatically at cost time — no player selection.
                             if (!atom.random) {
@@ -704,7 +718,9 @@ class ActivatedAbilityEnumerator(
                                         }
                                     }
                                     is CostAtom.Discard -> {
-                                        val targets = context.costUtils.findDiscardTargets(state, playerId, atom.filter)
+                                        val targets = SameNameDiscardCost.eligible(
+                                            state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter)
+                                        )
                                         if (targets.size < atom.count) {
                                             costCanBePaid = false
                                             break
@@ -946,6 +962,19 @@ class ActivatedAbilityEnumerator(
                                 else -> {}
                             }
                         }
+                        // "Exile a card … and pay its mana cost" (Back from the Brink): the card
+                        // picked sets the price, so the picker offers only the cards whose cost is
+                        // affordable, and with none the activation is unaffordable.
+                        if (costCanBePaid && exileTargets != null &&
+                            ExiledCardManaCostPricing.pricesByExiledCard(compositeCost)
+                        ) {
+                            exileTargets = ExiledCardManaCostPricing.affordable(
+                                state, playerId, compositeCost, exileTargets, context.manaSolver,
+                                excludeSources = excludeFromMana, spellContext = abilityContext,
+                                precomputedSources = context.availableManaSources,
+                            )
+                            if (exileTargets.size < (exileCost?.count ?: 1)) costCanBePaid = false
+                        }
                         if (!costCanBePaid) costAffordable = false
                     }
                     else -> {}
@@ -1049,6 +1078,13 @@ class ActivatedAbilityEnumerator(
                     tapBatchMaxActivations,
                     removeCountersAtom
                 ).withFixedCounterRemovalTotal(removeCountersAtom)
+                    ?.let { SameNameDiscardCost.withNameGroups(state, it) }
+
+                // "Exile an instant or sorcery spell you control" (Nivmagus Elemental) is only
+                // payable while our own spell waits on the stack — exactly the window auto-pass
+                // skips. Hold priority when the spell on top can pay it, as a copy-spell ability does.
+                val holdForOwnSpellCost = exileCost?.zone == Zone.STACK &&
+                    state.stack.lastOrNull()?.let { it in exileTargets.orEmpty() } == true
 
                 // Forage offers a choice of sub-costs (exile three cards / sacrifice a Food).
                 // [costInfo] holds the primary mode; when both modes are available the emitted
@@ -1293,7 +1329,7 @@ class ActivatedAbilityEnumerator(
                             validTargets = firstReqInfo.validTargets,
                             requiresTargets = true,
                             targetCount = firstReqInfo.maxTargets,
-                            minTargets = firstReq.effectiveMinCount,
+                            minTargets = firstReqInfo.minTargets,
                             targetDescription = firstReq.description,
                             targetRequirements = targetReqInfos.surfacedRequirements(),
                             xConstrainsTargetManaValue = targetReqInfos.size == 1 && firstReqInfo.xConstrainsManaValue,
@@ -1312,7 +1348,7 @@ class ActivatedAbilityEnumerator(
                             hasTapForGeneric = ability.hasWaterbend,
                             tapForGenericPermanents = abilityWaterbendPermanents,
                             tapForGenericLabel = TapForGeneric.WATERBEND.label.takeIf { ability.hasWaterbend },
-                            holdPriority = holdPriorityForTopOfStack,
+                            holdPriority = holdPriorityForTopOfStack || holdForOwnSpellCost,
                             requiresDamageDistribution = division != null,
                             totalDamageToDistribute = division?.let {
                                 context.castPermissionUtils.divisionTotalAtActivation(state, it, ability, entityId, playerId)
@@ -1329,6 +1365,7 @@ class ActivatedAbilityEnumerator(
                         description = displayDescription,
                         action = ActivateAbility(playerId, entityId, ability.id),
                         additionalCostInfo = costInfo,
+                        holdPriority = holdForOwnSpellCost,
                         hasXCost = abilityHasXCost,
                         maxAffordableX = abilityMaxAffordableX,
                         minX = abilityMinX,
@@ -1391,7 +1428,8 @@ class ActivatedAbilityEnumerator(
 
             // By definition id, not name — see enumerateOwnPermanents. An opponent's renamed copy
             // of a "any player may activate" permanent must still offer its ability.
-            val cardDef = context.cardRegistry.getCard(cardComponent.cardDefinitionId) ?: continue
+            // Null for an inline token, whose own abilities are its CardComponent's copiable text.
+            val cardDef = context.cardRegistry.getCard(cardComponent.cardDefinitionId)
             val anyPlayerAbilities = com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(cardComponent, cardDef, classLevel = null).filter { ability ->
                 !ability.isManaAbility && ability.activateFromZone == Zone.BATTLEFIELD &&
                     LegalityKernel.anyPlayerMay(ability)
@@ -1432,7 +1470,9 @@ class ActivatedAbilityEnumerator(
                     is AbilityCost.Atom -> {
                         when (val atom = effectiveCost.atom) {
                             is CostAtom.Discard -> {
-                                val targets = context.costUtils.findDiscardTargets(state, playerId, atom.filter)
+                                val targets = SameNameDiscardCost.eligible(
+                                    state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter)
+                                )
                                 if (targets.size < atom.count) continue
                                 if (!atom.random) {
                                     discardCost = atom
@@ -1455,7 +1495,7 @@ class ActivatedAbilityEnumerator(
                 val costInfo = buildAdditionalCostInfo(
                     ability, null, null, false, null, null, null, null, emptyList(),
                     discardCost = discardCost, discardTargets = discardTargets
-                )
+                )?.let { SameNameDiscardCost.withNameGroups(state, it) }
 
                 // Check activation restrictions
                 if (!context.legality.activationRestrictionsMet(state, playerId, entityId, ability)) continue
@@ -1480,7 +1520,7 @@ class ActivatedAbilityEnumerator(
                         validTargets = firstReqInfo.validTargets,
                         requiresTargets = true,
                         targetCount = firstReqInfo.maxTargets,
-                        minTargets = firstReq.effectiveMinCount,
+                        minTargets = firstReqInfo.minTargets,
                         targetDescription = firstReq.description,
                         targetRequirements = targetReqInfos.surfacedRequirements(),
                         manaCostString = anyPlayerManaCostString,
@@ -1637,6 +1677,7 @@ class ActivatedAbilityEnumerator(
                 costType = "DiscardCard",
                 validDiscardTargets = discardTargets,
                 discardCount = discardCost.count,
+                discardSameName = discardCost.sameName,
                 counterRemovalCreatures = counterRemovalCreatures
             )
         }
@@ -1674,7 +1715,8 @@ class ActivatedAbilityEnumerator(
             // SelectCardsDecision when candidate count > required count.
             return AdditionalCostData(
                 description = exileCost.description.replaceFirstChar { it.uppercase() },
-                costType = "ExileFromGraveyard",
+                // A spell exiled off the stack is clicked there, not picked from a graveyard pile.
+                costType = if (exileCost.zone == Zone.STACK) "ExileFromStack" else "ExileFromGraveyard",
                 validExileTargets = exileTargets,
                 exileMinCount = exileCost.count,
                 exileMaxCount = exileCost.count,
@@ -1718,23 +1760,42 @@ class ActivatedAbilityEnumerator(
     }
 
     /**
-     * Why activating an ability with [effect] right now would do nothing: its resolution-time
-     * choice has no eligible option. Forcefield's "unblocked creature of your choice" has none
-     * until blockers are declared, so an activation in the declare attackers step only spends
-     * the mana. Null when the activation can matter.
+     * Why activating an ability with [effect] right now would do nothing. Null when it can matter.
+     * - Its resolution-time choice has no eligible option: Forcefield's "unblocked creature of your
+     *   choice" has none until blockers are declared.
+     * - The whole effect is gated on a subtype the source lacks: Figure of Fable's "If this creature
+     *   is a Scout, it becomes ..." before it is one.
      */
-    private fun inertReason(
-        state: com.wingedsheep.engine.state.GameState,
-        effect: Effect,
-        playerId: EntityId,
-        sourceId: EntityId,
-        predicates: PredicateEvaluator
-    ): String? = when (effect) {
+    private fun inertReason(context: EnumerationContext, effect: Effect, sourceId: EntityId): String? = when (effect) {
         is PreventNextDamageLeavingAmountEffect ->
-            if (eligibleLeavingAmountSources(state, effect, playerId, sourceId, predicates).isEmpty()) {
+            if (eligibleLeavingAmountSources(
+                    context.state, effect, context.playerId, sourceId, context.predicateEvaluator
+                ).isEmpty()
+            ) {
                 "No ${effect.eligibleSource.description.lowercase()} to choose yet"
             } else null
-        else -> null
+        else -> effect.asConditional()
+            ?.takeIf { it.otherwise == null }
+            ?.let { missingSourceSubtype(context, it.condition, sourceId) }
+    }
+
+    /**
+     * The "this isn't a Scout" text when [condition] asks only for a subtype of the source and the
+     * source lacks it. Other conditions are left alone on purpose: they may read what the activation
+     * itself changes (its targets, its cost, how often it has resolved), so being false now doesn't
+     * mean the ability does nothing.
+     */
+    private fun missingSourceSubtype(context: EnumerationContext, condition: Condition, sourceId: EntityId): String? {
+        if (condition !is EntityMatches || condition.entity != EffectTarget.Self) return null
+        val filter = condition.filter
+        if (filter.statePredicates.isNotEmpty() || filter.controllerPredicate != null || filter.anyOf.isNotEmpty()) return null
+        if (!filter.cardPredicates.all { it is CardPredicate.HasSubtype || it is CardPredicate.IsCreature }) return null
+        val subtype = filter.cardPredicates.filterIsInstance<CardPredicate.HasSubtype>().singleOrNull()?.subtype?.value
+            ?: return null
+        val effectContext = EffectContext(sourceId = sourceId, controllerId = context.playerId)
+        if (context.conditionEvaluator.evaluate(context.state, condition, effectContext)) return null
+        val article = if (subtype.first().lowercaseChar() in "aeiou") "an" else "a"
+        return "Does nothing right now: this isn't $article $subtype"
     }
 
     private fun effectStacksOnRepeat(effect: Effect): Boolean {

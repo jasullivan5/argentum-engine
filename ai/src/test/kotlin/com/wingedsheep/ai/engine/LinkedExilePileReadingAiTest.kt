@@ -3,6 +3,8 @@ package com.wingedsheep.ai.engine
 import com.wingedsheep.ai.audit.AiReadingAudit
 import com.wingedsheep.ai.engine.knowledge.CardIntentAnalyzer
 import com.wingedsheep.ai.engine.knowledge.IntentTag
+import com.wingedsheep.ai.engine.knowledge.TargetPolarity
+import com.wingedsheep.ai.engine.knowledge.TargetPolarityAnalyzer
 import com.wingedsheep.engine.support.ScenarioTestBase
 import com.wingedsheep.sdk.scripting.ConditionalStaticAbility
 import com.wingedsheep.sdk.scripting.GrantMayCastFromLinkedExile
@@ -59,6 +61,51 @@ class LinkedExilePileReadingAiTest : ScenarioTestBase() {
             }
             val reading = AiReadingAudit.read(bomat)
             withClue("Bomat Courier: $reading") { reading.readFully shouldBe true }
+        }
+
+        test("a pile stocked off every library top and put onto the battlefield reads as free permanents") {
+            // Pyxis of Pandemonium: "{T}: Each player exiles the top card of their library face down …
+            // sacrifice this: each player … puts all permanent cards among them onto the battlefield."
+            val pyxis = card("Pyxis of Pandemonium")
+            val pileCast = CardIntentAnalyzer.pileCastTags(listOf(pyxis.script))
+            withClue("our share of the pile enters without its mana cost being paid") { pileCast shouldContain IntentTag.FREE_SPELL }
+            for (ability in pyxis.script.activatedAbilities.map { it.effect }) {
+                withClue("each half reads as the free permanent: $ability") {
+                    CardIntentAnalyzer.analyzeEffect(ability, pileCast = pileCast).tags shouldContain IntentTag.FREE_SPELL
+                }
+            }
+            val reading = AiReadingAudit.read(pyxis)
+            withClue("Pyxis of Pandemonium: $reading") { reading.readFully shouldBe true }
+            withClue("a pile filled by targeted exiles is not a library bank (Endless Sands)") {
+                CardIntentAnalyzer.pileCastTags(listOf(card("Endless Sands").script)) shouldNotContain IntentTag.FREE_SPELL
+            }
+        }
+
+        test("every way of filling and cashing an own-library pile reads as the draw") {
+            // Asmodeus fills it by replacing our draws, Knowledge Vault cashes it behind a sacrifice,
+            // Moonring Mirror swaps our hand through it, Expert-Level Safe cashes it on a matched guess.
+            for (name in listOf("Asmodeus the Archfiend", "Knowledge Vault", "Moonring Mirror", "Expert-Level Safe")) {
+                withClue(name) { tags(name) shouldContain IntentTag.DRAW }
+                val reading = AiReadingAudit.read(card(name))
+                withClue("$name: $reading") { reading.readFully shouldBe true }
+            }
+        }
+
+        test("a card we search out of an opponent's library to play reads as a tutor aimed at them") {
+            withClue("Praetor's Grasp") { tags("Praetor's Grasp") shouldContain IntentTag.TUTOR }
+            TargetPolarityAnalyzer.forSpell(card("Praetor's Grasp")) shouldBe listOf(TargetPolarity.HARMFUL)
+            val reading = AiReadingAudit.read(card("Praetor's Grasp"))
+            withClue("Praetor's Grasp: $reading") { reading.readFully shouldBe true }
+            withClue("a library searched only to strip it finds us nothing") {
+                tags("Supreme Inquisitor") shouldNotContain IntentTag.TUTOR
+            }
+        }
+
+        test("turning the source's own pile face up in place needs no intent of its own") {
+            // The Creation of Avacyn II: "Turn the exiled card face up. If it's a creature card, you
+            // lose life equal to its mana value." The tutor is read at chapter I; II only shows it.
+            val reading = AiReadingAudit.read(card("The Creation of Avacyn"))
+            withClue("The Creation of Avacyn: $reading") { reading.readFully shouldBe true }
         }
 
         test("the draft heuristic pays for the exile the pile grant turns into a card") {

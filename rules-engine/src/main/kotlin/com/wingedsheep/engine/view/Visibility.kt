@@ -27,6 +27,7 @@ import com.wingedsheep.sdk.scripting.LookAtTopOfLibrary
 import com.wingedsheep.engine.legalactions.utils.LibraryTopGrants
 import com.wingedsheep.sdk.scripting.OpponentsPlayWithHandsRevealed
 import com.wingedsheep.sdk.scripting.PlayersPlayWithHandsRevealed
+import com.wingedsheep.sdk.scripting.PlayWithHandRevealed
 import com.wingedsheep.sdk.scripting.PlayFromTopOfLibrary
 import com.wingedsheep.sdk.scripting.PlayersRevealTopOfLibrary
 import com.wingedsheep.sdk.scripting.RevealTopOfLibrary
@@ -56,7 +57,7 @@ class Visibility(
     ): Boolean = when (zoneKey.zoneType) {
         Zone.LIBRARY -> false
         // A symmetric reveal is public, so spectators receive it too.
-        Zone.HAND -> debugMode || revealsAllHands(state) || (!isSpectator && (
+        Zone.HAND -> debugMode || revealsAllHands(state) || playsWithHandRevealed(state, zoneKey.ownerId) || (!isSpectator && (
             zoneKey.ownerId == viewingPlayerId ||
                 state.actorFor(zoneKey.ownerId) == viewingPlayerId ||
                 zoneKey.ownerId in state.teammatesOf(viewingPlayerId) ||
@@ -277,13 +278,23 @@ class Visibility(
      * - **May-play grants** — Gonti's "you may look at that card for as long as it remains
      *   exiled", and the filter-defined grants [hasMayPlayFor] derives. Keyed on the same check
      *   that drives castability, so a card the viewer may cast is never one they cannot see.
+     * - **Looked at, then exiled face down** — a player the exiling effect told to look at the card
+     *   keeps that look (CR 406.3), stamped as [MayLookAtInExileComponent] too. Any older knowledge
+     *   of the card ended when it was exiled.
      * - **A bare look grant** — [MayLookAtInExileComponent], stamped by an effect whose text
      *   grants the look and nothing else (Jacob Hauken, Inspector: "exile a card from your hand
      *   face down. You may look at that card for as long as it remains exiled", with no permission
      *   to play it until the card transforms). Kept separate from the may-play check above
      *   precisely because seeing and playing are different grants.
      *
-     * A card exiled face down by a plain rider grants none of the three, and stays hidden from
+     * - **A linked-exile look static** — [com.wingedsheep.sdk.scripting.MayLookAtLinkedExile]
+     *   (Bane Alley Broker: "You may look at cards exiled with this creature"). Read off the
+     *   permanent rather than stamped on the card, so the current controller of that permanent may look;
+     *   [com.wingedsheep.engine.mechanics.sba.permanent.LinkedExileLookLatchCheck] keeps
+     *   the look for a player who loses control (Broker ruling: once allowed to look at a face-down
+     *   exiled card, you may keep looking for as long as it stays exiled).
+     *
+     * A card exiled face down by a plain rider grants none of these, and stays hidden from
      * everyone.
      */
     private fun grantsFaceDownExileAccessTo(
@@ -294,6 +305,7 @@ class Visibility(
         val container = state.getEntity(entityId)
         if (container?.get<ForetoldComponent>()?.controllerId == viewingPlayerId) return true
         if (container?.get<MayLookAtInExileComponent>()?.mayLook(viewingPlayerId) == true) return true
+        if (entityId in LinkedExileLook.cardsVisibleTo(state, viewingPlayerId, cardRegistry)) return true
         return state.hasMayPlayFor(entityId, viewingPlayerId, conditionEvaluator, cardRegistry)
     }
 
@@ -360,6 +372,14 @@ class Visibility(
 
     private fun revealsOpponentHandsTo(state: GameState, playerId: EntityId): Boolean =
         hasActiveStaticAbility(state, playerId) { it is OpponentsPlayWithHandsRevealed }
+
+    /**
+     * Whether [handOwnerId] plays with their own hand revealed to everyone — a
+     * [PlayWithHandRevealed] they hold, printed on a permanent they control or granted onto them
+     * for a duration (Sen Triplets' "that player … plays with their hand revealed").
+     */
+    private fun playsWithHandRevealed(state: GameState, handOwnerId: EntityId): Boolean =
+        hasActiveStaticAbility(state, handOwnerId) { it is PlayWithHandRevealed }
 
     /**
      * Whether every hand is face up to everyone: *any* player controls a symmetric

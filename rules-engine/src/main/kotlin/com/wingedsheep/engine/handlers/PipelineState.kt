@@ -20,6 +20,16 @@ data class PipelineState(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val declaredTargetNames: Set<String> = emptySet(),
+    /**
+     * Named targets that became illegal on resolution (CR 608.2b) but are still the very object
+     * that was chosen (no zone change since, CR 400.7). [namedTargets] leaves those slots unmapped,
+     * so nothing *affects* them; this view lets an effect that only *refers* to the object still
+     * read it ("another target creature blocks it" when "it" became illegal, Feral Contest). Read
+     * only through [EffectContext.resolveReferencedTarget].
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val referenceOnlyTargets: Map<String, ChosenTarget> = emptyMap(),
     /** Named values chosen by the player during pipeline execution (e.g., creature type, color). */
     val chosenValues: Map<String, String> = emptyMap(),
     /** Named numeric values stored by pipeline effects (e.g., cards not drawn). */
@@ -102,6 +112,16 @@ data class PipelineState(
         const val REVEALED_KEY = "__revealed"
 
         /**
+         * Reserved metadata collection, one per player: every library card this pipeline has
+         * instructed [playerId] to look at (a look or a search). A MoveCollection that exiles one
+         * of them face down lets that player keep looking at it (CR 406.3); everyone else's older
+         * knowledge of the card ends with the move.
+         */
+        fun lookedAtKey(playerId: EntityId): String = LOOKED_AT_PREFIX + playerId.value
+
+        const val LOOKED_AT_PREFIX = "__lookedAt:"
+
+        /**
          * Reserved metadata collection published by a library-searching gather
          * (`GatherCardsEffect.search`): a single entry, the player who searched
          * (`GatherCardsEffect.searcher`, resolved). The pipeline's `EmitLibrarySearchedEventEffect`
@@ -117,6 +137,14 @@ data class PipelineState(
          * empty. A forbidden search is no search, so `EmitLibrarySearchedEventEffect` emits nothing.
          */
         const val SEARCH_FORBIDDEN_KEY = "__searchForbidden"
+
+        /**
+         * Reserved metadata collection published beside [SEARCHER_KEY]: the players whose
+         * libraries the search looked through (minus any forbidden to the searcher). The
+         * `EmitLibrarySearchedEventEffect` tail reads it to tell "searched their own library"
+         * (Archive Trap's per-turn tracker) from a search of another player's library.
+         */
+        const val SEARCHED_LIBRARY_OWNERS_KEY = "__searchedLibraryOwners"
 
         /**
          * Pipeline collection name under which a batch trigger seeds the entities it captured

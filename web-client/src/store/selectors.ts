@@ -564,6 +564,8 @@ export function cardIdForAction(info: LegalActionInfo): EntityId | undefined {
       return a.mountId
     case 'UnlockRoomDoor':
       return a.roomId
+    case 'IgnoreStaticEffect':
+      return a.sourceId
     default:
       return undefined
   }
@@ -1090,6 +1092,22 @@ export function useGhostCards(playerId: EntityId | null): readonly ClientCard[] 
           (action.type === 'CastSpell' || action.type === 'PlayLand') && action.cardId === otherTopId
       })
       if (playable) ghostCardIds.add(otherTopId)
+    }
+
+    // 2c. Cards in *another* player's hand you may play (Sen Triplets' "you may play lands and cast
+    // spells from that player's hand this turn") — the server only offers a cast or land play on a
+    // card there when a permission reaches that hand.
+    for (const zone of gameState.zones) {
+      if (zone.zoneId.zoneType !== ZoneType.HAND || zone.zoneId.ownerId === playerId) continue
+      if (!zone.cardIds || zone.cardIds.length === 0) continue
+      const otherHandCardIds = new Set(zone.cardIds)
+      for (const actionInfo of legalActions) {
+        const action = actionInfo.action
+        if (action.type !== 'CastSpell' && action.type !== 'PlayLand') continue
+        if (!otherHandCardIds.has(action.cardId)) continue
+        if (actionInfo.isAffordable === false) continue
+        ghostCardIds.add(action.cardId)
+      }
     }
 
     // 3. Exile cards playable via Mind's Desire-like effects

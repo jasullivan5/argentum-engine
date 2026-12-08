@@ -400,7 +400,11 @@ sealed interface StatePredicate {
      * [IsTriggeringEntity]); this is the general form for every other reference.
      *
      * A reference that resolves to nothing matches nothing (so `Not(IsEntity(..))` excludes
-     * nothing). Inert in group/projection and trigger-gating contexts, which carry no references.
+     * nothing). A filter that outlives its resolution — a prevention shield, a "can't block this
+     * turn" group — has the reference pinned to the object it names as the effect resolves
+     * (Terrifying Presence: "prevent all combat damage that would be dealt by creatures other
+     * than target creature this turn"); otherwise it is inert in group/projection and
+     * trigger-gating contexts, which carry no references.
      */
     @SerialName("IsEntity")
     @Serializable
@@ -1046,7 +1050,7 @@ sealed interface StatePredicate {
      * ruling), and is cleared at end-of-turn cleanup. The filter is read against that snapshot:
      * card predicates and "you control" read as they stood then; state predicates the snapshot
      * can't answer fail closed. Distinct from the combat-only [IsBlocking]/[IsBlocked] predicates,
-     * and from [BlockPairedWithEntityThisTurn], which names one specific partner.
+     * and from [BlockPairedWithEntity], which names one specific partner.
      */
     @SerialName("BlockPairedWithMatchingThisTurn")
     @Serializable
@@ -1071,36 +1075,39 @@ sealed interface StatePredicate {
     }
 
     /**
-     * This creature was paired in a block with the creature [reference] names at some point during
-     * the current turn, in the given [direction] — the relational sibling of
-     * [BlockPairedWithMatchingThisTurn]:
+     * This creature was paired in a block with the creature [reference] names during [window] — the
+     * current turn, or only the combat in progress — in the given [direction]; the relational
+     * sibling of [BlockPairedWithMatchingThisTurn]:
      *
      *  - [BlockDirection.EITHER] — "all creatures that blocked or were blocked by **it** this turn"
      *    (Gaze of the Gorgon).
      *  - [BlockDirection.BLOCKED_BY] — "all creatures that were blocked by **that creature** this
      *    turn" (Glyph of Doom), "target creature that **target Wall** blocked this turn" (Glyph of
-     *    Delusion).
+     *    Delusion), "each creature **it** blocked this combat" (Cathedral Membrane,
+     *    [BlockHistoryWindow.THIS_COMBAT]).
      *  - [BlockDirection.BLOCKED] — "creatures that blocked **it** this turn".
      *
-     * Backed by the turn-scoped `CombatPartnersThisTurnComponent`, stamped on both creatures of a
-     * blocking pair at block declaration (each side recording which way the block went) and cleared
-     * at end-of-turn cleanup, so it covers blocks made before the spell was cast and keeps matching
-     * after the referenced creature has left the battlefield. A reference that resolves to nothing
-     * matches nothing.
+     * Backed by block records stamped on both creatures of a blocking pair at block declaration
+     * (each side recording which way the block went): a turn-scoped one cleared at end-of-turn
+     * cleanup, and a combat-scoped one cleared when the combat phase ends. Either way it covers
+     * blocks made before the effect existed and keeps matching after the pairing ended — the
+     * referenced creature leaving the battlefield or either creature being removed from combat.
+     * A reference that resolves to nothing matches nothing.
      *
      * In a delayed trigger, [EffectTarget.TriggeringEntity] names the trigger's watched entity — a
      * step-based `CreateDelayedTriggerEffect` exposes its baked `watchedTarget` that way.
      */
-    @SerialName("BlockPairedWithEntityThisTurn")
+    @SerialName("BlockPairedWithEntity")
     @Serializable
-    data class BlockPairedWithEntityThisTurn(
+    data class BlockPairedWithEntity(
         val reference: com.wingedsheep.sdk.scripting.targets.EffectTarget.SingleEntity,
-        val direction: BlockDirection = BlockDirection.EITHER
+        val direction: BlockDirection = BlockDirection.EITHER,
+        val window: BlockHistoryWindow = BlockHistoryWindow.THIS_TURN
     ) : History {
         override val description: String = when (direction) {
-            BlockDirection.EITHER -> "that blocked or was blocked by ${reference.description} this turn"
-            BlockDirection.BLOCKED -> "that blocked ${reference.description} this turn"
-            BlockDirection.BLOCKED_BY -> "that was blocked by ${reference.description} this turn"
+            BlockDirection.EITHER -> "that blocked or was blocked by ${reference.description} ${window.phrase}"
+            BlockDirection.BLOCKED -> "that blocked ${reference.description} ${window.phrase}"
+            BlockDirection.BLOCKED_BY -> "that was blocked by ${reference.description} ${window.phrase}"
         }
     }
 
@@ -1293,6 +1300,24 @@ sealed interface StatePredicate {
         override val description: String = "paired"
     }
 
+    /**
+     * Is soulbond-paired (CR 702.95b) with a creature matching [partner] — the relational sibling
+     * of [IsPaired]: "can't attack or block unless it's paired with a creature with soulbond"
+     * (Flowering Lumberknot, `partner = Creature.withKeyword(SOULBOND)`), and, with
+     * `partner = Any.withStatePredicate(IsEntity(target))`, "the creature paired with
+     * the target" (Joint Assault's "that creature also gets +2/+2").
+     *
+     * Reads the live link like [IsPaired], so a partner that has left the battlefield counts as
+     * no partner at once (CR 702.95e). [partner] is matched against the projected partner with
+     * the asking ability's context. Fails closed in the group/projection and trigger-gating
+     * contexts that can't evaluate a nested filter.
+     */
+    @SerialName("IsPairedWith")
+    @Serializable
+    data class IsPairedWith(val partner: GameObjectFilter) : Entity {
+        override val description: String = "paired with ${partner.description}"
+    }
+
     // =============================================================================
     // Equipment / Auras (Entity)
     // =============================================================================
@@ -1402,12 +1427,36 @@ sealed interface StatePredicate {
      * "if it's attached to a creature you control".
      *
      * The "you" of any controller predicate in [filter] is the controller supplied in the
-     * evaluation context (the ability's controller). False if the entity isn't attached to anything.
+     * evaluation context (the ability's controller; in group-static layer projection, the static's
+     * controller — Umbra Mystic's "Auras attached to permanents you control"). False if the entity
+     * isn't attached to anything.
      */
     @SerialName("IsAttachedTo")
     @Serializable
     data class AttachedTo(val filter: com.wingedsheep.sdk.scripting.GameObjectFilter) : Entity {
         override val description: String = "attached to ${filter.description}"
+    }
+
+    /**
+     * Has at least one permanent attached that matches [filter] — the inverse direction of
+     * [AttachedTo]: the candidate is the *host*, and [filter] is evaluated against each Aura,
+     * Equipment or Fortification attached to it (read from the candidate's `AttachmentsComponent`).
+     * [IsEquipped] and [IsEnchanted] are the fixed-filter special cases; use this one when the
+     * attachment itself needs a constraint the adjectives can't spell.
+     *
+     * Chains through two attachments: with [filter] = `IsAttachedToBySource`, the candidate is
+     * "the permanent that the permanent this source is attached to is attached to" — Artificer's
+     * Hex's "if enchanted Equipment is attached to a creature, destroy that creature" is the
+     * creature matching `Creature.hasAttached(Any.attachedToBySource())`.
+     *
+     * The "you" of any controller predicate in [filter] is the controller supplied in the
+     * evaluation context (in group-static layer projection, the static's controller). False if
+     * nothing is attached to the candidate.
+     */
+    @SerialName("HasAttached")
+    @Serializable
+    data class HasAttached(val filter: com.wingedsheep.sdk.scripting.GameObjectFilter) : Entity {
+        override val description: String = "with ${filter.description} attached"
     }
 
     /**
@@ -1702,13 +1751,33 @@ sealed interface StatePredicate {
      *    `Not(WasCast())` on a battlefield-entry `RedirectZoneChange`: the entering object is still
      *    the resolving spell when it was cast, and carries no cast origin otherwise.
      *
+     * [nthSpellThisTurn] narrows the cast to its position in the turn's cast order, counting every
+     * player's spells (1-indexed; the storm count plus one): Second Guess's "counter target spell
+     * that's the second spell cast this turn" is `WasCast(nthSpellThisTurn = 2)`. A copy that
+     * wasn't cast has no position, and neither does a later copy of the Nth spell.
+     *
      * Stack-only: a permanent's "was cast" history is the `WasCast` / `WasCastFromZone`
      * [com.wingedsheep.sdk.scripting.conditions] family instead.
      */
     @SerialName("WasCast")
     @Serializable
-    data class WasCast(val fromZone: com.wingedsheep.sdk.core.Zone? = null) : Entity {
-        override val description: String = if (fromZone == null) "cast" else "cast from ${fromZone.displayName}"
+    data class WasCast(
+        val fromZone: com.wingedsheep.sdk.core.Zone? = null,
+        val nthSpellThisTurn: Int? = null,
+    ) : Entity {
+        init {
+            require(nthSpellThisTurn == null || nthSpellThisTurn >= 1) { "nthSpellThisTurn is 1-indexed" }
+        }
+
+        override val description: String = buildString {
+            append(if (fromZone == null) "cast" else "cast from ${fromZone.displayName}")
+            if (nthSpellThisTurn != null) append(" as the ${ordinal(nthSpellThisTurn)} spell this turn")
+        }
+
+        private fun ordinal(n: Int): String = when (n) {
+            1 -> "first"; 2 -> "second"; 3 -> "third"; 4 -> "fourth"; 5 -> "fifth"
+            else -> "${n}th"
+        }
     }
 
     /**
@@ -1875,7 +1944,7 @@ sealed interface StatePredicate {
 
 /**
  * Which way a block went, read from the candidate creature's side of the pair — the axis of
- * [StatePredicate.BlockPairedWithEntityThisTurn].
+ * [StatePredicate.BlockPairedWithEntity].
  */
 @Serializable
 enum class BlockDirection {
@@ -1887,6 +1956,19 @@ enum class BlockDirection {
 
     /** Either way round — the candidate blocked, or was blocked by, the referenced creature. */
     EITHER
+}
+
+/** How far back [StatePredicate.BlockPairedWithEntity] looks for the blocking pair. */
+@Serializable
+enum class BlockHistoryWindow(val phrase: String) {
+    /** Any combat of the current turn ("this turn"). */
+    THIS_TURN("this turn"),
+
+    /**
+     * Only the combat phase in progress ("this combat") — a block from an earlier combat phase of
+     * the same turn doesn't count.
+     */
+    THIS_COMBAT("this combat")
 }
 
 /** The moment [StatePredicate.ControlledContinuouslySince] measures uninterrupted control from. */

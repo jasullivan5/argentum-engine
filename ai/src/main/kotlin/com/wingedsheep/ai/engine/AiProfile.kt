@@ -1386,6 +1386,16 @@ data class AiProfile(
      * [com.wingedsheep.ai.engine.knowledge.ExpiringGrantWindow] extends the deferral through the
      * declare-attackers step for a grant whose every payoff is lifelink; from there
      * [refuseUnspendableGrants] refuses it on a creature that did not block.
+     *
+     * Live game report, 2026-12-02 — the same card, three more ways through:
+     *
+     * - The hold stood down for an opposing trigger on the stack and for lethal against us, like
+     *   every other grant's. Lifelink answers neither, so before blocks its only release is an
+     *   opposing spell or ability aimed at the creature itself (a fight).
+     * - After blocks, a card discarded for it at a healthy life total: turn 3, unblocked at 20
+     *   life, Terror of the Peaks pitched from a four-card hand for two life. The leaf counts
+     *   cards without reading them, so above 15 life a self-grant on a creature of two power or
+     *   less is refused unless the hand is full, floods with land, or we face lethal.
      */
     val lifelinkWaitsForBlocks: Boolean = false,
     /**
@@ -1501,6 +1511,18 @@ data class AiProfile(
      * `XSpellPatienceTest`.
      */
     val holdXSpellsForBiggerX: Boolean = false,
+    /**
+     * An Aura on the wrong side of the table for its controller — a curse on their own permanent, a
+     * gift on an opponent's — is no asset
+     * ([com.wingedsheep.ai.engine.evaluation.CreatureValuation.misaimedAurasAreNoAsset]).
+     *
+     * The 2026-12-01 user report: facing only Amalia Benavides Aguirre (ward — pay 3 life), the AI
+     * cast Stay Hidden, Stay Silent on its own Spyglass Siren. A mandatory enchant slot keeps every
+     * legal host for the simulation to weigh, and the evaluator priced the attached Aura at its
+     * "repeatable removal" prior whichever creature it locked — a 4-point gain for tapping down our
+     * own flier. Pinned by `LockAuraWithHostTuckPolarityAiTest`. Unmeasured in the arena.
+     */
+    val misaimedAurasAreNoAsset: Boolean = false,
     /**
      * Keep a seven-card opening hand of 2–5 lands only when it can cast something in its colours —
      * and, with exactly two lands, only when it has early plays off those two lands (see
@@ -2605,6 +2627,7 @@ data class AiProfile(
             castBansDenyTheirTurn = true,
             forcedAttacksOnTheirTurn = true,
             holdXSpellsForBiggerX = true,
+            misaimedAurasAreNoAsset = true,
             curveAwareMulligan = true,
             surplusLandsReadTheHand = true,
             lookDigsForLand = true,

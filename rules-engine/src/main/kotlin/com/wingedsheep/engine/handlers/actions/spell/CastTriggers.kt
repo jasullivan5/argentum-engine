@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.actions.spell
 
+import com.wingedsheep.engine.state.components.player.FlashGrantsComponent
 import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.engine.core.ExecutionResult
 import com.wingedsheep.engine.core.GameEvent
@@ -61,7 +62,7 @@ internal class CastSpellOnStack(
  * - riders carried by the mana that paid (Cavern of Souls, Path of Ancestry, Pyromancer's Goggles, Scaled Nurturer,
  *   Carnelian Orb of Dragonkind);
  * - "the next spell you cast" riders — copies (Howl of the Horde), can't-be-countered (Mistrise
- *   Village), affinity (Don & Raph), free cast (World War Hulk I), resolution destination
+ *   Village) and other next-spell stamps (Savage Summoning), affinity (Don & Raph), free cast (World War Hulk I), resolution destination
  *   (Soulfire Grand Master).
  */
 internal class CastTriggers(
@@ -348,10 +349,11 @@ internal class CastTriggers(
             else -> if (copies.outcome !is Outcome.Done) return copies else copies.newState to copies.events
         }
         var newState = afterCopies
-        newState = consumeUncounterableRiders(newState, spell)
+        newState = consumeNextSpellRiderGrants(newState, spell)
         newState = consumeAffinityRiders(newState, spell)
         newState = consumeKeywordRiders(newState, spell)
         newState = consumeFreeCastRiders(newState, spell)
+        newState = consumeNextSpellFlashGrants(newState, spell)
         newState = consumeResolveDestinationRiders(newState, spell)
         newState = consumeNextSpellCostModifiers(newState, spell)
         return ExecutionResult.success(newState, events + copyEvents)
@@ -417,17 +419,20 @@ internal class CastTriggers(
     }
 
     /**
-     * "Next spell can't be countered" riders (e.g., Mistrise Village). The first matching cast
-     * stamps the spell uncounterable and consumes every matching entry; later spells aren't
-     * protected. Unlike the copy rider, face-down spells aren't excluded — a face-down spell is
-     * still "the next spell you cast", and the default Any filter matches it.
+     * "The next spell you cast this turn gets <rider>" grants (Mistrise Village's can't be countered,
+     * Savage Summoning's additional +1/+1 counter). The first matching cast consumes every matching
+     * entry and applies each one's rider to that spell, exactly as mana carrying the rider would have;
+     * later spells get nothing. Unlike the copy rider, face-down spells aren't excluded — a face-down
+     * spell is still "the next spell you cast", and the default Any filter matches it. A rider that
+     * queues a trigger (`TriggersWhenSpent`) joins the pending-trigger wave like a mana rider's does.
      */
-    private fun consumeUncounterableRiders(state: GameState, spell: CastSpellOnStack): GameState {
-        val matching = state.pendingUncounterableSpells.filter { spellMatchesRider(state, spell, it.controllerId, it.sourceId, it.spellFilter) }
+    private fun consumeNextSpellRiderGrants(state: GameState, spell: CastSpellOnStack): GameState {
+        val matching = state.pendingNextSpellRiders.filter { spellMatchesRider(state, spell, it.controllerId, it.sourceId, it.spellFilter) }
         if (matching.isEmpty()) return state
-        return state
-            .copy(pendingUncounterableSpells = state.pendingUncounterableSpells.filter { it !in matching })
-            .updateEntity(spell.action.cardId) { c -> c.with(CantBeCounteredComponent) }
+        val consumed = state.copy(pendingNextSpellRiders = state.pendingNextSpellRiders.filter { it !in matching })
+        val (afterRiders, triggers) = applyManaRiders(consumed, spell, matching.map { it.rider })
+        return if (triggers.isEmpty()) afterRiders
+        else afterRiders.copy(pendingTriggers = afterRiders.pendingTriggers + triggers)
     }
 
     /**
@@ -494,6 +499,24 @@ internal class CastTriggers(
         }
         if (matching.isEmpty()) return state
         return state.copy(pendingFreeCastSpells = state.pendingFreeCastSpells.filter { it !in matching })
+    }
+
+    /**
+     * One-shot "the next sorcery spell you cast this turn can be cast as though it had flash" grants
+     * (Quicken). Flash was already honoured at cast legality while the grant was live; the first
+     * matching cast spends every matching one-shot grant — even a spell cast at sorcery speed, per
+     * the Quicken ruling — while whole-duration grants (Borne Upon a Wind) are never consumed.
+     */
+    private fun consumeNextSpellFlashGrants(state: GameState, spell: CastSpellOnStack): GameState {
+        val casterId = spell.action.playerId
+        val component = state.getEntity(casterId)?.get<FlashGrantsComponent>() ?: return state
+        val remaining = component.grants.filterNot {
+            it.nextSpellOnly && spellMatchesRider(state, spell, casterId, null, it.filter)
+        }
+        if (remaining.size == component.grants.size) return state
+        return state.updateEntity(casterId) {
+            if (remaining.isEmpty()) it.without<FlashGrantsComponent>() else it.with(FlashGrantsComponent(remaining))
+        }
     }
 
     /**

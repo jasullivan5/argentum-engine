@@ -258,26 +258,50 @@ class StateProjector {
         // bands. Effects whose filters don't read creature status keep plain timestamp order among
         // themselves, and a locked CR 613.6 group keeps its frozen set through the re-resolve.
         val typeLayerEffects = nonControlNonPTEffects.filter { it.layer == Layer.TEXT || it.layer == Layer.TYPE }
+        //
+        // A group that reads *non*creature status ("noncreature, non-Equipment artifact" — Bludgeon
+        // Brawl) depends on those animations too, unless the effect is itself one: March of the
+        // Machines' "each noncreature artifact is an artifact creature" is what the creature-reading
+        // effects (Maskwood Nexus's creature types) depend on, so it stays in the plain pass, ahead
+        // of them.
         val (creatureDependentTypeEffects, plainTypeEffects) = typeLayerEffects.partition { effect ->
-            val filter = effect.affectsFilter
-            filter != null && filterResolver.isCreatureDependentFilter(filter)
+            val filter = effect.affectsFilter ?: return@partition false
+            filterResolver.isCreatureDependentFilter(filter) ||
+                (filterResolver.isCreatureStatusDependentFilter(filter) && !changesCreatureType(effect.modification))
         }
-        for (effect in plainTypeEffects) {
-            effectApplicator.applyEffect(
-                effect.copy(affectedEntities = lockAffected(effect, effect.affectedEntities)),
-                state,
-                projectedValues
-            )
-        }
-        for (effect in creatureDependentTypeEffects) {
-            val resolved = effect.affectsFilter
+        // Each waits only for what it depends on, though (CR 613.8b): an animation that could bring a
+        // permanent into or out of its group, or an effect the dependency sort put ahead of it. Any
+        // other plain effect keeps timestamp order with it — Turn to Frog's "becomes a Frog" after
+        // Xenograft's "each creature you control is the chosen type" still overrides the chosen type.
+        val sortedIndex = java.util.IdentityHashMap<ContinuousEffect, Int>()
+        typeLayerEffects.forEachIndexed { index, effect -> sortedIndex[effect] = index }
+        val waits = java.util.IdentityHashMap<ContinuousEffect, java.util.IdentityHashMap<ContinuousEffect, Boolean>>()
+        fun waitsFor(dependent: ContinuousEffect, plain: ContinuousEffect): Boolean =
+            waits.getOrPut(dependent) { java.util.IdentityHashMap() }.getOrPut(plain) {
+                val sortedAhead = sortedIndex.getValue(plain) < sortedIndex.getValue(dependent) &&
+                    plain.timestamp > dependent.timestamp
+                sortedAhead || (changesCreatureType(plain.modification) &&
+                    animationReaches(state, dependent, plain, projectedValues))
+            }
+        fun apply(effect: ContinuousEffect, reResolve: Boolean) {
+            val resolved = if (!reResolve) effect.affectedEntities else effect.affectsFilter
                 ?.let { filterResolver.resolveAffectedEntities(state, effect.sourceId, it, projectedValues, effect.controllerId) }
                 ?: effect.affectedEntities
-            effectApplicator.applyEffect(
-                effect.copy(affectedEntities = lockAffected(effect, resolved)),
-                state,
-                projectedValues
-            )
+            effectApplicator.applyEffect(effect.copy(affectedEntities = lockAffected(effect, resolved)), state, projectedValues)
+        }
+        val pending = creatureDependentTypeEffects.toMutableList()
+        var next = 0
+        while (next < plainTypeEffects.size || pending.isNotEmpty()) {
+            val upcoming = plainTypeEffects.getOrNull(next)
+            val ready = pending.firstOrNull { dependent ->
+                (upcoming == null || dependent.timestamp < upcoming.timestamp) &&
+                    (next until plainTypeEffects.size).none { waitsFor(dependent, plainTypeEffects[it]) }
+            }
+            when {
+                ready != null -> { apply(ready, reResolve = true); pending.remove(ready) }
+                upcoming != null -> { apply(upcoming, reResolve = false); next++ }
+                else -> { pending.forEach { apply(it, reResolve = true) }; pending.clear() }
+            }
         }
 
         // CR 205.1a: "If an object's card type is removed, the subtypes correlated with that card
@@ -358,7 +382,7 @@ class StateProjector {
             return effect.copy(affectedEntities = lockAffected(effect,
                 filterResolver.resolveAffectedEntities(state, effect.sourceId, filter, projectedValues, effect.controllerId)))
         }
-        val deferredCantBlock = mutableListOf<Pair<ContinuousEffect, Boolean>>()
+        val deferredRulesEffects = mutableListOf<Pair<ContinuousEffect, Boolean>>()
         val deferredCantAttack = mutableListOf<Pair<ContinuousEffect, Boolean>>()
         for (sortedEffect in postTypeEffects) {
             val effect = withKeywordSetResolved(sortedEffect)
@@ -374,8 +398,10 @@ class StateProjector {
             // longer exists (CR 604.2) — e.g. a creature's own "can't be blocked" under a Humility
             // that predates it. EffectSorter orders such a grant after the removal that strips its
             // source (CR 613.8a), so the source's lostAllAbilities is settled by the time we get here.
+            // The same holds for a "can't have or gain [keyword]" prohibition.
             if ((effect.modification is Modification.GrantKeyword ||
-                    effect.modification is Modification.GrantStaticAbility) && effect.fromStaticAbility &&
+                    effect.modification is Modification.GrantStaticAbility ||
+                    effect.modification.isKeywordProhibition()) && effect.fromStaticAbility &&
                 !startedBeforeAbility && effect.sourceId !in staticRemoveAllAbilitiesSources &&
                 !gainedAfterRemoval(effect) &&
                 projectedValues[effect.sourceId]?.lostAllAbilities == true) continue
@@ -383,9 +409,14 @@ class StateProjector {
             // settled who still has which ability (CR 613.11), so a lose-all-abilities effect
             // strips a static's restriction whatever the two timestamps are. Zilortha's "lethal
             // damage … is determined by their power" is the same kind of rules effect.
+            // "Can't be blocked" set by a resolved spell (Distortion Strike) is one too: it lands
+            // after Layer 6, so a "loses all abilities" effect of any timestamp leaves it in place.
+            // Its CANT_BE_BLOCKED flag is therefore only visible after the P/T layers too — a
+            // keyword-reading filter or condition inside Layers 6–7 doesn't see it.
             if (effect.modification is Modification.SetCantBlock ||
+                effect.modification is Modification.SetCantBeBlocked ||
                 effect.modification is Modification.SetLethalDamageByPower) {
-                deferredCantBlock += effect to startedBeforeAbility
+                deferredRulesEffects += effect to startedBeforeAbility
                 continue
             }
             // "Can't attack" is a rules effect too (CR 613.11): applied once Layer 6 is settled, so
@@ -407,7 +438,7 @@ class StateProjector {
         for ((entityId, values) in projectedValues) {
             val countersComponent = state.getEntity(entityId)?.get<CountersComponent>() ?: continue
             KEYWORD_COUNTER_MAP.forEach { (counterType, keywordName) ->
-                if (countersComponent.getCount(counterType) > 0) {
+                if (countersComponent.getCount(counterType) > 0 && keywordName !in values.prohibitedKeywords) {
                     values.keywords.add(keywordName)
                 }
             }
@@ -514,7 +545,7 @@ class StateProjector {
             return effect.copy(affectedEntities = lockAffected(effect,
                 filterResolver.resolveAffectedEntities(state, effect.sourceId, filter, projectedValues, effect.controllerId)))
         }
-        for ((effect, startedBeforeAbility) in deferredCantBlock) {
+        for ((effect, startedBeforeAbility) in deferredRulesEffects) {
             if (effect.fromStaticAbility && !startedBeforeAbility &&
                 effect.sourceId !in staticRemoveAllAbilitiesSources && !gainedAfterRemoval(effect) &&
                 projectedValues[effect.sourceId]?.lostAllAbilities == true) continue
@@ -605,6 +636,8 @@ class StateProjector {
                 staticAbilities = v.staticAbilities.toList(),
                 staticAbilitySourceIds = v.staticAbilitySourceIds.toList(),
                 enchantmentRestrictions = v.enchantmentRestrictions.toList(),
+                protectionSpares = if (v.protectionSpares.isEmpty()) emptyMap() else v.protectionSpares.mapValues { it.value.toList() },
+                prohibitedKeywords = v.prohibitedKeywords,
                 colors = v.colors,
                 types = v.types,
                 subtypes = v.subtypes,
@@ -620,6 +653,7 @@ class StateProjector {
                 mustAttack = v.mustAttack,
                 mustAttackPlayer = v.mustAttackPlayer,
                 mustAttackOtherThan = v.mustAttackOtherThan.toList(),
+                mustAttackDefenders = v.mustAttackDefenders.toList(),
                 mustBlock = v.mustBlock,
                 cantBeBlockedExceptByFilters = v.cantBeBlockedExceptByFilters.toList(),
                 canOnlyBlockCreaturesWithFilters = v.canOnlyBlockCreaturesWithFilters.toList(),
@@ -833,9 +867,9 @@ class StateProjector {
             val protectionKeywords = values.keywords.filter { it.startsWith(protectionSubtypePrefix) }
             values.keywords.removeAll(protectionKeywords.toSet())
             for (keyword in protectionKeywords) {
-                val (originalSubtype, cardType) = TypeQualityProtection.split(keyword.removePrefix(protectionSubtypePrefix))
+                val (originalSubtype, cardType, negated) = TypeQualityProtection.split(keyword.removePrefix(protectionSubtypePrefix))
                 val transformed = textReplacement.applyToCreatureType(originalSubtype)
-                values.keywords.add(TypeQualityProtection.subtypeKeyword(transformed, cardType))
+                values.keywords.add(TypeQualityProtection.subtypeKeyword(transformed, cardType, negated))
             }
 
             // Rewrite protection-from-color keywords for color-word changes (Crystal Spray:
@@ -922,7 +956,7 @@ class StateProjector {
                     }
                     val collected = ContinuousEffect(
                         sourceId = entityId,
-                        timestamp = sourceTimestamp,
+                        timestamp = effect.modification.collectionTimestamp(sourceTimestamp),
                         modification = effect.modification,
                         affectedEntities = filterResolver.resolveAffectedEntities(state, entityId, effectiveFilter, projectedValues),
                         sourceCondition = effect.sourceCondition,
@@ -1021,6 +1055,10 @@ class StateProjector {
 
         // 2. Collect floating effects (from resolved spells like Giant Growth)
         for (floating in state.floatingEffects) {
+            // "During that player's next turn" (Gideon Jura): dormant until that turn begins.
+            if (floating.duration is Duration.DuringAffectedPlayersNextTurn && !floating.inAffectedPlayersTurn(state)) {
+                continue
+            }
             if ((floating.duration is Duration.WhileSourceTapped ||
                     floating.duration is Duration.WhileSourceTappedAndAffectedPowerAtMostSource) &&
                 !GrantDurationGate.sourceTapped(state, floating)
@@ -1133,11 +1171,12 @@ class StateProjector {
             // the effect resolved) — the pre-layer set above reads base control and types only.
             val dynamicGroup = floating.effect.dynamicGroupFilter
             if (validAffectedEntities.isNotEmpty() || dynamicGroup != null) {
+                val modification = floating.effect.modification.toModification()
                 effects.add(
                     ContinuousEffect(
                         sourceId = floating.sourceId ?: EntityId("floating-${floating.id}"),
-                        timestamp = floating.timestamp,
-                        modification = floating.effect.modification.toModification(),
+                        timestamp = modification.collectionTimestamp(floating.timestamp),
+                        modification = modification,
                         affectedEntities = validAffectedEntities,
                         affectsFilter = dynamicGroup?.let { AffectsFilter.Generic(it) },
                         // A conditional clause inside a durational grant ("becomes a creature with
@@ -1380,6 +1419,41 @@ class StateProjector {
                 if (qualifies) values.keywords.add(AbilityFlag.CANT_BE_BLOCKED.name)
             }
         }
+    }
+
+    /**
+     * Whether [animation] (an effect changing creature status) could change which permanents
+     * [dependent]'s group holds (CR 613.8a): one of the permanents it animates or un-animates would
+     * fall on the other side of the group's filter were its creature status flipped. An opponent's
+     * crewed Vehicle doesn't reach Xenograft's "each creature you control".
+     */
+    private fun animationReaches(
+        state: GameState,
+        dependent: ContinuousEffect,
+        animation: ContinuousEffect,
+        projectedValues: Map<EntityId, MutableProjectedValues>,
+    ): Boolean {
+        val filter = dependent.affectsFilter ?: return false
+        val touched = animation.affectedEntities.filter { it in projectedValues }
+        if (touched.isEmpty()) return false
+        val flipped = projectedValues.toMutableMap()
+        for (id in touched) {
+            val values = projectedValues.getValue(id)
+            val types = values.types.toMutableSet()
+            if (!types.remove("CREATURE")) types.add("CREATURE")
+            flipped[id] = values.copy(types = types)
+        }
+        val before = filterResolver.resolveAffectedEntities(state, dependent.sourceId, filter, projectedValues, dependent.controllerId)
+        val after = filterResolver.resolveAffectedEntities(state, dependent.sourceId, filter, flipped, dependent.controllerId)
+        return touched.any { (it in before) != (it in after) }
+    }
+
+    /** Whether [modification] grants, removes or sets the CREATURE card type — an animation. */
+    private fun changesCreatureType(modification: Modification): Boolean = when (modification) {
+        is Modification.AddType -> modification.type == "CREATURE"
+        is Modification.RemoveType -> modification.type == "CREATURE"
+        is Modification.SetCardTypes -> true
+        else -> false
     }
 }
 

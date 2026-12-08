@@ -98,12 +98,19 @@ class CastSpellEnumerator(
         val state = context.state
         val playerId = context.playerId
 
-        val hand = state.getHand(playerId)
-
         // Memory Vessel: "they can't play cards from their hand." Every card iterated here is in
-        // the hand zone, so a blanket skip enforces the restriction without touching exile/graveyard
-        // casts (those are enumerated by CastFromZoneEnumerator / ZoneActivatedAbilityEnumerator).
-        if (context.cantPlayCardsFromHand) return result
+        // a hand zone, so skipping the player's own hand enforces the restriction without touching
+        // exile/graveyard casts (those are enumerated by CastFromZoneEnumerator /
+        // ZoneActivatedAbilityEnumerator). Another player's hand the player may play from (Sen
+        // Triplets' PlayFromHandOf) is not "their hand", and is walked the same way as their own.
+        // Avatar's Wrath's "can't cast spells from anywhere other than their hands" shuts another
+        // player's hand too (CastPermissionUtils' hand-only rule reads the caster's own hand).
+        val openHands = if (context.restrictedToHandCasting) emptyList()
+        else com.wingedsheep.engine.legalactions.utils.HandPlayGrants.cardsInOpenHands(state, playerId)
+        val hand = if (context.cantPlayCardsFromHand) openHands
+        else if (openHands.isEmpty()) state.getHand(playerId)
+        else state.getHand(playerId) + openHands
+        if (hand.isEmpty()) return result
 
         // A card whose only legal cast right now is a flash-carrying granted alternative cost
         // (Primal Prayers) runs the whole primary-face path below, and everything that path added
@@ -160,6 +167,20 @@ class CastSpellEnumerator(
 
             // Look up card definition for target requirements and cast restrictions
             val cardDef = context.cardRegistry.getCard(cardComponent.name) ?: continue
+
+            // "Spend only mana produced by <sources> to cast this spell" (Myr Superion): every
+            // affordability check and auto-tap preview for this card runs inside the same restricted
+            // view the handler validates and pays in (CastCostPayer.manaSourceRestriction). The view
+            // only adds a mana-source frame and sets aside non-matching floating mana, so the target
+            // and cast-restriction checks below read it unchanged.
+            @Suppress("NAME_SHADOWING")
+            val state = cardDef.script.castManaSources?.let { sources ->
+                com.wingedsheep.engine.mechanics.mana.ManaSourceRestrictedPayment.open(
+                    state, playerId, sources,
+                    com.wingedsheep.engine.handlers.EffectContext(sourceId = cardId, controllerId = playerId),
+                    context.predicateEvaluator,
+                ).state
+            } ?: state
 
             // Check cast restrictions first
             val castRestrictions = cardDef.script.castRestrictions
@@ -689,7 +710,7 @@ class CastSpellEnumerator(
                     val manaSourceIds = cachedSources.mapTo(HashSet()) { it.entityId }
                     improviseArtifacts.count { it.entityId !in manaSourceIds }
                 } else 0
-                val fixedCost = effectiveCost.cmc  // X contributes 0 to CMC
+                val fixedCost = context.manaSolver.leastManaOwed(state, playerId, effectiveCost)
                 val xSymbolCount = effectiveCost.xCount.coerceAtLeast(1)
                 // A modifier keyed to mana value starts or stops matching as the X grows (CR
                 // 202.3e) — Spectacle Mage's discount reaches an X the X-blind price can't.
@@ -893,7 +914,10 @@ class CastSpellEnumerator(
                     autoTapPreview = if (context.skipAutoTapPreview) null else if (freeCastCost.isEmpty()) emptyList() else
                         context.manaSolver.solve(state, playerId, freeCastCost, spellContext = spellContext, precomputedSources = cachedSources)
                             ?.sources?.map { it.entityId },
-                    additionalCostInfo = null
+                    // Waiving the mana cost leaves mandatory additional costs in place, so the free
+                    // variant carries the same selection prompt as the paid cast — e.g. Abhorrent
+                    // Oculus's six-card graveyard exile under Omniscience.
+                    additionalCostInfo = costInfo
                 )
             } else null
 
@@ -950,6 +974,55 @@ class CastSpellEnumerator(
                             )
                         )
                     }
+                    // Free cast (Omniscience, Weftwalking, …) of a modal spell: the same mode
+                    // choice as the paid cast (CR 700.2a — modes are still chosen), with only the
+                    // mana cost waived. Per-mode and escalate mana are additional costs and still
+                    // owed, which [computeModeEnumeration] adds on top of [freeCastCost].
+                    if (freeCastResult != null && freeCastCost != null) {
+                        val payChooseCount = if (modalEffect.chooseAllIfBlightPaid) {
+                            modalEffect.minChooseCount
+                        } else {
+                            modalEffect.chooseCount
+                        }
+                        add(
+                            ModalCastVariant(
+                                effect = modalEffect.copy(
+                                    chooseCount = payChooseCount,
+                                    minChooseCount = modalEffect.minChooseCount
+                                ),
+                                baseEffectiveCost = freeCastCost,
+                                additionalCostInfo = freeCastResult.additionalCostInfo,
+                                manaCostString = freeCastResult.manaCostString,
+                                autoTapPreview = freeCastResult.autoTapPreview,
+                                descriptionSuffix = " (Free)",
+                                free = true
+                            )
+                        )
+                        // Blight is an additional cost, so it stays payable on a free cast and
+                        // still unlocks every mode (Pyrrhic Strike under Omniscience).
+                        if (modalEffect.chooseAllIfBlightPaid &&
+                            blightOrPayCost != null &&
+                            offer.blightCreatures.isNotEmpty()
+                        ) {
+                            val all = modalEffect.modes.size
+                            add(
+                                ModalCastVariant(
+                                    effect = modalEffect.copy(chooseCount = all, minChooseCount = all),
+                                    baseEffectiveCost = freeCastCost,
+                                    additionalCostInfo = AdditionalCostData(
+                                        description = "creature to blight",
+                                        costType = "Blight",
+                                        validBlightTargets = offer.blightCreatures,
+                                        blightAmount = blightOrPayCost.blightAmount
+                                    ),
+                                    manaCostString = freeCastResult.manaCostString,
+                                    autoTapPreview = freeCastResult.autoTapPreview,
+                                    descriptionSuffix = " (Free, Blight ${blightOrPayCost.blightAmount})",
+                                    free = true
+                                )
+                            )
+                        }
+                    }
                 }
             } else emptyList()
 
@@ -999,16 +1072,17 @@ class CastSpellEnumerator(
                                         cardId,
                                         targets = listOf(autoTarget),
                                         chosenModes = listOf(modeIndex),
-                                        modeTargetsOrdered = listOf(listOf(autoTarget))
+                                        modeTargetsOrdered = listOf(listOf(autoTarget)),
+                                        useWithoutPayingManaCost = variant.free
                                     ),
-                                    hasXCost = hasXCost,
-                                    maxAffordableX = maxAffordableX,
+                                    hasXCost = hasXCost && !variant.free,
+                                    maxAffordableX = if (variant.free) null else maxAffordableX,
                                     additionalCostInfo = modeEnum.additionalCostInfo,
-                                    hasConvoke = hasConvoke,
-                                    convokeCreatures = convokeCreatures,
-                                    hasDelve = hasDelve,
-                                    delveCards = delveCards,
-                                    minDelveNeeded = minDelveNeeded,
+                                    hasConvoke = hasConvoke && !variant.free,
+                                    convokeCreatures = if (variant.free) null else convokeCreatures,
+                                    hasDelve = hasDelve && !variant.free,
+                                    delveCards = if (variant.free) null else delveCards,
+                                    minDelveNeeded = if (variant.free) null else minDelveNeeded,
                                     manaCostString = modeEnum.manaCostString,
                                     manaCostByTargetCount = modeEnum.manaCostByTargetCount,
                                     autoTapPreview = modeEnum.autoTapPreview
@@ -1017,11 +1091,11 @@ class CastSpellEnumerator(
                                 result.add(LegalAction(
                                     actionType = "CastSpellMode",
                                     description = mode.description + variant.descriptionSuffix,
-                                    action = CastSpell(playerId, cardId, chosenModes = listOf(modeIndex)),
+                                    action = CastSpell(playerId, cardId, chosenModes = listOf(modeIndex), useWithoutPayingManaCost = variant.free),
                                     validTargets = firstInfo.validTargets,
                                     requiresTargets = true,
                                     targetCount = firstInfo.maxTargets,
-                                    minTargets = firstReq.effectiveMinCount,
+                                    minTargets = firstInfo.minTargets,
                                     targetDescription = firstReq.description,
                                     targetRequirements = modeTargetInfos.surfacedRequirements(),
                                     xConstrainsTargetManaValue = firstInfo.xConstrainsManaValue,
@@ -1029,14 +1103,14 @@ class CastSpellEnumerator(
                                     xConstrainsTargetPower = firstInfo.xConstrainsPower,
                                     xConstrainsTargetCount = firstInfo.xConstrainsCount,
                                     xConstrainsTargetCountExactly = firstInfo.xConstrainsCountExactly,
-                                    hasXCost = hasXCost,
-                                    maxAffordableX = maxAffordableX,
+                                    hasXCost = hasXCost && !variant.free,
+                                    maxAffordableX = if (variant.free) null else maxAffordableX,
                                     additionalCostInfo = modeEnum.additionalCostInfo,
-                                    hasConvoke = hasConvoke,
-                                    convokeCreatures = convokeCreatures,
-                                    hasDelve = hasDelve,
-                                    delveCards = delveCards,
-                                    minDelveNeeded = minDelveNeeded,
+                                    hasConvoke = hasConvoke && !variant.free,
+                                    convokeCreatures = if (variant.free) null else convokeCreatures,
+                                    hasDelve = hasDelve && !variant.free,
+                                    delveCards = if (variant.free) null else delveCards,
+                                    minDelveNeeded = if (variant.free) null else minDelveNeeded,
                                     manaCostString = modeEnum.manaCostString,
                                     manaCostByTargetCount = modeEnum.manaCostByTargetCount,
                                     autoTapPreview = modeEnum.autoTapPreview
@@ -1047,15 +1121,15 @@ class CastSpellEnumerator(
                             result.add(LegalAction(
                                 actionType = "CastSpellMode",
                                 description = mode.description + variant.descriptionSuffix,
-                                action = CastSpell(playerId, cardId, chosenModes = listOf(modeIndex)),
-                                hasXCost = hasXCost,
-                                maxAffordableX = maxAffordableX,
+                                action = CastSpell(playerId, cardId, chosenModes = listOf(modeIndex), useWithoutPayingManaCost = variant.free),
+                                hasXCost = hasXCost && !variant.free,
+                                maxAffordableX = if (variant.free) null else maxAffordableX,
                                 additionalCostInfo = modeEnum.additionalCostInfo,
-                                hasConvoke = hasConvoke,
-                                convokeCreatures = convokeCreatures,
-                                hasDelve = hasDelve,
-                                delveCards = delveCards,
-                                minDelveNeeded = minDelveNeeded,
+                                hasConvoke = hasConvoke && !variant.free,
+                                convokeCreatures = if (variant.free) null else convokeCreatures,
+                                hasDelve = hasDelve && !variant.free,
+                                delveCards = if (variant.free) null else delveCards,
+                                minDelveNeeded = if (variant.free) null else minDelveNeeded,
                                 manaCostString = modeEnum.manaCostString,
                                 autoTapPreview = modeEnum.autoTapPreview
                             ))
@@ -1105,15 +1179,15 @@ class CastSpellEnumerator(
                         result.add(LegalAction(
                             actionType = "CastSpellModal",
                             description = "Cast ${cardComponent.name}${variant.descriptionSuffix}",
-                            action = CastSpell(playerId, cardId),
-                            hasXCost = hasXCost,
-                            maxAffordableX = maxAffordableX,
+                            action = CastSpell(playerId, cardId, useWithoutPayingManaCost = variant.free),
+                            hasXCost = hasXCost && !variant.free,
+                            maxAffordableX = if (variant.free) null else maxAffordableX,
                             additionalCostInfo = variant.additionalCostInfo,
-                            hasConvoke = hasConvoke,
-                            convokeCreatures = convokeCreatures,
-                            hasDelve = hasDelve,
-                            delveCards = delveCards,
-                            minDelveNeeded = minDelveNeeded,
+                            hasConvoke = hasConvoke && !variant.free,
+                            convokeCreatures = if (variant.free) null else convokeCreatures,
+                            hasDelve = hasDelve && !variant.free,
+                            delveCards = if (variant.free) null else delveCards,
+                            minDelveNeeded = if (variant.free) null else minDelveNeeded,
                             manaCostString = variant.manaCostString,
                             autoTapPreview = variant.autoTapPreview,
                             modalEnumeration = ModalLegalEnumeration(
@@ -1231,6 +1305,7 @@ class CastSpellEnumerator(
                                 description = "Cast ${cardComponent.name} (Free)",
                                 action = CastSpell(playerId, cardId, targets = listOf(autoSelectedTarget), useWithoutPayingManaCost = true),
                                 manaCostString = freeCastResult.manaCostString,
+                                additionalCostInfo = freeCastResult.additionalCostInfo,
                                 requiresDamageDistribution = requiresDamageDistribution,
                                 totalDamageToDistribute = totalDamageToDistribute,
                                 minDamagePerTarget = minDamagePerTarget,
@@ -1264,7 +1339,7 @@ class CastSpellEnumerator(
                                 validTargets = firstReqInfo.validTargets,
                                 requiresTargets = true,
                                 targetCount = firstReqInfo.maxTargets,
-                                minTargets = firstReq.effectiveMinCount,
+                                minTargets = firstReqInfo.minTargets,
                                 targetDescription = firstReq.description,
                                 targetRequirements = targetReqInfos.surfacedRequirements(),
                                 xConstrainsTargetManaValue = firstReqInfo.xConstrainsManaValue,
@@ -1298,7 +1373,7 @@ class CastSpellEnumerator(
                                 validTargets = firstReqInfo.validTargets,
                                 requiresTargets = true,
                                 targetCount = firstReqInfo.maxTargets,
-                                minTargets = firstReq.effectiveMinCount,
+                                minTargets = firstReqInfo.minTargets,
                                 targetDescription = firstReq.description,
                                 targetRequirements = targetReqInfos.surfacedRequirements(),
                                 xConstrainsTargetManaValue = firstReqInfo.xConstrainsManaValue,
@@ -1325,7 +1400,7 @@ class CastSpellEnumerator(
                                 validTargets = firstReqInfo.validTargets,
                                 requiresTargets = true,
                                 targetCount = firstReqInfo.maxTargets,
-                                minTargets = firstReq.effectiveMinCount,
+                                minTargets = firstReqInfo.minTargets,
                                 targetDescription = firstReq.description,
                                 targetRequirements = targetReqInfos.surfacedRequirements(),
                                 xConstrainsTargetManaValue = firstReqInfo.xConstrainsManaValue,
@@ -1352,7 +1427,7 @@ class CastSpellEnumerator(
                                 validTargets = firstReqInfo.validTargets,
                                 requiresTargets = true,
                                 targetCount = firstReqInfo.maxTargets,
-                                minTargets = firstReq.effectiveMinCount,
+                                minTargets = firstReqInfo.minTargets,
                                 targetDescription = firstReq.description,
                                 targetRequirements = targetReqInfos.surfacedRequirements(),
                                 xConstrainsTargetManaValue = firstReqInfo.xConstrainsManaValue,
@@ -1374,7 +1449,7 @@ class CastSpellEnumerator(
                                 validTargets = firstReqInfo.validTargets,
                                 requiresTargets = true,
                                 targetCount = firstReqInfo.maxTargets,
-                                minTargets = firstReq.effectiveMinCount,
+                                minTargets = firstReqInfo.minTargets,
                                 targetDescription = firstReq.description,
                                 targetRequirements = targetReqInfos.surfacedRequirements(),
                                 xConstrainsTargetManaValue = firstReqInfo.xConstrainsManaValue,
@@ -1395,7 +1470,7 @@ class CastSpellEnumerator(
                                 validTargets = firstReqInfo.validTargets,
                                 requiresTargets = true,
                                 targetCount = firstReqInfo.maxTargets,
-                                minTargets = firstReq.effectiveMinCount,
+                                minTargets = firstReqInfo.minTargets,
                                 targetDescription = firstReq.description,
                                 targetRequirements = targetReqInfos.surfacedRequirements(),
                                 xConstrainsTargetManaValue = firstReqInfo.xConstrainsManaValue,
@@ -1404,6 +1479,7 @@ class CastSpellEnumerator(
                                 xConstrainsTargetCount = firstReqInfo.xConstrainsCount,
                                 xConstrainsTargetCountExactly = firstReqInfo.xConstrainsCountExactly,
                                 manaCostString = freeCastResult.manaCostString,
+                                additionalCostInfo = freeCastResult.additionalCostInfo,
                                 requiresDamageDistribution = requiresDamageDistribution,
                                 totalDamageToDistribute = totalDamageToDistribute,
                                 minDamagePerTarget = minDamagePerTarget,
@@ -1420,7 +1496,7 @@ class CastSpellEnumerator(
                                 validTargets = firstReqInfo.validTargets,
                                 requiresTargets = true,
                                 targetCount = firstReqInfo.maxTargets,
-                                minTargets = firstReq.effectiveMinCount,
+                                minTargets = firstReqInfo.minTargets,
                                 targetDescription = firstReq.description,
                                 targetRequirements = targetReqInfos.surfacedRequirements(),
                                 xConstrainsTargetManaValue = firstReqInfo.xConstrainsManaValue,
@@ -1509,6 +1585,7 @@ class CastSpellEnumerator(
                         description = "Cast ${cardComponent.name} (Free)",
                         action = CastSpell(playerId, cardId, useWithoutPayingManaCost = true),
                         manaCostString = freeCastResult.manaCostString,
+                        additionalCostInfo = freeCastResult.additionalCostInfo,
                         autoTapPreview = freeCastResult.autoTapPreview
                     ))
                 }
@@ -1988,7 +2065,7 @@ class CastSpellEnumerator(
                     validTargets = firstReqInfo.validTargets,
                     requiresTargets = true,
                     targetCount = firstReqInfo.maxTargets,
-                    minTargets = firstReq.effectiveMinCount,
+                    minTargets = firstReqInfo.minTargets,
                     targetDescription = firstReq.description,
                     targetRequirements = targetReqInfos.surfacedRequirements(),
                     affordable = canAfford,
@@ -2103,7 +2180,7 @@ class CastSpellEnumerator(
                     validTargets = firstReqInfo.validTargets,
                     requiresTargets = true,
                     targetCount = firstReqInfo.maxTargets,
-                    minTargets = firstReq.effectiveMinCount,
+                    minTargets = firstReqInfo.minTargets,
                     targetDescription = firstReq.description,
                     targetRequirements = targetReqInfos.surfacedRequirements(),
                     affordable = canAfford,
@@ -2251,7 +2328,7 @@ class CastSpellEnumerator(
                     validTargets = firstReqInfo.validTargets,
                     requiresTargets = true,
                     targetCount = firstReqInfo.maxTargets,
-                    minTargets = firstReq.effectiveMinCount,
+                    minTargets = firstReqInfo.minTargets,
                     targetDescription = firstReq.description,
                     targetRequirements = targetReqInfos.surfacedRequirements(),
                     affordable = canAfford,
@@ -2356,7 +2433,7 @@ class CastSpellEnumerator(
                         // moves a mana-value modifier (CR 202.3e).
                         context.costCalculator.maxAffordableX(
                             state, cardDef, playerId, cardId,
-                            payable = availableSources - kickedCost.cmc, xCount = kickedCost.xCount,  // X contributes 0 to CMC
+                            payable = availableSources - context.manaSolver.leastManaOwed(state, playerId, kickedCost), xCount = kickedCost.xCount,
                         )
                     } else null
                     // "Kicker {X}. X can't be 0" (Thieving Skydiver): the kicked cast floors X, so a
@@ -2535,7 +2612,12 @@ class CastSpellEnumerator(
                     }
 
                     if (targetReqs.isNotEmpty()) {
-                        val targetReqInfos = context.targetUtils.buildSpellTargetInfos(state, playerId, targetReqs, cardId)
+                        // The declaration — and its count — is announced before targets (CR 601.2b,
+                        // 601.2c), so a count reading it ("another target for each time this spell
+                        // was kicked") is offered for *this* variant's count.
+                        val targetReqInfos = context.targetUtils.buildSpellTargetInfos(
+                            state, playerId, targetReqs, cardId, declaredCostSlot = declaredSlot, declaredCostTimes = times
+                        )
                         val allRequirementsSatisfied = context.targetUtils.allRequirementsSatisfied(targetReqInfos)
                         if (allRequirementsSatisfied) {
                             val firstReq = targetReqs.first()
@@ -2570,7 +2652,7 @@ class CastSpellEnumerator(
                                     validTargets = firstReqInfo.validTargets,
                                     requiresTargets = true,
                                     targetCount = firstReqInfo.maxTargets,
-                                    minTargets = firstReq.effectiveMinCount,
+                                    minTargets = firstReqInfo.minTargets,
                                     targetDescription = firstReq.description,
                                     targetRequirements = targetReqInfos.surfacedRequirements(),
                                     affordable = canAffordKickedX,
@@ -2748,7 +2830,7 @@ class CastSpellEnumerator(
                 val availableSources = context.manaSolver.getAvailableManaCount(
                     state, playerId, precomputedSources = context.availableManaSources, spellContext = spellContext
                 )
-                val fixedCost = altCost.cmc  // X contributes 0 to CMC
+                val fixedCost = context.manaSolver.leastManaOwed(state, playerId, altCost)
                 val xSymbolCount = altCost.xCount.coerceAtLeast(1)
                 ((availableSources - fixedCost) / xSymbolCount).coerceAtLeast(0)
             } else null
@@ -2783,7 +2865,7 @@ class CastSpellEnumerator(
                         validTargets = firstReqInfo.validTargets,
                         requiresTargets = true,
                         targetCount = firstReqInfo.maxTargets,
-                        minTargets = firstReq.effectiveMinCount,
+                        minTargets = firstReqInfo.minTargets,
                         targetDescription = firstReq.description,
                         targetRequirements = targetReqInfos.surfacedRequirements(),
                         affordable = canAffordVariant,
@@ -2908,11 +2990,12 @@ class CastSpellEnumerator(
                 payXLifeMaxX = offer.payXLifeMaxX
             )
         }
-        // "You may sacrifice any number of Spirits" (Devouring Greed). With nothing to sacrifice
-        // there is nothing to pick, and a zero-floor cost is paid by choosing none.
+        // "You may sacrifice any number of Spirits" (Devouring Greed), "tap any number of untapped
+        // creatures you control" (Burn at the Stake). With no candidate there is nothing to pick,
+        // and a zero-floor cost is paid by choosing none.
         val variablePermanentsCost = offer.variablePermanentsCost
         if (variablePermanentsCost != null && offer.variablePermanentsTargets.isNotEmpty()) {
-            return VariablePermanentsCostKind.sacrificeVariableData(variablePermanentsCost, offer.variablePermanentsTargets)
+            return VariablePermanentsCostKind.variableData(variablePermanentsCost, offer.variablePermanentsTargets)
         }
         // Every selection cost the spell carries is offered — "discard a card and sacrifice a
         // creature" asks for both (CR 601.2h). The first leads; the rest ride in `alsoRequired`.
@@ -3066,7 +3149,9 @@ class CastSpellEnumerator(
         val additionalCostInfo: AdditionalCostData?,
         val manaCostString: String,
         val autoTapPreview: List<EntityId>?,
-        val descriptionSuffix: String
+        val descriptionSuffix: String,
+        /** Cast via a "without paying its mana cost" permission ([CastSpell.useWithoutPayingManaCost]). */
+        val free: Boolean = false
     )
 
     /**
@@ -3358,7 +3443,7 @@ class CastSpellEnumerator(
                 validTargets = firstInfo.validTargets,
                 requiresTargets = true,
                 targetCount = firstInfo.maxTargets,
-                minTargets = firstReq.effectiveMinCount,
+                minTargets = firstInfo.minTargets,
                 targetDescription = firstReq.description,
                 targetRequirements = targetInfos.surfacedRequirements(),
                 manaCostString = costString,
@@ -3463,7 +3548,7 @@ class CastSpellEnumerator(
             )
             context.costCalculator.maxAffordableX(
                 state, context.costCalculator.faceCharacteristics(cardDef, face), playerId, cardId,
-                payable = availableSources - effectiveCost.cmc, xCount = effectiveCost.xCount, // X contributes 0 to CMC
+                payable = availableSources - context.manaSolver.leastManaOwed(state, playerId, effectiveCost), xCount = effectiveCost.xCount,
             )
         } else null
 
@@ -3496,7 +3581,7 @@ class CastSpellEnumerator(
                 validTargets = firstInfo.validTargets,
                 requiresTargets = true,
                 targetCount = firstInfo.maxTargets,
-                minTargets = firstReq.effectiveMinCount,
+                minTargets = firstInfo.minTargets,
                 targetDescription = firstReq.description,
                 targetRequirements = targetInfos.surfacedRequirements(),
                 xConstrainsTargetManaValue = firstInfo.xConstrainsManaValue,

@@ -38,6 +38,8 @@ import com.wingedsheep.engine.state.components.player.UpkeepStepEndedThisTurnCom
 import com.wingedsheep.engine.state.components.player.InAdditionalBeginningPhaseComponent
 import com.wingedsheep.engine.state.components.player.InsertedPhasesResumeComponent
 import com.wingedsheep.engine.state.components.player.CombatPhaseEndedThisTurnComponent
+import com.wingedsheep.engine.state.components.player.AnchoredAdditionalPhasesComponent
+import com.wingedsheep.engine.state.components.player.MainPhasesEndedThisTurnComponent
 import com.wingedsheep.engine.state.components.player.AdditionalEndStepsComponent
 import com.wingedsheep.engine.state.components.player.InAdditionalEndStepComponent
 import com.wingedsheep.engine.state.components.player.BendsThisTurnComponent
@@ -55,6 +57,8 @@ import com.wingedsheep.engine.state.components.player.PlayerLostComponent
 import com.wingedsheep.engine.state.components.player.PlayerTurnHijackedComponent
 import com.wingedsheep.engine.state.components.player.PlayerTurnsTakenComponent
 import com.wingedsheep.engine.state.components.player.SkipCombatPhasesComponent
+import com.wingedsheep.engine.state.components.player.SkipNextCombatPhaseComponent
+import com.wingedsheep.engine.state.components.player.SkippingCombatPhaseComponent
 import com.wingedsheep.engine.state.components.player.SkippedTurnPartsComponent
 import com.wingedsheep.engine.state.components.player.SkipNextTurnComponent
 import com.wingedsheep.engine.state.components.player.ExtraTurnsComponent
@@ -161,7 +165,7 @@ class TurnManager(
             playerSpellsCastThisTurn = emptyMap(),
             spellsCastThisTurnByPlayer = emptyMap(),
             pendingSpellCopies = emptyList(),
-            pendingUncounterableSpells = emptyList(),
+            pendingNextSpellRiders = emptyList(),
             // "Next spell this turn has affinity" riders are turn-scoped — an unused grant (you
             // attacked with Don & Raph but cast no matching spell) must not leak into a later turn.
             pendingNextSpellAffinities = emptyList(),
@@ -182,6 +186,7 @@ class TurnManager(
             spellCostModifiers = state.spellCostModifiers.filter { it.duration != Duration.EndOfTurn },
             spellWarpedThisTurn = false,
             damageCantBePreventedThisTurn = false,
+            isExtraTurn = false,
             // Kang the Conqueror's "during that turn, power-up abilities can't be activated" is
             // stamped against a future turn number, so it is *not* cleared at the boundary — only
             // stamps for turns that have already passed are dropped.
@@ -380,6 +385,13 @@ class TurnManager(
             val skipped = skipsTurnPart(current, step, activePlayer) ||
                 (next.kind == ExtraPhaseKind.COMBAT &&
                     current.getEntity(activePlayer)?.has<SkipCombatPhasesComponent>() == true)
+            // "Skips their next combat phase" (Stonehorn Dignitary) is satisfied by an inserted
+            // combat phase as well, provided nothing else already skips it.
+            if (!skipped && next.kind == ExtraPhaseKind.COMBAT && hasNextCombatSkip(current, activePlayer)) {
+                current = consumeNextCombatSkip(redirectedState, activePlayer)
+                skippedAnEntry = true
+                continue
+            }
             if (skipped) {
                 current = redirectedState
                 skippedAnEntry = true
@@ -550,7 +562,36 @@ class TurnManager(
         // end-of-turn cleanup performs — applying the Upwelling / Ozai / Last Agni Kai statics.
         // Firebending (END_OF_COMBAT) mana is preserved and handled by CombatManager.endCombat;
         // KEPT_UNTIL_END_OF_TURN mana is preserved until end-of-turn cleanup.
-        advanceStepFromEndedStep(cleanupPhaseManager.emptyManaPools(state))
+        advanceStepFromEndedStep(endMainPhase(cleanupPhaseManager.emptyManaPools(state)))
+
+    /**
+     * A main phase that actually happened is ending (CR 505.1a — precombat or postcombat, natural or
+     * inserted): count it, and release the extra phases held for "after the Nth main phase this
+     * turn" (World at War) into the [AdditionalPhasesComponent] queue so the drain below inserts them
+     * directly after this phase (CR 500.8). Released and freshly queued entries merge most recently
+     * created first; one creation keeps its own order. Only [advanceStep] calls this — a resume
+     * re-entering an anchor step is not a main phase ending again.
+     */
+    private fun endMainPhase(state: GameState): GameState {
+        if (state.step != Step.PRECOMBAT_MAIN && state.step != Step.POSTCOMBAT_MAIN) return state
+        val activePlayer = state.activePlayerId ?: return state
+        if (skipsTurnPart(state, state.step, activePlayer)) return state
+        val player = state.getEntity(activePlayer) ?: return state
+        val ended = (player.get<MainPhasesEndedThisTurnComponent>()?.count ?: 0) + 1
+        val held = player.get<AnchoredAdditionalPhasesComponent>()?.entries.orEmpty()
+        val (released, kept) = held.partition { it.mainPhaseOrdinal == ended }
+        return state.updateEntity(activePlayer) { container ->
+            var c = container.with(MainPhasesEndedThisTurnComponent(ended))
+            c = if (kept.isEmpty()) c.without<AnchoredAdditionalPhasesComponent>()
+                else c.with(AnchoredAdditionalPhasesComponent(kept))
+            if (released.isNotEmpty()) {
+                val queued = c.get<AdditionalPhasesComponent>()?.phases.orEmpty()
+                val merged = (queued + released.map { it.phase }).sortedByDescending { it.createdAt }
+                c = c.with(AdditionalPhasesComponent(merged))
+            }
+            c
+        }
+    }
 
     /**
      * True when [step] belongs to a part of the turn [playerId] is skipping every instance of this
@@ -567,9 +608,37 @@ class TurnManager(
      */
     private fun skipsTurnPart(state: GameState, step: Step, playerId: EntityId): Boolean =
         state.sharedTurnTeam(playerId).any { member ->
-            state.getEntity(member)?.get<SkippedTurnPartsComponent>()?.parts
-                ?.any { it.covers(step) } == true
+            val entity = state.getEntity(member)
+            entity?.get<SkippedTurnPartsComponent>()?.parts?.any { it.covers(step) } == true ||
+                (step.phase == Phase.COMBAT && entity?.has<SkippingCombatPhaseComponent>() == true)
         }
+
+    /** True when a member of [playerId]'s (shared-turn) team has a pending "skip your next combat phase". */
+    private fun hasNextCombatSkip(state: GameState, playerId: EntityId): Boolean =
+        state.sharedTurnTeam(playerId).any { state.getEntity(it)?.has<SkipNextCombatPhaseComponent>() == true }
+
+    /**
+     * Use up one pending [SkipNextCombatPhaseComponent] from [playerId]'s team. A player's skip is
+     * their team's (CR 805.8) and each skip effect is satisfied by one skipped occurrence
+     * (CR 614.10a), so two teammates' pending skips skip the team's next two combat phases. The
+     * skips aren't told apart by the effect that made them, so a single effect arming both
+     * teammates would cost the team two phases rather than one; no card does that today.
+     */
+    private fun consumeNextCombatSkip(state: GameState, playerId: EntityId): GameState {
+        val member = state.sharedTurnTeam(playerId)
+            .firstOrNull { state.getEntity(it)?.has<SkipNextCombatPhaseComponent>() == true } ?: return state
+        val pending = requireNotNull(state.getEntity(member)?.get<SkipNextCombatPhaseComponent>())
+        return state.updateEntity(member) {
+            if (pending.phases > 1) it.with(SkipNextCombatPhaseComponent(pending.phases - 1))
+            else it.without<SkipNextCombatPhaseComponent>()
+        }
+    }
+
+    /** The skipped natural combat phase is over: drop its [SkippingCombatPhaseComponent]. */
+    private fun endCombatPhaseSkip(state: GameState, activePlayer: EntityId): GameState =
+        if (state.getEntity(activePlayer)?.has<SkippingCombatPhaseComponent>() == true) {
+            state.updateEntity(activePlayer) { it.without<SkippingCombatPhaseComponent>() }
+        } else state
 
     /**
      * @param combatAlreadyClosed The combat phase that just ended was already closed (resuming after
@@ -770,6 +839,18 @@ class TurnManager(
 
         val nextStep = currentStep.next()
 
+        // "Skips their next combat phase" (Stonehorn Dignitary): the natural combat phase is about
+        // to begin, nothing else skips it, so it uses up one pending skip and every one of its
+        // steps is proceeded past by the skip below (SkippingCombatPhaseComponent). A False Peace
+        // marker skips this combat itself, so the pending skip waits for the next one.
+        if (nextStep == Step.BEGIN_COMBAT && hasNextCombatSkip(state, activePlayer) &&
+            !skipsTurnPart(state, Step.BEGIN_COMBAT, activePlayer) &&
+            state.getEntity(activePlayer)?.has<SkipCombatPhasesComponent>() != true
+        ) {
+            state = consumeNextCombatSkip(state, activePlayer)
+                .updateEntity(activePlayer) { it.with(SkippingCombatPhaseComponent) }
+        }
+
         // CR 500.11 / 614.10 — to skip a step or phase is to proceed past it as though it didn't
         // exist. That has to happen *here*, before the StepChangedEvent below is built: that event
         // is what `PassPriorityHandler` feeds to `detectPhaseStepTriggers`, so emitting it for a
@@ -792,7 +873,7 @@ class TurnManager(
                     skipped, combatPhaseRan = !skipsTurnPart(skipped, Step.BEGIN_COMBAT, activePlayer)
                 )
                 if (endCombatResult.outcome !is Outcome.Done) return endCombatResult
-                skipped = endCombatResult.newState
+                skipped = endCombatPhaseSkip(endCombatResult.newState, activePlayer)
                 skipEvents.addAll(endCombatResult.events)
             }
             val onward = advanceStep(skipped)
@@ -893,6 +974,7 @@ class TurnManager(
                     newState = endCombatResult.newState
                     events.addAll(endCombatResult.events)
                 }
+                newState = endCombatPhaseSkip(newState, activePlayer)
 
                 newState = newState.withPriority(activePlayer)
             }
@@ -1095,7 +1177,7 @@ class TurnManager(
         val ended = cleanupPhaseManager.cleanupEndOfTurn(state)
             .copy(priorityPlayerId = null, priorityPassedBy = emptySet())
             .updateEntity(activePlayer) { it.with(CleanupCheckPendingComponent) }
-        return ExecutionResult.success(ended, copyExpiryEvents(state, ended))
+        return ExecutionResult.success(ended, copyExpiryEvents(state, ended) + controlExpiryEvents(state, ended))
     }
 
     /** Start the next player's turn, the current turn's cleanup being over. */
@@ -1295,7 +1377,10 @@ class TurnManager(
         }
         val turnResult = startTurn(spendPendingExtraTurn(state, nextTeam, began = true), nextPlayer)
         if (turnResult.outcome !is Outcome.Done) return turnResult
-        val result = finishTurnStart(applyExtraTurnRiders(turnResult.state, riders), nextPlayer, followUps)
+        // A member spending a pending extra turn makes this turn an extra turn (CR 500.7) —
+        // set after the turn boundary has cleared last turn's flag, so it holds for this turn only.
+        val begun = if (riders.isEmpty()) turnResult.state else turnResult.state.copy(isExtraTurn = true)
+        val result = finishTurnStart(applyExtraTurnRiders(begun, riders), nextPlayer, followUps)
         return result.copy(events = turnResult.events + result.events)
     }
 

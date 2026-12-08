@@ -52,7 +52,7 @@
         "collectorNumber": "A-103",
         "rarity": "RARE",
         "artist": "Maxim Kostin",
-        "imageUri": "https://cards.scryfall.io/normal/front/f/f/ff7c57ab-f07d-4653-9451-42821cb431c0.jpg?1730837116",
+        "imageUri": "https://cards.scryfall.io/normal/front/7/c/7c024bae-5631-4e20-ac69-df392ac9e109.jpg?1745319944",
         "inBooster": false
     },
     "colorIdentityOverride": [
@@ -146,7 +146,7 @@
         "collectorNumber": "A-246",
         "rarity": "MYTHIC",
         "artist": "Veli Nyström",
-        "imageUri": "https://cards.scryfall.io/normal/front/2/3/23b91af8-eff9-402a-8ba8-ab470c5c1a44.jpg?1730837118"
+        "imageUri": "https://cards.scryfall.io/normal/front/d/5/d5806e68-1054-458e-866d-1f2470f682b2.jpg?1763472900"
     }
 }
 
@@ -6785,7 +6785,10 @@
                         "type": "MoveToZone",
                         "target": "Self",
                         "destination": "Library",
-                        "positionFromTop": 4
+                        "positionFromTop": {
+                            "type": "Fixed",
+                            "amount": 4
+                        }
                     }
                 }
             }
@@ -9282,7 +9285,10 @@
                 "name": "t0"
             },
             "destination": "Library",
-            "positionFromTop": 1
+            "positionFromTop": {
+                "type": "Fixed",
+                "amount": 1
+            }
         },
         "targetRequirements": [
             {
@@ -10291,7 +10297,10 @@
                 "name": "t0"
             },
             "destination": "Library",
-            "positionFromTop": 3
+            "positionFromTop": {
+                "type": "Fixed",
+                "amount": 3
+            }
         },
         "targetRequirements": [
             {
@@ -18769,60 +18778,6 @@
     "colorIdentityOverride": [
         "WHITE"
     ]
-}
-
-// Trailblazer's Boots
-{
-    "name": "Trailblazer's Boots",
-    "manaCost": "{2}",
-    "typeLine": "Artifact — Equipment",
-    "oracleText": "Equipped creature has nonbasic landwalk. (It can't be blocked as long as defending player controls a nonbasic land.)\nEquip {2}",
-    "script": {
-        "activatedAbilities": [
-            {
-                "id": "Trailblazer's Boots:1",
-                "cost": {
-                    "type": "CostAtomWrapper",
-                    "atom": {
-                        "type": "AtomMana",
-                        "cost": "{2}"
-                    }
-                },
-                "effect": {
-                    "type": "AttachEquipment",
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "creature you control"
-                    }
-                },
-                "targetRequirements": [
-                    {
-                        "type": "TargetObject",
-                        "filter": {
-                            "baseFilter": "creature ctrl:you"
-                        },
-                        "id": "creature you control"
-                    }
-                ],
-                "timing": "SorcerySpeed",
-                "isEquipAbility": true
-            }
-        ],
-        "staticAbilities": [
-            {
-                "type": "GrantKeyword",
-                "keyword": "NONBASIC_LANDWALK"
-            }
-        ]
-    },
-    "equipCost": "{2}",
-    "metadata": {
-        "collectorNumber": "398",
-        "rarity": "RARE",
-        "artist": "Alexander Gering",
-        "flavorText": "\"Not idly do the leaves of Lórien fall.\"\n—Aragorn",
-        "imageUri": "https://cards.scryfall.io/normal/front/3/6/36ee958c-ae8c-49bd-9d85-0128ca19901c.jpg?1778748786"
-    }
 }
 
 // Treason of Isengard

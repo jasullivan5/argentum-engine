@@ -27,6 +27,8 @@ import com.wingedsheep.sdk.scripting.effects.LookAudience
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent
 import com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent
+import com.wingedsheep.engine.state.components.combat.BlockedComponent
+import com.wingedsheep.engine.state.components.combat.BlockingComponent
 import com.wingedsheep.engine.state.components.battlefield.CrewSaddleContributorsComponent
 import com.wingedsheep.engine.state.components.battlefield.CraftedFromExiledComponent
 import com.wingedsheep.engine.state.components.battlefield.entitiesChoice
@@ -180,15 +182,26 @@ class GatherCardsExecutor(
                 }
             }
 
-            // The permanents sacrificed this way (a cost or an earlier same-resolution sacrifice),
-            // kept only while each is still in its owner's graveyard — a card that has moved on is
-            // a new object (CR 400.7), and a token is gone entirely.
+            // The cards the permanents sacrificed this way (a cost or an earlier same-resolution
+            // sacrifice) became: each is the very next object its card became, in whatever public
+            // zone it went to — its owner's graveyard, or exile when a replacement sent it
+            // there instead. A card that has moved on again is yet another new
+            // object (CR 400.7), a card put into a hidden zone can't be followed, and a token is gone.
             is CardSource.SacrificedThisWay -> {
                 context.sacrificedPermanents.mapNotNull { snapshot ->
                     val cardId = snapshot.entityId
-                    val ownerId = state.getEntity(cardId)?.get<OwnerComponent>()?.playerId
-                        ?: return@mapNotNull null
-                    cardId.takeIf { it in state.getZone(ZoneKey(ownerId, Zone.GRAVEYARD)) }
+                    val ref = snapshot.objectRef
+                    if (ref == null) {
+                        // Legacy snapshot without a recorded visit: the graveyard read.
+                        val ownerId = state.getEntity(cardId)?.get<OwnerComponent>()?.playerId
+                            ?: return@mapNotNull null
+                        return@mapNotNull cardId.takeIf { it in state.getZone(ZoneKey(ownerId, Zone.GRAVEYARD)) }
+                    }
+                    val zone = state.successorZone(ref) ?: return@mapNotNull null
+                    cardId.takeIf {
+                        zone.zoneType.isPublic && zone.zoneType != Zone.BATTLEFIELD &&
+                            zone.zoneType != Zone.STACK && it in state.getZone(zone)
+                    }
                 }.distinct()
             }
 
@@ -260,7 +273,8 @@ class GatherCardsExecutor(
             }
 
             is CardSource.AttachedTo -> {
-                // Permanents attached to the resolved host that match the filter (projected).
+                // Permanents attached to the resolved host — a permanent or a player — that match the
+                // filter (projected).
                 // Intersect the host's live attachments with the projected filter matches so
                 // type/control-changing effects are respected (e.g. "Equipment attached to that
                 // creature"). Empty when the host left play or has no matching attachments.
@@ -285,7 +299,11 @@ class GatherCardsExecutor(
                     lastKnownAttachmentsInZone(state, source, context)
                 } else {
                     val hostId = context.resolveTarget(source.host, state)
-                    val attachedIds = if (hostId != null && hostId in state.getBattlefield()) {
+                    // A player host ("all Curses attached to you", Witchbane Orb) carries its Auras on
+                    // the same AttachmentsComponent a permanent does (players are entities too).
+                    val attachedIds = if (hostId != null &&
+                        (hostId in state.getBattlefield() || hostId in state.turnOrder)
+                    ) {
                         state.getEntity(hostId)?.get<AttachmentsComponent>()?.attachedIds ?: emptyList()
                     } else if (source.host == com.wingedsheep.sdk.scripting.targets.EffectTarget.TriggeringEntity) {
                         context.triggerContext?.lastKnownAttachmentIds ?: emptyList()
@@ -362,12 +380,27 @@ class GatherCardsExecutor(
             }
 
             is CardSource.LastKnownCombatPairedWithSource -> {
-                // CR 509 combat pairing captured when the source left the battlefield. Restrict
-                // to creatures still on the battlefield — a creature that already left can't be
-                // affected (last-known-information identifies them, it doesn't resurrect them).
+                // CR 509 combat pairing, read as last-known information (CR 608.2h). A dies /
+                // leaves trigger carries the snapshot on its trigger context. Otherwise — an
+                // activated ability resolving (Vortex Elemental) — the pairing is read live while
+                // the source is still on the battlefield, and off the snapshot the source carries
+                // in its new zone once it has left. Restrict to creatures still on the battlefield
+                // — LKI identifies them, it doesn't resurrect them.
                 val battlefield = state.getBattlefield().toSet()
-                (context.triggerContext?.lastKnownBlockingOrBlockedByIds ?: emptyList())
-                    .filter { it in battlefield }
+                val sourceId = context.sourceId
+                val paired = context.triggerContext?.lastKnownBlockingOrBlockedByIds
+                    ?: sourceId?.let { id ->
+                        val source = state.getEntity(id)
+                        if (id in battlefield) {
+                            ((source?.get<BlockedComponent>()?.blockerIds ?: emptyList()) +
+                                (source?.get<BlockingComponent>()?.blockedAttackerIds ?: emptyList())).distinct()
+                        } else {
+                            source?.get<LastKnownPermanentComponent>()?.snapshot
+                                ?.takeIf { it.entityId == id }?.blockingOrBlockedByIds
+                        }
+                    }
+                    ?: emptyList()
+                paired.filter { it in battlefield }
             }
 
             is CardSource.CreaturesThatCrewedOrSaddledSource -> {
@@ -443,9 +476,11 @@ class GatherCardsExecutor(
         val cards = limitSearchDepth(state, searcher, gathered.filter { it !in libraries })
         // The search is no search at all when every library it looks through is forbidden, so its
         // searched event must not fire (EmitLibrarySearchedEventExecutor reads this).
-        val searchForbidden = searcher != null && forbiddenOwners.isNotEmpty() &&
+        val searchedOwners = searcher?.let {
             LibrarySearchRestrictions.searchedLibraryOwners(effect.source) { resolvePlayers(it, context, state) }
-                .let { owners -> owners != null && owners.isNotEmpty() && forbiddenOwners.containsAll(owners) }
+        }
+        val searchForbidden = searcher != null && forbiddenOwners.isNotEmpty() &&
+            searchedOwners != null && searchedOwners.isNotEmpty() && forbiddenOwners.containsAll(searchedOwners)
         // A library nobody may search is publicly out of the pool, so its cards decide nothing.
         val poolDeciders = (inheritedDeciders +
             HiddenPools.hiddenOwners(state, filterRead.filter { it !in libraries }, visibility, context.pipeline.storedCollections)).distinct()
@@ -457,7 +492,12 @@ class GatherCardsExecutor(
                     com.wingedsheep.engine.handlers.PipelineState.SEARCHER_KEY to listOf(it),
                     com.wingedsheep.engine.handlers.PipelineState.SEARCH_FORBIDDEN_KEY to
                         if (searchForbidden) listOf(it) else emptyList(),
-                )
+                ) + searchedOwners?.let { owners ->
+                    mapOf(
+                        com.wingedsheep.engine.handlers.PipelineState.SEARCHED_LIBRARY_OWNERS_KEY to
+                            owners.filter { owner -> owner !in forbiddenOwners }
+                    )
+                }.orEmpty()
             }
             .orEmpty()
 
@@ -528,7 +568,8 @@ class GatherCardsExecutor(
         val revealAudience: Set<EntityId> = when {
             effect.revealed -> state.turnOrder.toSet()
             isLibrarySource(effect.source) -> when (effect.lookAudience) {
-                LookAudience.Controller -> setOf(context.controllerId)
+                // A search is looked through by whoever searches ("target player searches their library").
+                LookAudience.Controller -> setOf(searcher ?: context.controllerId)
                 LookAudience.Opponent -> state.getOpponents(context.controllerId).toSet()
                 LookAudience.None -> emptySet()
             }
@@ -538,6 +579,15 @@ class GatherCardsExecutor(
             LibraryRevealUtils.markRevealed(state, cards, revealAudience)
         } else {
             state
+        }
+
+        // Remember who this pipeline told to look at which cards: exiling one face down leaves that
+        // player able to look at it (CR 406.3). A public reveal is not a look.
+        val lookedAtCollections = if (effect.revealed || cards.isEmpty()) emptyMap() else {
+            revealAudience.associate { playerId ->
+                val key = com.wingedsheep.engine.handlers.PipelineState.lookedAtKey(playerId)
+                key to (context.pipeline.storedCollections[key].orEmpty() + cards).distinct()
+            }
         }
 
         // A search marks itself with its searcher, so the pick that follows can say it is one (a
@@ -564,7 +614,7 @@ class GatherCardsExecutor(
             collections + com.wingedsheep.engine.handlers.effects.EffectDiscardDestinations.clearUnknown(context, effect.storeAs)
         }
         val hiddenMarks = HiddenPools.marks(listOf(effect.storeAs), poolDeciders, context.pipeline.storedCollections)
-        return EffectResult.success(newState, events).copy(updatedCollections = updatedCollections + hiddenMarks + searcherCollection + searchControlCollections)
+        return EffectResult.success(newState, events).copy(updatedCollections = updatedCollections + hiddenMarks + searcherCollection + searchControlCollections + lookedAtCollections)
     }
 
 

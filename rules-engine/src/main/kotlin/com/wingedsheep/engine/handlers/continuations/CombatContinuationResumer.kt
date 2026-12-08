@@ -324,12 +324,13 @@ class CombatContinuationResumer(
             workingState = advanced
             val splitEffectData = FloatingEffectData(
                 layer = Layer.ABILITY,
-                modification = SerializableModification.PreventNextDamage(
-                    preventionAmount,
-                    onlyFromSource = sourceId,
-                    controllerGainsLife = gainsLife,
-                    combatOnly = combatOnly
-                ),
+                modification = originalMod?.copy(remainingAmount = preventionAmount, onlyFromSource = sourceId)
+                    ?: SerializableModification.PreventNextDamage(
+                        preventionAmount,
+                        onlyFromSource = sourceId,
+                        controllerGainsLife = gainsLife,
+                        combatOnly = combatOnly
+                    ),
                 affectedEntities = setOf(continuation.recipientId)
             )
             updatedEffects.add(
@@ -425,7 +426,8 @@ class CombatContinuationResumer(
         val next = state.addFloatingEffect(
             layer = Layer.ABILITY,
             modification = SerializableModification.RedirectNextDamage(
-                redirectToId = continuation.redirectToId, chosenSource = chosen,
+                redirectToId = continuation.redirectToId, amount = continuation.amount,
+                protectedFilter = continuation.protectedFilter, chosenSource = chosen,
                 protectedRef = continuation.protectedRef, redirectToRef = continuation.redirectToRef
             ),
             affectedEntities = setOf(continuation.protectedId), duration = continuation.duration,
@@ -514,15 +516,26 @@ class CombatContinuationResumer(
                 gainLifeFromColors = continuation.gainLifeFromColors
             )
         } else {
+            // "Prevent the next N damage that source would deal to …": one pool, keyed to the
+            // chosen source — on one recipient, or shared by a recipient group (Refraction Trap).
             SerializableModification.PreventNextDamage(
                 remainingAmount = continuation.amount,
-                onlyFromSource = chosenSourceId
+                recipientGroup = continuation.recipientGroup,
+                groupIncludesController = continuation.groupIncludesController,
+                onlyFromSource = chosenSourceId,
+                controllerGainsLife = continuation.controllerGainsLife,
+                combatOnly = continuation.combatOnly,
+                onPrevented = continuation.onPrevented,
+                onPreventedTargets = continuation.onPreventedTargets,
+                onPreventedNamedTargets = continuation.onPreventedNamedTargets,
+                onPreventedBound = continuation.onPreventedBound,
             )
         }
+        val isGroupPool = (modification as? SerializableModification.PreventNextDamage)?.isGroupShield == true
         val newState = state.addFloatingEffect(
             layer = Layer.ABILITY,
             modification = modification,
-            affectedEntities = setOf(continuation.targetId),
+            affectedEntities = if (isGroupPool) emptySet() else setOf(continuation.targetId),
             duration = com.wingedsheep.sdk.scripting.Duration.EndOfTurn,
             context = context
         )

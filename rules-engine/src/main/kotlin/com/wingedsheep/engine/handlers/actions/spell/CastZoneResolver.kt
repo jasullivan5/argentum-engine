@@ -688,7 +688,9 @@ class CastZoneResolver(
         playerId: EntityId,
         cardId: EntityId
     ): CardDefinition? {
-        val inHand = cardId in state.getZone(ZoneKey(playerId, Zone.HAND))
+        // A hand: the caster's own, or another player's opened by a PlayFromHandOf (Sen Triplets).
+        val inHand = cardId in state.getZone(ZoneKey(playerId, Zone.HAND)) ||
+            com.wingedsheep.engine.legalactions.utils.HandPlayGrants.isInOpenHand(state, playerId, cardId)
         if (!inHand && !isInExileWithPlayPermission(state, playerId, cardId)) return null
         val cardComponent = state.getEntity(cardId)?.get<CardComponent>() ?: return null
         val back = ModalDfcCasts.castFace(cardRegistry.getCard(cardComponent.cardDefinitionId)) ?: return null
@@ -1372,7 +1374,7 @@ class CastZoneResolver(
                 is CardPredicate.ManaValueAtLeast -> cmc >= predicate.min
                 is CardPredicate.ManaValueIsEven -> cmc % 2 == 0
                 is CardPredicate.ManaValueIsOdd -> cmc % 2 != 0
-                is CardPredicate.HasXInManaCost -> card.manaCost.hasX
+                is CardPredicate.HasManaSymbolInCost -> card.manaCost.has(predicate.kind)
                 is CardPredicate.HasRepeatedManaSymbol -> card.manaCost.hasRepeatedSymbol
                 is CardPredicate.ManaCostIs -> card.manaCost == predicate.manaCost
                 is CardPredicate.ColoredManaSymbolsAtLeast ->
@@ -1495,6 +1497,7 @@ class CastZoneResolver(
                 is CardPredicate.SharesColorWithTriggeringMana,
                 is CardPredicate.SharesColorWithPermanentYouControl,
                 is CardPredicate.SharesNameWithYourCard,
+                is CardPredicate.SharesNameWithAttachment,
                 is CardPredicate.DoesNotShareCreatureTypeWithPermanentYouControl,
                 is CardPredicate.DoesNotShareLandTypeWithPermanentYouControl,
                 is CardPredicate.TargetsMatching,

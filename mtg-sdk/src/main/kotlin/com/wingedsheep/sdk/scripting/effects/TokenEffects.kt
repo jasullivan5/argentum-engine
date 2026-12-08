@@ -141,11 +141,11 @@ data class CreateTokenEffect(
     /**
      * Activated abilities the token has, e.g. a Mercenary token with
      * `"{T}: Target creature you control gets +1/+0 until end of turn. Activate only as a sorcery."`
-     * (Mourner's Surprise). Each is granted to every created token at resolution via
-     * `GameState.grantedActivatedAbilities` (permanent duration) — the same path the engine
-     * already uses for granted activated abilities, so the legal-action enumerator and
-     * `ActivateAbilityHandler` pick them up for free. The sibling of [staticAbilities] /
-     * [triggeredAbilities] for the activated-ability shape.
+     * (Mourner's Surprise). Like [staticAbilities] and [triggeredAbilities] they are part of the
+     * token's copiable values (CR 111.3, CR 707.2): the engine stamps them on the token's
+     * `CardComponent`, so a copy of the token has them and "loses all abilities" removes them.
+     * Mana abilities are the exception: they're granted permanently via
+     * `GameState.grantedActivatedAbilities`, the store the mana solver reads.
      */
     val activatedAbilities: List<ActivatedAbility> = emptyList(),
     val exileAtStep: Step? = null,
@@ -214,6 +214,18 @@ data class CreateTokenEffect(
      * on the token-maker.
      */
     val triggeredAbilitiesOf: List<String> = emptyList(),
+    /**
+     * Devour the token is created with — "create a 1/1 red and green Dragon creature token with
+     * flying and devour 2" (Dragon Broodmother). Devour (CR 702.82) is an as-enters replacement:
+     * as each token enters, its controller may sacrifice any number of permanents matching
+     * [com.wingedsheep.sdk.scripting.EntersWithDevour.sacrificeFilter] and the token enters with
+     * [com.wingedsheep.sdk.scripting.EntersWithDevour.multiplier] times that many counters. The
+     * engine asks once per token, before any of them exists (so tokens created by the same event
+     * can't devour each other), and the token shows [com.wingedsheep.sdk.core.Keyword.DEVOUR].
+     * The sibling of a card's printed `EntersWithDevour` replacement for a token-maker that
+     * describes the token inline; a token minted from a card definition reads the definition's own.
+     */
+    val devour: com.wingedsheep.sdk.scripting.EntersWithDevour? = null,
 ) : Effect {
     init {
         require(attackDefender != EnteringAttackDefender.RETURNED_ATTACKER) { "RETURNED_ATTACKER is for MoveToZoneEffect only" }
@@ -261,7 +273,8 @@ data class CreateTokenEffect(
             }
         }
         val keywordWords = keywords.map { it.name.lowercase() } +
-            numericKeywords.map { "${it.keyword.displayName.lowercase()} ${it.n}" }
+            numericKeywords.map { "${it.keyword.displayName.lowercase()} ${it.n}" } +
+            listOfNotNull(devour?.let { it.description.substringBefore(" (").lowercase() })
         if (keywordWords.isNotEmpty()) {
             append(" with ")
             append(keywordWords.joinToString(", "))

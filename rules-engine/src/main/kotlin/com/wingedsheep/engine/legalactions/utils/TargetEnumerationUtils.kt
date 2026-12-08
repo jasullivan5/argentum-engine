@@ -13,6 +13,7 @@ import com.wingedsheep.engine.mechanics.targeting.ControllerShroud
 import com.wingedsheep.engine.mechanics.targeting.DynamicTargetCount
 import com.wingedsheep.engine.mechanics.targeting.HexproofSuppression
 import com.wingedsheep.engine.mechanics.targeting.PlayerTargetRestriction
+import com.wingedsheep.engine.mechanics.targeting.OpponentCardTypeProtection
 import com.wingedsheep.engine.mechanics.targeting.SourceKindProtection
 import com.wingedsheep.engine.mechanics.targeting.StackObjectTargeting
 import com.wingedsheep.engine.mechanics.targeting.UntargetableByRules
@@ -144,6 +145,7 @@ class TargetEnumerationUtils(
                                 state, entityId, sourceId, playerId, targetingSourceType, predicateEvaluator
                             ) != null
                         ) return@filter false
+                        if (OpponentCardTypeProtection.targetingError(state, entityId, sourceId, playerId) != null) return@filter false
                         predicateEvaluator.matches(state, projected, entityId, permanentFilter, context)
                     }
                 }
@@ -205,6 +207,7 @@ class TargetEnumerationUtils(
                     state, entityId, sourceId, playerId, targetingSourceType, predicateEvaluator
                 ) != null
             ) return@filter false
+            if (OpponentCardTypeProtection.targetingError(state, entityId, sourceId, playerId) != null) return@filter false
             predicateEvaluator.matches(state, projected, entityId, filter.baseFilter, context)
         }
     }
@@ -366,16 +369,24 @@ class TargetEnumerationUtils(
      * text-changing effects in force (CR 613.1c) — a spell exists from CR 601.2a, before its targets
      * are chosen in 601.2c, so "target nonblack creature" under Swirl the Mists naming blue offers
      * nonblue creatures.
+     *
+     * A cast variant that declares an optional cost passes it as [declaredCostSlot] /
+     * [declaredCostTimes]: the count is announced before targets (CR 601.2b, then 601.2c), so a
+     * target count reading `CastChoice(slot)` — "choose another target for each time this spell was
+     * kicked" — is offered at the announced count.
      */
     fun buildSpellTargetInfos(
         state: GameState,
         playerId: EntityId,
         targetReqs: List<TargetRequirement>,
-        cardId: EntityId
+        cardId: EntityId,
+        declaredCostSlot: com.wingedsheep.sdk.scripting.ChoiceSlot? = null,
+        declaredCostTimes: Int = 1,
     ): List<TargetInfo> {
         val text = com.wingedsheep.engine.state.components.identity.TextChanges.forSpell(state, cardId)
         val effective = if (text == null) targetReqs else targetReqs.map { it.applyTextReplacement(text) }
-        return buildTargetInfos(state, playerId, effective, cardId, TargetingSourceType.SPELL)
+        return buildTargetInfos(state, playerId, effective, cardId, TargetingSourceType.SPELL,
+            declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes)
     }
 
     fun buildTargetInfos(
@@ -384,7 +395,9 @@ class TargetEnumerationUtils(
         targetReqs: List<TargetRequirement>,
         sourceId: EntityId? = null,
         targetingSourceType: TargetingSourceType = TargetingSourceType.ANY,
-        spellSubtypes: Set<String>? = null
+        spellSubtypes: Set<String>? = null,
+        declaredCostSlot: com.wingedsheep.sdk.scripting.ChoiceSlot? = null,
+        declaredCostTimes: Int = 1,
     ): List<TargetInfo> {
         if (com.wingedsheep.engine.handlers.DependentTargetSelection.isRequired(targetReqs)) {
             return dependentTargetInfos(state, playerId, targetReqs, sourceId, targetingSourceType)
@@ -395,7 +408,8 @@ class TargetEnumerationUtils(
             val candidates = findValidTargets(state, playerId, req, sourceId, targetingSourceType, spellSubtypes)
             val bounds = com.wingedsheep.engine.mechanics.targeting.OwnerTargetDistribution.bounds(state, req, candidates)
                 ?: DynamicTargetCount.bounds(req, xValue = null) { amount ->
-                predicateEvaluator.amounts.evaluate(state, amount, EffectContext(sourceId = sourceId, controllerId = playerId))
+                predicateEvaluator.amounts.evaluate(state, amount, EffectContext(sourceId = sourceId, controllerId = playerId,
+                    declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes))
             }
             // "Up to one target … of each card type / color": a candidate with no category to claim
             // (a colourless card) can never be chosen, so it isn't offered.
@@ -419,7 +433,7 @@ class TargetEnumerationUtils(
                 emptyList() else validTargets
             TargetInfo(
                 exclusiveGroups = if ((req as? TargetObject)?.ownerDistribution != null)
-                    com.wingedsheep.engine.mechanics.targeting.OwnerTargetDistribution.groups(state, validTargets)
+                    com.wingedsheep.engine.mechanics.targeting.OwnerTargetDistribution.groups(state, req, validTargets)
                     else differentValueGroups,
                 selectionGroups = equalityGroups,
                 index = index,
@@ -486,6 +500,11 @@ class TargetEnumerationUtils(
                 targetZone = getTargetZone(req),
                 selectionGroups = groups,
                 validTargetsByPrefix = if (index == 0) null else tables[index],
+                // "Exile X target cards from target player's graveyard" (Suffer the Past): the
+                // last slot's count is the announced X, read by the client and the X cap like the
+                // independent path's.
+                xConstrainsCount = requirementXConstrainsCount(req),
+                xConstrainsCountExactly = requirementXConstrainsCountExactly(req),
             )
         }
     }

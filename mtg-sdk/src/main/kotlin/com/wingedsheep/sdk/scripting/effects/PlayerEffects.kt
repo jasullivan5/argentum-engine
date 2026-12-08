@@ -139,7 +139,9 @@ enum class SkipDuration {
     /**
      * A one-shot marker consumed by the next instance of the part — "you skip your next draw step"
      * (Elfhame Sanctuary, Fasting), "that player skips their next untap step" (Shisato, Whispering
-     * Hunter; Yosei, the Morning Star). Only [TurnPart.UNTAP_STEP] and [TurnPart.DRAW_STEP] have one.
+     * Hunter; Yosei, the Morning Star), "target opponent skips their next combat phase" (Stonehorn
+     * Dignitary — one combat phase, natural or additional, never every combat of a turn). Every part
+     * but [TurnPart.MAIN_PHASE] has one.
      */
     NEXT,
 
@@ -192,7 +194,7 @@ data class SkipStepOrPhaseEffect(
 
     companion object {
         /** The parts that have a one-shot "skip your next …" marker in the engine. */
-        val NEXT_SUPPORTED: Set<TurnPart> = setOf(TurnPart.UNTAP_STEP, TurnPart.DRAW_STEP)
+        val NEXT_SUPPORTED: Set<TurnPart> = setOf(TurnPart.UNTAP_STEP, TurnPart.DRAW_STEP, TurnPart.COMBAT_PHASE)
     }
 }
 
@@ -257,10 +259,11 @@ data class PlayAdditionalLandsEffect(
 @Serializable
 data class AddCombatPhaseEffect(
     val attackerRestriction: GameObjectFilter? = null,
-    val atBeginningOfThatCombat: Effect? = null
+    val atBeginningOfThatCombat: Effect? = null,
+    val after: ExtraPhaseAnchor = ExtraPhaseAnchor.ThisPhase
 ) : Effect {
     override val description: String = buildString {
-        append("After this phase, there is an additional combat phase")
+        append("${after.description.replaceFirstChar { it.uppercase() }}, there is an additional combat phase")
         if (attackerRestriction != null) {
             append(". Only ${attackerRestriction.description} can attack during that combat phase")
         }
@@ -289,9 +292,57 @@ data class AddCombatPhaseEffect(
  */
 @SerialName("AddMainPhase")
 @Serializable
-data object AddMainPhaseEffect : Effect {
+data class AddMainPhaseEffect(
+    val after: ExtraPhaseAnchor = ExtraPhaseAnchor.ThisPhase
+) : Effect {
     override val description: String =
-        "There is an additional main phase after this phase"
+        "There is an additional main phase ${after.description}"
+}
+
+/**
+ * The point in the turn an extra phase is added after (CR 500.8: "Some effects can add phases to a
+ * turn. They do this by adding the phases directly after the specified phase."). The `after` axis of
+ * [AddCombatPhaseEffect] and [AddMainPhaseEffect].
+ */
+@Serializable
+sealed interface ExtraPhaseAnchor {
+    val description: String
+
+    /**
+     * "After this phase" — directly after the phase in progress when the effect resolves (Relentless
+     * Assault, Aurelia, Aggravated Assault). The default.
+     */
+    @SerialName("ThisPhase")
+    @Serializable
+    data object ThisPhase : ExtraPhaseAnchor {
+        override val description: String get() = "after this phase"
+    }
+
+    /**
+     * "After the [ordinal]th main phase this turn" — World at War: "After the second main phase this
+     * turn, there's an additional combat phase followed by an additional main phase." The phases are
+     * held until that main phase of the turn ends (precombat or postcombat, natural or inserted —
+     * CR 505.1a counts every main phase after the first as postcombat), then inserted directly after
+     * it. If that main phase has already ended when the effect resolves, no phase is added; a turn
+     * that never reaches it adds none either.
+     */
+    @SerialName("MainPhaseOfTurn")
+    @Serializable
+    data class MainPhaseOfTurn(val ordinal: Int) : ExtraPhaseAnchor {
+        init { require(ordinal >= 1) { "ordinal must be at least 1, was $ordinal" } }
+        override val description: String get() = "after the ${ordinalWord(ordinal)} main phase this turn"
+    }
+}
+
+private fun ordinalWord(n: Int): String = when (n) {
+    1 -> "first"; 2 -> "second"; 3 -> "third"; 4 -> "fourth"
+    else -> "$n" + when {
+        n % 100 in 11..13 -> "th"
+        n % 10 == 1 -> "st"
+        n % 10 == 2 -> "nd"
+        n % 10 == 3 -> "rd"
+        else -> "th"
+    }
 }
 
 /**
@@ -643,7 +694,7 @@ data class HijackNextTurnEffect(
 }
 
 /**
- * A combat declaration a [ControlCombatDeclarationsThisTurnEffect] can hand to another player:
+ * A combat declaration a [ControlCombatDeclarationsEffect] can hand to another player:
  * the active player's attack declaration (CR 508.1) or a defending player's block declaration
  * (CR 509.1).
  */
@@ -655,16 +706,21 @@ enum class CombatDeclaration {
 
 /**
  * "You choose which creatures attack this turn. You choose which creatures block this turn and how
- * those creatures block." (Master Warcraft, the default) — or, narrowed by [declarations] and
- * [declaringPlayers], "you choose how [creatures your opponents control] block" (Brutal Hordechief:
- * `declarations = {BLOCKERS}`, `declaringPlayers = Player.EachOpponent`).
+ * those creatures block." (Master Warcraft, the default) — or, narrowed by [declarations],
+ * [declaringPlayers] and [duration], "you choose how [creatures your opponents control] block"
+ * (Brutal Hordechief: `declarations = {BLOCKERS}`, `declaringPlayers = Player.EachOpponent`) and
+ * "you choose which creatures block this combat and how those creatures block" (Odric, Master
+ * Tactician: `declarations = {BLOCKERS}`, `duration = Duration.EndOfCombat`).
  *
- * For the rest of the turn the ability's controller makes each of [declarations] owed by one of
- * [declaringPlayers], in every combat phase. Only the *declarations* move — unlike
- * [HijackNextTurnEffect] (Mindslaver), no other decision, no priority and no hidden information
- * changes hands. The chosen attackers and blockers must still be legal under the normal rules for
- * the players who control them (ruling), and they stay those players' creatures — including
- * creatures that weren't on the battlefield when the effect began (Brutal Hordechief ruling).
+ * Until [duration] ends the ability's controller makes each of [declarations] owed by one of
+ * [declaringPlayers] — in every combat phase of the turn ([Duration.EndOfTurn]), or only in the
+ * current or next combat phase ([Duration.EndOfCombat]: the grant ends with the combat phase it was
+ * created in, so a later additional combat phase this turn is declared as usual). Only the
+ * *declarations* move — unlike [HijackNextTurnEffect] (Mindslaver), no other decision, no priority
+ * and no hidden information changes hands. The chosen attackers and blockers must still be legal
+ * under the normal rules for the players who control them (ruling), and they stay those players'
+ * creatures — including creatures that weren't on the battlefield when the effect began (Brutal
+ * Hordechief ruling).
  *
  * [declaringPlayers] is resolved to concrete players when the effect resolves. If several such
  * effects cover the same player's declaration in one turn, the one created last wins (Brutal
@@ -673,38 +729,49 @@ enum class CombatDeclaration {
  * @property declarations Which declarations the controller takes over.
  * @property declaringPlayers Whose declarations: [Player.Each], [Player.EachOpponent],
  *   [Player.EachOtherPlayer] or [Player.You].
+ * @property duration [Duration.EndOfTurn] ("this turn") or [Duration.EndOfCombat] ("this combat").
  */
-@SerialName("ControlCombatDeclarationsThisTurn")
+@SerialName("ControlCombatDeclarations")
 @Serializable
-data class ControlCombatDeclarationsThisTurnEffect(
+data class ControlCombatDeclarationsEffect(
     val declarations: Set<CombatDeclaration> = setOf(CombatDeclaration.ATTACKERS, CombatDeclaration.BLOCKERS),
-    val declaringPlayers: Player = Player.Each
+    val declaringPlayers: Player = Player.Each,
+    val duration: Duration = Duration.EndOfTurn
 ) : Effect {
     init {
-        require(declarations.isNotEmpty()) { "ControlCombatDeclarationsThisTurnEffect needs a declaration" }
+        require(declarations.isNotEmpty()) { "ControlCombatDeclarationsEffect needs a declaration" }
         require(declaringPlayers in SUPPORTED_PLAYERS) {
-            "ControlCombatDeclarationsThisTurnEffect can't take over the declarations of $declaringPlayers"
+            "ControlCombatDeclarationsEffect can't take over the declarations of $declaringPlayers"
+        }
+        require(duration == Duration.EndOfTurn || duration == Duration.EndOfCombat) {
+            "ControlCombatDeclarationsEffect lasts this turn or this combat, not $duration"
         }
     }
 
-    override val description: String = when {
-        declaringPlayers == Player.Each && declarations.size == 2 ->
-            "You choose which creatures attack this turn. You choose which creatures block this turn and how those creatures block"
-        else -> {
-            val whose = when (declaringPlayers) {
-                Player.EachOpponent -> "creatures your opponents control"
-                Player.EachOtherPlayer -> "creatures other players control"
-                Player.You -> "creatures you control"
-                else -> "creatures"
-            }
-            declarations.sorted().joinToString(". ") {
-                when (it) {
-                    CombatDeclaration.ATTACKERS -> "You choose which $whose attack this turn"
-                    CombatDeclaration.BLOCKERS -> "You choose how $whose block this turn"
+    override val description: String
+        get() {
+            val window = if (duration == Duration.EndOfCombat) "this combat" else "this turn"
+            return when {
+                declaringPlayers == Player.Each && declarations.size == 2 ->
+                    "You choose which creatures attack $window. You choose which creatures block $window and how those creatures block"
+                declaringPlayers == Player.Each && declarations == setOf(CombatDeclaration.BLOCKERS) ->
+                    "You choose which creatures block $window and how those creatures block"
+                else -> {
+                    val whose = when (declaringPlayers) {
+                        Player.EachOpponent -> "creatures your opponents control"
+                        Player.EachOtherPlayer -> "creatures other players control"
+                        Player.You -> "creatures you control"
+                        else -> "creatures"
+                    }
+                    declarations.sorted().joinToString(". ") {
+                        when (it) {
+                            CombatDeclaration.ATTACKERS -> "You choose which $whose attack $window"
+                            CombatDeclaration.BLOCKERS -> "You choose how $whose block $window"
+                        }
+                    }
                 }
             }
         }
-    }
 
     private companion object {
         val SUPPORTED_PLAYERS = setOf(Player.Each, Player.EachOpponent, Player.EachOtherPlayer, Player.You)
@@ -1247,11 +1314,19 @@ data class GrantSpellKeywordEffect(
  * permission is read at cast-legality time (CR 601.3) by `CastPermissionUtils.hasGrantedFlash`,
  * so it composes with every casting path that already honors flash.
  *
+ * **One-shot ("the next … spell").** With `duration = Duration.NextUse(…)` the grant covers only
+ * [target]'s *next* matching spell this turn: "The next sorcery spell you cast this turn can be cast
+ * as though it had flash" (Quicken, Savage Summoning). The first matching spell [target] casts this
+ * turn spends the grant — even one cast at a time it could have been cast anyway (Quicken and Savage
+ * Summoning rulings) — and several such grants are all spent by that one spell. An unspent grant
+ * lapses at end of turn.
+ *
  * @property target Whose spells gain flash (default: controller).
  * @property spellFilter Which spells gain flash (defaults to every spell).
  * @property duration How long the grant lasts (default: end of turn). The "as long as ~ is on
  *   the battlefield" variant is covered by [com.wingedsheep.sdk.scripting.GrantFlashToSpellType]
- *   instead, so this effect's typical durations are `EndOfTurn`, `UntilYourNextTurn`, etc.
+ *   instead, so this effect's typical durations are `EndOfTurn`, `UntilYourNextTurn`, and
+ *   `NextUse` for the one-shot "next spell" grant.
  */
 @SerialName("GrantFlashToSpells")
 @Serializable
@@ -1260,7 +1335,13 @@ data class GrantFlashToSpellsEffect(
     val spellFilter: GameObjectFilter = GameObjectFilter.Any,
     val duration: Duration = Duration.EndOfTurn
 ) : Effect {
-    override val description: String = buildString {
+    override val description: String = if (duration is Duration.NextUse) buildString {
+        append("The next ")
+        if (spellFilter != GameObjectFilter.Any) append("${spellFilter.description} ")
+        append("spell ")
+        append(if (target == EffectTarget.Controller) "you cast" else "${target.description} casts")
+        append(" this turn can be cast as though it had flash")
+    } else buildString {
         append(target.description.replaceFirstChar { it.uppercase() })
         append(" may cast ")
         append(if (spellFilter == GameObjectFilter.Any) "spells" else "${spellFilter.description} spells")
@@ -1285,20 +1366,28 @@ data class GrantFlashToSpellsEffect(
  * @property target Whose spells gain the protection (default: controller).
  * @property spellFilter Which spell types are protected (defaults to creature spells).
  * @property duration How long the protection lasts (default: end of turn).
+ * @property counteredBy When set, the protection only stops counters from *spells* matching this
+ *   filter — "can't be countered by blue or black spells" (Autumn's Veil). The countering spell is
+ *   judged as it resolves; abilities (from any source) can still counter. Null (the default)
+ *   stops every counter.
  */
 @SerialName("GrantSpellsCantBeCountered")
 @Serializable
 data class GrantSpellsCantBeCounteredEffect(
     val target: EffectTarget = EffectTarget.Controller,
     val spellFilter: GameObjectFilter = GameObjectFilter.Creature,
-    val duration: Duration = Duration.EndOfTurn
+    val duration: Duration = Duration.EndOfTurn,
+    val counteredBy: GameObjectFilter? = null
 ) : Effect {
     override val description: String =
-        "${if (spellFilter == GameObjectFilter.Any) "" else "${spellFilter.description} "}spells ${target.description} cast${if (duration == Duration.Permanent) "" else " ${duration.description}"} can't be countered"
+        "${if (spellFilter == GameObjectFilter.Any) "" else "${spellFilter.description} "}spells ${target.description} cast${if (duration == Duration.Permanent) "" else " ${duration.description}"} can't be countered" +
+            (counteredBy?.let { " by ${it.description} spells" } ?: "")
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newFilter = spellFilter.applyTextReplacement(replacer)
-        return if (newFilter !== spellFilter) copy(spellFilter = newFilter) else this
+        val newCounteredBy = counteredBy?.applyTextReplacement(replacer)
+        return if (newFilter !== spellFilter || newCounteredBy !== counteredBy)
+            copy(spellFilter = newFilter, counteredBy = newCounteredBy) else this
     }
 }
 
