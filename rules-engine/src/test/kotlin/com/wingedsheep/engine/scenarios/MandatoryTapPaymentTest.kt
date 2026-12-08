@@ -6,7 +6,6 @@ import com.wingedsheep.engine.core.Outcome
 import com.wingedsheep.engine.core.Rejection
 import com.wingedsheep.engine.core.TappedEvent
 import com.wingedsheep.engine.core.tap
-import com.wingedsheep.engine.handlers.CostHandler
 import com.wingedsheep.engine.mechanics.mana.ManaPool
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.TappedComponent
@@ -155,7 +154,7 @@ class MandatoryTapPaymentTest : ScenarioTestBase() {
         test("direct cost payment refuses an already tapped source but the effect tap atom remains a no-op") {
             val game = scenario().withPlayers().withCardOnBattlefield(1, "Mind Stone", tapped = true).build()
             val source = game.findPermanent("Mind Stone")!!
-            val payment = CostHandler(zones).payAbilityCost(game.state, Costs.Tap, source, game.player1Id, ManaPool())
+            val payment = services.costHandler.payAbilityCost(game.state, Costs.Tap, source, game.player1Id, ManaPool())
             payment.success shouldBe false
             payment.events.shouldBeEmpty()
             val effectTap = tap(game.state, source)
