@@ -73,6 +73,22 @@ class CardIntentAnalyzerTest : ScenarioTestBase() {
             }
         }
 
+        test("granting umbra armor to the Auras on your permanents reads as a death shield") {
+            withClue("Umbra Mystic: Auras attached to permanents you control have umbra armor") {
+                val intent = intentOf("Umbra Mystic")
+                intent.tags shouldContain IntentTag.PROTECTION
+            }
+        }
+
+        test("a self-shuffle whose dig puts the named card back into play reads as a save, not a mill") {
+            withClue("Mirror-Mad Phantasm: owner shuffles it in, reveals until it, puts it onto the battlefield") {
+                val tags = intentOf("Mirror-Mad Phantasm").tags
+                tags shouldContain IntentTag.PROTECTION
+                tags shouldNotContain IntentTag.MILL
+                tags shouldNotContain IntentTag.DRAW
+            }
+        }
+
         test("keywords borrowed from a pool of cards read as the grants they may become") {
             withClue("Soulflayer: flying, trample, … and hexproof from its delved creature cards") {
                 val tags = intentOf("Soulflayer").tags
@@ -129,6 +145,23 @@ class CardIntentAnalyzerTest : ScenarioTestBase() {
             // any type that land produced" doubles every land you tap.
             intentOf("Zendikar Resurgent").tags shouldContain IntentTag.RAMP
             intentOf("Mirari's Wake").tags shouldContain IntentTag.RAMP
+        }
+
+        test("an Aura granting a scry-then-draw or a target-player mill reads as the printed ability") {
+            withClue("Oracle's Insight: \"{T}: Scry 1, then draw a card\" is a draw engine with card selection") {
+                intentOf("Oracle's Insight").tags shouldContain IntentTag.DRAW
+                intentOf("Oracle's Insight").tags shouldContain IntentTag.CARD_SELECTION
+            }
+            withClue("Evanescent Intellect: \"{1}{U}, {T}: Target player mills three cards\" is a mill engine") {
+                intentOf("Evanescent Intellect").tags shouldContain IntentTag.MILL
+            }
+        }
+
+        test("an Aura that adds mana whenever its land is tapped is ramp") {
+            // Verdant Haven / Fertile Ground: "whenever enchanted land is tapped for mana, its
+            // controller adds an additional one mana of any color".
+            intentOf("Verdant Haven").tags shouldContain IntentTag.RAMP
+            intentOf("Fertile Ground").tags shouldContain IntentTag.RAMP
         }
 
         test("a mana rock is ramp, and is worth about a land plus the card it can still cash in") {

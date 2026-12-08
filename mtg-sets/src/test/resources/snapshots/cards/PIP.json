@@ -3584,9 +3584,9 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "CardTypeEnteredUnderControlThisTurn",
+                                "type": "PermanentsEnteredUnderControlThisTurn",
                                 "player": "You",
-                                "cardType": "CREATURE"
+                                "filter": "creature"
                             },
                             "operator": "GTE",
                             "right": {
@@ -4472,7 +4472,8 @@
                                     "amount": 2
                                 }
                             },
-                            "storeAs": "gathered0"
+                            "storeAs": "gathered0",
+                            "lookAudience": "None"
                         },
                         {
                             "type": "MoveCollection",
@@ -4558,7 +4559,8 @@
                                             "amount": 1
                                         }
                                     },
-                                    "storeAs": "gathered0"
+                                    "storeAs": "gathered0",
+                                    "lookAudience": "None"
                                 },
                                 {
                                     "type": "MoveCollection",
@@ -14399,7 +14401,11 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/a/f/af191656-5e62-440f-b63a-705cfed314e7.jpg?1783912045",
                     "controller": {
                         "type": "PlayerRef",
-                        "player": "OwnerOfSource"
+                        "player": {
+                            "type": "OwnerOf",
+                            "targetDescription": "this",
+                            "entity": "Self"
+                        }
                     },
                     "tapped": true
                 }

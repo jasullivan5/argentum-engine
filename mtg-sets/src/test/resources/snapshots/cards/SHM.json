@@ -106,6 +106,55 @@
     }
 }
 
+// Armored Ascension
+{
+    "name": "Armored Ascension",
+    "manaCost": "{3}{W}",
+    "typeLine": "Enchantment — Aura",
+    "oracleText": "Enchant creature\nEnchanted creature gets +1/+1 for each Plains you control and has flying.",
+    "script": {
+        "staticAbilities": [
+            {
+                "type": "GrantDynamicStats",
+                "filter": {
+                    "baseFilter": "permanent",
+                    "scope": "AttachedTo"
+                },
+                "powerBonus": {
+                    "type": "AggregateBattlefield",
+                    "player": "You",
+                    "filter": "land Plains"
+                },
+                "toughnessBonus": {
+                    "type": "AggregateBattlefield",
+                    "player": "You",
+                    "filter": "land Plains"
+                }
+            },
+            {
+                "type": "GrantKeyword",
+                "keyword": "FLYING"
+            }
+        ],
+        "auraTarget": {
+            "type": "TargetObject",
+            "filter": {
+                "baseFilter": "creature"
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "2",
+        "rarity": "UNCOMMON",
+        "artist": "Matt Cavotta",
+        "flavorText": "\"Why enchant feathers to make them sturdy when we can enchant shields to make them fly?\"\n—Braenna, cobblesmith",
+        "imageUri": "https://cards.scryfall.io/normal/front/f/6/f66dc28a-3d52-49cf-b1b3-0a1d335d0f5c.jpg?1783942770"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
 // Ashenmoor Gouger
 {
     "name": "Ashenmoor Gouger",
@@ -2568,6 +2617,58 @@
         "flavorText": "\"Don't look upon still waters without first breaking the surface. The korrigan will catch you with her gaze and drag you to your death.\"\n—Kithkin superstition",
         "imageUri": "https://cards.scryfall.io/normal/front/2/9/2964b501-5b7f-4225-9dd3-e7519bf34048.jpg?1783942753"
     }
+}
+
+// Manamorphose
+{
+    "name": "Manamorphose",
+    "manaCost": "{1}{R/G}",
+    "typeLine": "Instant",
+    "oracleText": "Add two mana in any combination of colors.\nDraw a card.",
+    "script": {
+        "spellEffect": {
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "AddDynamicMana",
+                    "amountSource": {
+                        "type": "Fixed",
+                        "amount": 2
+                    },
+                    "allowedColors": [
+                        "WHITE",
+                        "BLUE",
+                        "BLACK",
+                        "RED",
+                        "GREEN"
+                    ]
+                },
+                {
+                    "type": "DrawCards",
+                    "count": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
+                }
+            ]
+        }
+    },
+    "metadata": {
+        "collectorNumber": "211",
+        "artist": "Jeff Miracola",
+        "flavorText": "For a moment, objects of pure mana glimmered in the wonderstruck boggart's hands. In the next moment, they were in his mouth, as he chewed contentedly.",
+        "imageUri": "https://cards.scryfall.io/normal/front/5/0/50283122-b8c4-4fb3-8eba-6252b72222f4.jpg?1783942721",
+        "rulings": [
+            {
+                "date": "2020-08-07",
+                "text": "You choose which color or colors of mana to add before you draw a card."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "RED",
+        "GREEN"
+    ]
 }
 
 // Mass Calcify

@@ -59,3 +59,198 @@
         "GREEN"
     ]
 }
+
+// Hideous End
+{
+    "name": "Hideous End",
+    "manaCost": "{1}{B}{B}",
+    "typeLine": "Instant",
+    "oracleText": "Destroy target nonblack creature. Its controller loses 2 life.",
+    "script": {
+        "spellEffect": {
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "MoveToZone",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "destination": "Graveyard",
+                    "byDestruction": true
+                },
+                {
+                    "type": "LoseLife",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 2
+                    },
+                    "target": "TargetController"
+                }
+            ]
+        },
+        "targetRequirements": [
+            {
+                "type": "TargetObject",
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature",
+                            {
+                                "type": "NotColor",
+                                "color": "BLACK"
+                            }
+                        ]
+                    }
+                },
+                "id": "t0"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "31",
+        "artist": "Zoltan Boros & Gabor Szikszai",
+        "flavorText": "\"A little dark magic won't stop me. The worse the curse, the better the prize.\"\n—Radavi, Joraga relic hunter, last words",
+        "imageUri": "https://cards.scryfall.io/normal/front/b/3/b33e6056-00c9-4731-b364-b0214398848d.jpg?1783942329"
+    },
+    "colorIdentityOverride": [
+        "BLACK"
+    ]
+}
+
+// Kor Sanctifiers
+{
+    "name": "Kor Sanctifiers",
+    "manaCost": "{2}{W}",
+    "typeLine": "Creature — Kor Cleric",
+    "oracleText": "Kicker {W} (You may pay an additional {W} as you cast this spell.)\nWhen this creature enters, if it was kicked, destroy target artifact or enchantment.",
+    "creatureStats": {
+        "power": 2,
+        "toughness": 3
+    },
+    "keywordAbilities": [
+        {
+            "type": "Kicker",
+            "manaCost": "{W}"
+        }
+    ],
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Kor Sanctifiers:1",
+                "trigger": {
+                    "type": "ZoneChangeEvent",
+                    "to": "Battlefield"
+                },
+                "effect": {
+                    "type": "MoveToZone",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "destination": "Graveyard",
+                    "byDestruction": true
+                },
+                "targetRequirement": {
+                    "type": "TargetObject",
+                    "filter": {
+                        "baseFilter": "artifact|enchantment"
+                    },
+                    "id": "t0"
+                },
+                "interveningIf": "WasKicked"
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "3",
+        "artist": "Dan Murayama Scott",
+        "flavorText": "\"Why keep such trinkets? They only add weight to your travels.\"",
+        "imageUri": "https://cards.scryfall.io/normal/front/2/c/2c1544bf-d4f4-4e3a-9b93-8ea50bc86922.jpg?1783942336"
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
+// Whiplash Trap
+{
+    "name": "Whiplash Trap",
+    "manaCost": "{3}{U}{U}",
+    "typeLine": "Instant — Trap",
+    "oracleText": "If an opponent had two or more creatures enter the battlefield under their control this turn, you may pay {U} rather than pay this spell's mana cost.\nReturn two target creatures to their owners' hands.",
+    "script": {
+        "spellEffect": {
+            "type": "ForEach",
+            "space": "IterationSpace.Targets",
+            "body": {
+                "type": "MoveToZone",
+                "target": {
+                    "type": "ContextTarget",
+                    "index": 0
+                },
+                "destination": "Hand"
+            }
+        },
+        "targetRequirements": [
+            {
+                "type": "TargetObject",
+                "count": 2,
+                "filter": {
+                    "baseFilter": "creature"
+                },
+                "id": "t0"
+            }
+        ],
+        "selfAlternativeCost": {
+            "manaCost": "{U}",
+            "condition": {
+                "type": "Compare",
+                "left": {
+                    "type": "GreatestAmongPlayers",
+                    "players": "EachOpponent",
+                    "inner": {
+                        "type": "PermanentsEnteredUnderControlThisTurn",
+                        "player": "You",
+                        "filter": "creature"
+                    }
+                },
+                "operator": "GTE",
+                "right": {
+                    "type": "Fixed",
+                    "amount": 2
+                }
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "16",
+        "artist": "Zoltan Boros & Gabor Szikszai",
+        "imageUri": "https://cards.scryfall.io/normal/front/4/9/49ad0d5f-0245-4430-9803-281b1732cb64.jpg?1783942332",
+        "rulings": [
+            {
+                "date": "2009-10-01",
+                "text": "You may ignore a Trap's alternative cost condition and simply cast it for its normal mana cost. This is true even if its alternative cost condition has been met."
+            },
+            {
+                "date": "2009-10-01",
+                "text": "Casting a Trap by paying its alternative cost doesn't change its mana cost or mana value. The only difference is the cost you actually pay."
+            },
+            {
+                "date": "2009-10-01",
+                "text": "Effects that increase or reduce the cost to cast a Trap will apply to whichever cost you chose to pay."
+            },
+            {
+                "date": "2009-10-01",
+                "text": "You must target two creatures as you cast Whiplash Trap. If you can't (because just one creature is on the battlefield, perhaps), you can't cast the spell."
+            },
+            {
+                "date": "2009-10-01",
+                "text": "You can target any two creatures, not just ones that entered this turn."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}

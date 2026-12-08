@@ -25,7 +25,11 @@ import com.wingedsheep.sdk.dsl.station
 enum class TurnTracker {
     /** Count of all creatures (including tokens) that died under a player's control this turn. */
     CREATURES_DIED,
-    /** Count of nontoken creatures put into a player's graveyard from the battlefield this turn. */
+    /**
+     * Count of nontoken creatures that died under a player's control this turn (last-known
+     * controller, like [CREATURES_DIED]). "Put into your graveyard" counts by owner instead — that is
+     * [DynamicAmount.CreaturesDiedThisTurnMatching] over `Creature.nontoken().ownedByYou()`.
+     */
     NONTOKEN_CREATURES_DIED,
     /**
      * Count of creatures (including tokens) that left the battlefield under a player's control this
@@ -407,11 +411,22 @@ enum class TurnTracker {
      * creature token for each +1/+1 counter you've put on creatures under your control this turn"
      * (Iridescent Hornbeetle) — reach for it via `DynamicAmounts.plusOneCountersPutOnYourCreaturesThisTurn()`.
      */
-    PLUS_ONE_COUNTERS_PUT_ON_YOUR_CREATURES;
+    PLUS_ONE_COUNTERS_PUT_ON_YOUR_CREATURES,
+    /**
+     * How many times the player searched their own library this turn (CR 701.23) — once per
+     * search, whether or not a card was found (CR 701.23b). A search of another player's library
+     * doesn't count, and a search the player was forbidden to make (Shadow of Doubt) is no search
+     * at all. Backed by `LibrariesSearchedThisTurnComponent`, recorded as the search's
+     * `LibrarySearchedEvent` is emitted and cleared at end of turn.
+     * `Compare(TurnTracking(EachOpponent, LIBRARY_SEARCHES), GTE, Fixed(1))` is "if an opponent
+     * searched their library this turn" (Archive Trap) — reach for it via
+     * `Conditions.SearchedTheirLibraryThisTurn(Player.EachOpponent)`.
+     */
+    LIBRARY_SEARCHES;
 
     fun descriptionFor(player: Player): String = when (this) {
         CREATURES_DIED -> "the number of creatures that died under ${player.possessive} control this turn"
-        NONTOKEN_CREATURES_DIED -> "the number of nontoken creatures put into ${player.possessive} graveyard from the battlefield this turn"
+        NONTOKEN_CREATURES_DIED -> "the number of nontoken creatures that died under ${player.possessive} control this turn"
         CREATURES_LEFT_BATTLEFIELD -> "the number of creatures that left the battlefield under ${player.possessive} control this turn"
         OPPONENT_CREATURES_EXILED -> "the number of creatures that were exiled under your opponents' control this turn"
         OPPONENTS_WHO_LOST_LIFE -> "the number of opponents who lost life this turn"
@@ -487,6 +502,7 @@ enum class TurnTracker {
         LOYALTY_ABILITIES_ACTIVATED ->
             "the number of loyalty abilities ${player.description} activated this turn"
         DILEMMAS_FACED -> "the number of dilemmas ${player.description} faced this turn"
+        LIBRARY_SEARCHES -> "the number of times ${player.description} searched ${if (player == Player.You) "your" else "their"} library this turn"
     }
 }
 
@@ -521,12 +537,31 @@ enum class ContextPropertyKey(val description: String) {
      * slot in [com.wingedsheep.engine.handlers.EffectContext].
      */
     PREVENTED_DAMAGE_AMOUNT("the prevented damage"),
+    /**
+     * The damage a prevention effect's rider was applied to — the amount that *would* have been
+     * dealt as it reached that prevention, before any of it was prevented. Differs from
+     * [PREVENTED_DAMAGE_AMOUNT] only when the damage can't be prevented (CR 615.12: the rider still
+     * runs, having prevented 0) or the prevention is partial. Gloom Surgeon: "prevent that damage and
+     * exile that many cards" still exiles for damage that can't be prevented, per its ruling.
+     */
+    WOULD_BE_DAMAGE_AMOUNT("the damage that would be dealt"),
     /** The amount of life gained in the current trigger payload (False Cure, Lich's Mastery). */
     TRIGGER_LIFE_GAINED("the life gained"),
     /** The amount of life lost in the current trigger payload (Lich's Mastery). */
     TRIGGER_LIFE_LOST("the life lost"),
     /** Number of cards exiled as an additional cost (Chill Haunting). */
     ADDITIONAL_COST_EXILED_COUNT("the number of cards exiled"),
+    /**
+     * Number of permanents tapped to pay the resolving spell's additional cost or the resolving
+     * ability's activation cost — "deals damage … equal to three times the number of creatures
+     * tapped this way" (Burn at the Stake, after `Costs.additional.TapPermanentsVariable()`).
+     *
+     * The counting reader of the same recorded tap list `EffectTarget.TappedAsCost(index)` names
+     * one permanent of and `CardSource.TappedAsCost` gathers. Fixed when the cost is paid
+     * (CR 601.2h), so a creature tapped this way that later untaps or leaves still counts. 0 when
+     * nothing was tapped as a cost; convoke taps are not costs of this kind.
+     */
+    TAPPED_AS_COST_COUNT("the number of permanents tapped this way"),
     /**
      * Combined mana value (CR 202.3) of the cards discarded to pay the resolving spell's additional
      * cost or the resolving ability's activation cost — "deals damage equal to the total mana value
@@ -591,6 +626,15 @@ enum class ContextPropertyKey(val description: String) {
      * a mode for that spell, not the number of distinct modes").
      */
     MODES_CHOSEN_ON_TRIGGERING_SPELL("the number of times you chose a mode for that spell"),
+    /**
+     * The number of times the spell that fired this trigger was kicked — "equal to the number of
+     * times that spell was kicked" (Rumbling Aftershocks): its multikicker count (CR 702.33c), the
+     * number of kicker costs paid for "kicker [A] and/or [B]" (CR 702.33d), 1 for a spell kicked
+     * once. Frozen from the cast as the trigger fires, so it still reads the count if the spell has
+     * left the stack by the time the trigger resolves. `0` for an unkicked spell or a trigger not
+     * driven by a spell cast.
+     */
+    TIMES_TRIGGERING_SPELL_WAS_KICKED("the number of times that spell was kicked"),
     /**
      * Total mana spent to cast the spell that fired this trigger. Distinct from
      * [DynamicAmount.TotalManaSpent], which reads the *current resolving object's* own cast —
@@ -846,14 +890,18 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     }
 
     /**
-     * The total amount of unspent mana currently in a player's mana pool (all colours plus
-     * colorless plus any restricted-mana entries — the pool's `total`). Used for
-     * "as long as you have six or more unspent mana" (Ozai, the Phoenix King).
+     * The amount of unspent mana currently in a player's mana pool. With [color] null it is the
+     * whole pool (all colours plus colorless plus any restricted-mana entries — the pool's
+     * `total`): "as long as you have six or more unspent mana" (Ozai, the Phoenix King). With a
+     * [color] it counts only that colour's mana, restricted entries of that colour included:
+     * "gets +1/+1 for each unspent green mana you have" (Omnath, Locus of Mana).
      */
     @SerialName("UnspentMana")
     @Serializable
-    data class UnspentMana(val player: Player) : DynamicAmount {
-        override val description: String = "${player.possessive} unspent mana"
+    data class UnspentMana(val player: Player, val color: Color? = null) : DynamicAmount {
+        override val description: String =
+            if (color == null) "${player.possessive} unspent mana"
+            else "${player.possessive} unspent ${color.displayName.lowercase()} mana"
     }
 
     /**
@@ -1274,6 +1322,25 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     @Serializable
     data class DistinctCardTypesInCollections(val collections: List<String>) : DynamicAmount {
         override val description: String = "the number of card types among those cards"
+    }
+
+    /**
+     * Number of distinct *names* among the cards in the named pipeline collections (the union of
+     * every collection, de-duplicated by card name). Cards are read by entity id, so the value
+     * stays correct after the collection moved zones.
+     *
+     * "If you reveal three cards with different names" (Signal the Clans) is
+     * `Compare(DistinctNamesInCollections(found), GTE, 3)`: fewer than three cards found, or two
+     * sharing a name, both leave the count below three.
+     *
+     * Siblings: [DistinctEntitiesInCollections] de-duplicates by entity id (two copies of one card
+     * count twice) and [DistinctCardTypesInCollections] by card type (one card can count several
+     * times) — neither key is a name, and a card contributes exactly one name.
+     */
+    @SerialName("DistinctNamesInCollections")
+    @Serializable
+    data class DistinctNamesInCollections(val collections: List<String>) : DynamicAmount {
+        override val description: String = "the number of different names among those cards"
     }
 
     /**
@@ -2088,11 +2155,13 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     }
 
     /**
-     * How many distinct sources matching [sourceFilter] dealt *combat* damage to [player] this turn,
-     * each judged as it stood **when it dealt the damage** — "a player who was dealt combat damage by
-     * three or more Pirates this turn" (Admiral Beckett Brass, read through
-     * `StatePredicate.ControllerMeets` so "you" is the target's controller), "if an opponent was dealt
-     * combat damage by a legendary creature this turn" (Blitzball).
+     * How many distinct sources matching [sourceFilter] dealt damage to [player] this turn, each
+     * judged as it stood **when it dealt the damage**. With [combatOnly] only combat damage counts —
+     * "a player who was dealt combat damage by three or more Pirates this turn" (Admiral Beckett
+     * Brass, read through `StatePredicate.ControllerMeets` so "you" is the target's controller), "if
+     * an opponent was dealt combat damage by a legendary creature this turn" (Blitzball); without it
+     * combat and noncombat damage both count — "if you've been dealt damage by two or more creatures
+     * this turn" (Inferno Trap).
      *
      * A source that has since left the battlefield or stopped matching still counts as it was; one
      * that dealt combat damage more than once (double strike) counts once. The damage-time record
@@ -2106,18 +2175,19 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      * `DEALT_COMBAT_DAMAGE` indicator is "by any source"); `StatePredicate.WasDealtDamageThisTurnBy`
      * reads the same frozen source record, but on a damaged *permanent*, and only asks "any".
      */
-    @SerialName("CombatDamageSourcesThisTurn")
+    @SerialName("DamageSourcesThisTurn")
     @Serializable
-    data class CombatDamageSourcesThisTurn(
+    data class DamageSourcesThisTurn(
         val player: Player = Player.You,
         val sourceFilter: GameObjectFilter = GameObjectFilter.Creature,
+        val combatOnly: Boolean = false,
     ) : DynamicAmount {
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
             val newFilter = sourceFilter.applyTextReplacement(replacer)
             return if (newFilter !== sourceFilter) copy(sourceFilter = newFilter) else this
         }
         override val description: String =
-            "the number of ${sourceFilter.description}s that dealt combat damage to ${player.description} this turn"
+            "the number of ${sourceFilter.description}s that dealt ${if (combatOnly) "combat " else ""}damage to ${player.description} this turn"
     }
 
     /**
@@ -2134,7 +2204,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      *
      * Closest types: [TurnTracking] reads fixed per-player counters with no filter axis (a filter field
      * would mean something for one tracker only — this type subsumed its four sacrifice trackers);
-     * [CombatDamageSourcesThisTurn] is the same "frozen per-turn record, counted by filter" shape over
+     * [DamageSourcesThisTurn] is the same "frozen per-turn record, counted by filter" shape over
      * a different event.
      */
     @SerialName("PermanentsSacrificedThisTurn")
@@ -2292,24 +2362,59 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     }
 
     /**
-     * The number of [cardType] permanents that entered the battlefield under [player]'s control this
-     * turn — the card-type sibling of [SubtypeEnteredUnderControlThisTurn] over the same per-player
-     * entry log (Malcator, Purity Overseer — "if three or more artifacts entered the battlefield
-     * under your control this turn"). An entry counts if the permanent had [cardType] (in projected
-     * state) at the moment it entered; it stays counted after the permanent leaves, changes
-     * controller or loses the type, and a permanent that leaves and re-enters counts twice (CR 400.7).
+     * The number of permanents matching [filter] that entered the battlefield under [player]'s
+     * control this turn — the filter-shaped sibling of [SubtypeEnteredUnderControlThisTurn] over the
+     * same per-player entry log. "If three or more artifacts entered the battlefield under your
+     * control this turn" (Malcator, Purity Overseer) is `Artifact` with [Player.You]; "if an opponent
+     * had a green creature enter the battlefield under their control this turn" (Permafrost Trap) is
+     * `Creature.withColor(GREEN)` with [Player.EachOpponent], compared `>= 1`.
+     *
+     * [filter] is matched against the permanent's characteristics **as it entered** (projected
+     * types, subtypes, colours, P/T, mana value, name, token status — last-known information frozen
+     * on the entry record), not as it is now: an entry stays counted after the permanent leaves,
+     * changes controller or loses the matching characteristic, and a permanent that leaves and
+     * re-enters counts twice (CR 400.7). Controller predicates in [filter] are redundant — [player]
+     * already names whose log is read. Keywords and counters aren't frozen at entry, so a keyword or
+     * counter predicate never matches.
      *
      * Backed by `PermanentsEnteredUnderControlThisTurnComponent`.
      */
-    @SerialName("CardTypeEnteredUnderControlThisTurn")
+    @SerialName("PermanentsEnteredUnderControlThisTurn")
     @Serializable
-    data class CardTypeEnteredUnderControlThisTurn(
+    data class PermanentsEnteredUnderControlThisTurn(
         val player: Player,
-        val cardType: com.wingedsheep.sdk.core.CardType
+        val filter: GameObjectFilter
+    ) : DynamicAmount {
+        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
+            val new = filter.applyTextReplacement(replacer)
+            return if (new === filter) this else copy(filter = new)
+        }
+        override val description: String =
+            "the number of ${filter.description} permanents that entered the battlefield under " +
+                "${player.possessive} control this turn"
+    }
+
+    /**
+     * The number of [cardType] permanents that entered the battlefield under [player]'s control
+     * **last turn** — the immediately preceding turn, whoever's it was — the last-turn sibling of
+     * [PermanentsEnteredUnderControlThisTurn] over the same entry log, with the same counting rules:
+     * the type is judged as the permanent entered (a bestow Aura that later becomes a creature never
+     * counts), and what has happened to it since doesn't matter. [excludeSource] drops the source's
+     * own current object — "another creature" (Ephara, God of the Polis: "if you had another
+     * creature enter the battlefield under your control last turn").
+     *
+     * Backed by `PermanentsEnteredUnderControlLastTurnComponent`, rolled over at cleanup.
+     */
+    @SerialName("CardTypeEnteredUnderControlLastTurn")
+    @Serializable
+    data class CardTypeEnteredUnderControlLastTurn(
+        val player: Player,
+        val cardType: com.wingedsheep.sdk.core.CardType,
+        val excludeSource: Boolean = false
     ) : DynamicAmount {
         override val description: String =
-            "the number of ${cardType.name.lowercase()}s that entered the battlefield under " +
-                "${player.possessive} control this turn"
+            "the number of ${if (excludeSource) "other " else ""}${cardType.name.lowercase()}s that " +
+                "entered the battlefield under ${player.possessive} control last turn"
     }
 
     /**
@@ -2354,30 +2459,34 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     }
 
     /**
-     * The number of creatures with [subtype] that died (were put into a graveyard from the
+     * The number of creatures matching [filter] that died (were put into a graveyard from the
      * battlefield) this turn while under [player]'s control. Defaults to [Player.Each] — the
-     * game-wide count every printed card so far wants ("for each Zubera that died this turn",
-     * the Champions of Kamigawa Zubera cycle).
+     * game-wide count: "for each Zubera that died this turn" (the Champions of Kamigawa Zubera
+     * cycle, `Creature.withSubtype("Zubera")`), and "for each creature put into your graveyard from
+     * the battlefield this turn" (Fresh Meat, `Creature.ownedByYou()`) — a graveyard is its card's
+     * owner's (CR 404.2), so "your graveyard" is an owner filter over every seat's deaths, not
+     * [Player.You], which would credit the last-known controller.
      *
      * A turn-history count over the same per-death record as the
      * [com.wingedsheep.sdk.scripting.conditions.CreatureDiedThisTurnMatching] condition
-     * (`CreatureDeathsThisTurnComponent`, one entry per death holding the creature's
-     * last-known subtypes). A dies trigger's own source is already recorded when the trigger
-     * resolves, so "for each Zubera that died this turn" counts the Zubera itself, and a creature
-     * that was a Zubera only through a continuous effect counts too.
+     * (`CreatureDeathsThisTurnComponent`, one entry per death holding the creature's last-known
+     * characteristics, token status, controller and owner), matched the same way. A dies trigger's
+     * own source is already recorded when the trigger resolves, so "for each Zubera that died this
+     * turn" counts the Zubera itself, and a creature that was a Zubera only through a continuous
+     * effect counts too.
      */
-    @SerialName("CreaturesWithSubtypeDiedThisTurn")
+    @SerialName("CreaturesDiedThisTurnMatching")
     @Serializable
-    data class CreaturesWithSubtypeDiedThisTurn(
-        val subtype: com.wingedsheep.sdk.core.Subtype,
+    data class CreaturesDiedThisTurnMatching(
+        val filter: GameObjectFilter,
         val player: Player = Player.Each
     ) : DynamicAmount {
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
-            val new = replacer.replaceSubtype(subtype)
-            return if (new == subtype) this else copy(subtype = new)
+            val new = filter.applyTextReplacement(replacer)
+            return if (new === filter) this else copy(filter = new)
         }
         override val description: String = buildString {
-            append("the number of ${subtype.value}s that died this turn")
+            append("the number of times ${filter.indefiniteArticle} ${filter.description} died this turn")
             if (player != Player.Each) append(" under ${player.possessive} control")
         }
     }

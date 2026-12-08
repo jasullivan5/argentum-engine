@@ -32,7 +32,13 @@ import {
   trimAutoTapPreview,
   manaCostAfterPhyrexianLife,
   defaultPhyrexianLifePips,
+  estimatedShortfall,
+  materializeX,
+  phyrexianLifePaymentColors,
 } from '@/utils/manaCost'
+
+/** Mirrors `CostCalculator.TARGET_PRICE_MATCHED_STRIDE`: how a per-target price key packs matched targets. */
+const TARGET_PRICE_MATCHED_STRIDE = 1000
 
 
 /** Every colour (WUBRG pip letter) the player's sources or floating mana could pay a pip with. */
@@ -710,8 +716,13 @@ export const createSelectionSlice: SliceCreator<SelectionSlice> = (set, get) => 
     // knowable here — look up the price for the different targets chosen. Same shape as the
     // emerge/harmonize adjustments around it: the server owns the rule, the client only applies
     // the choice the player has since made.
-    const distinctTargets = new Set((action.targets ?? []).map(targetEntityId)).size
-    const targetPricedCost = actionInfo.manaCostByTargetCount?.[distinctTargets]
+    // Under a filtered per-target modifier ("for each creature it targets") the key also packs
+    // how many of them are among `targetPriceCountedIds` — see that field.
+    const chosenIds = [...new Set((action.targets ?? []).map(targetEntityId))]
+    const countedIds = actionInfo.targetPriceCountedIds ? new Set(actionInfo.targetPriceCountedIds) : null
+    const priceKey = chosenIds.length +
+      (countedIds ? TARGET_PRICE_MATCHED_STRIDE * chosenIds.filter((id) => countedIds.has(id)).length : 0)
+    const targetPricedCost = actionInfo.manaCostByTargetCount?.[priceKey]
     const manaCost = emergeCost ?? targetPricedCost ?? actionInfo.manaCostString ?? ''
     // A preceding delve or convoke phase materializes {X} as generic in the cost it hands on, so
     // its exiles/taps can pay the X down (CR 601.2f). Once that has happened the X is already in
@@ -731,11 +742,21 @@ export const createSelectionSlice: SliceCreator<SelectionSlice> = (set, get) => 
 
     // Phyrexian pips (CR 107.4f): when the server found no mana-only payment, start each pip no
     // source or floating mana can make on "2 life", so the lands pre-selected below are the ones
-    // that pay the rest — four Plains for Tarkir Duneshaper's {4}{G/P}, not nothing.
+    // that pay the rest — four Plains for Tarkir Duneshaper's {4}{G/P}, not nothing. The server's
+    // preview doesn't know the chosen X, so an X that takes every land puts the pip on life too.
     const actingPlayerId = (actionInfo.action as { playerId?: EntityId }).playerId ?? get().playerId
     const actingPlayer = get().gameState?.players.find((p) => p.playerId === actingPlayerId)
-    const phyrexianLifePipIndices = manaCost.includes('/P}') && !(actionInfo.autoTapPreview?.length)
-      ? defaultPhyrexianLifePips(manaCost, availableManaColors(sources, actingPlayer?.manaPool), actingPlayer?.life ?? 0)
+    const previewPaysCost = (actionInfo.autoTapPreview?.length ?? 0) > 0 &&
+      xValue === 0 && !xMaterialized && !emergeCost && !targetPricedCost
+    const manaShortfall = Math.max(0, estimatedShortfall(
+      materializeX(parseManaCostUtil(manaCostAfterPhyrexianLife(manaCost, [])), xValue),
+      actingPlayer?.manaPool,
+      actionInfo.eligibleRestrictedMana,
+      sources.map((s) => ({ entityId: s.entityId, manaAmount: (s.manaAmount ?? 1) + (s.bonusMana ?? 0) })),
+    ) - harmonizeReduction)
+    const phyrexianLifePipIndices = manaCost.includes('/P}') && !previewPaysCost &&
+      (!(actionInfo.autoTapPreview?.length) || manaShortfall > 0)
+      ? defaultPhyrexianLifePips(manaCost, availableManaColors(sources, actingPlayer?.manaPool), actingPlayer?.life ?? 0, manaShortfall)
       : []
     const manaOwed = manaCostAfterPhyrexianLife(manaCost, phyrexianLifePipIndices)
 
@@ -882,10 +903,7 @@ export const createSelectionSlice: SliceCreator<SelectionSlice> = (set, get) => 
       advancePipeline({
         type: 'manaSource',
         selectedSources: [...manaSelectionState.selectedSources],
-        phyrexianLifePayments: manaSelectionState.phyrexianLifePipIndices.map((pipIndex) => {
-          const pip = manaSelectionState.manaCost.match(/\{([^}]+)\}/g)?.[pipIndex]?.slice(1, -1).split('/')[0]
-          return pip === 'B' ? 'BLACK' : pip === 'W' ? 'WHITE' : pip === 'U' ? 'BLUE' : pip === 'R' ? 'RED' : 'GREEN'
-        }),
+        phyrexianLifePayments: phyrexianLifePaymentColors(manaSelectionState.manaCost, manaSelectionState.phyrexianLifePipIndices),
       })
       return
     }
@@ -894,13 +912,7 @@ export const createSelectionSlice: SliceCreator<SelectionSlice> = (set, get) => 
     const paymentStrategy = {
       type: 'Explicit' as const,
       manaAbilitiesToActivate: [...manaSelectionState.selectedSources],
-      phyrexianLifePayments: manaSelectionState.phyrexianLifePipIndices.map((pipIndex) => {
-        const symbol = manaSelectionState.manaCost.match(/\{([^}]+)\}/g)?.[pipIndex] ?? ''
-        return symbol.slice(1, -1).split('/')[0] === 'B' ? 'BLACK'
-          : symbol.slice(1, -1).split('/')[0] === 'W' ? 'WHITE'
-          : symbol.slice(1, -1).split('/')[0] === 'U' ? 'BLUE'
-          : symbol.slice(1, -1).split('/')[0] === 'R' ? 'RED' : 'GREEN'
-      }),
+      phyrexianLifePayments: phyrexianLifePaymentColors(manaSelectionState.manaCost, manaSelectionState.phyrexianLifePipIndices),
     }
     // Cast to add paymentStrategy - only actions with mana costs reach here
     const modifiedAction = { ...manaSelectionState.action, paymentStrategy } as import('@/types').GameAction

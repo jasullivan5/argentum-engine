@@ -4625,6 +4625,70 @@
     ]
 }
 
+// Serra Avatar
+{
+    "name": "Serra Avatar",
+    "manaCost": "{4}{W}{W}{W}",
+    "typeLine": "Creature — Avatar",
+    "oracleText": "Serra Avatar's power and toughness are each equal to your life total.\nWhen Serra Avatar is put into a graveyard from anywhere, shuffle it into its owner's library.",
+    "creatureStats": {
+        "power": {
+            "type": "Dynamic",
+            "source": "YourLifeTotal"
+        },
+        "toughness": {
+            "type": "Dynamic",
+            "source": "YourLifeTotal"
+        }
+    },
+    "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Serra Avatar:1",
+                "trigger": {
+                    "type": "ZoneChangeEvent",
+                    "to": "Graveyard"
+                },
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "MoveToZone",
+                            "target": "Self",
+                            "destination": "Library",
+                            "fromZone": "Graveyard"
+                        },
+                        "ShuffleLibrary"
+                    ]
+                },
+                "activeZones": [
+                    "Graveyard"
+                ],
+                "descriptionOverride": "When Serra Avatar is put into a graveyard from anywhere, shuffle it into its owner's library."
+            }
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "45",
+        "rarity": "RARE",
+        "artist": "Dermot Power",
+        "imageUri": "https://cards.scryfall.io/normal/front/2/8/288b0976-78e8-4fbe-8607-2e55d8761d3e.jpg?1783946368",
+        "rulings": [
+            {
+                "date": "2022-12-08",
+                "text": "The ability that defines Serra Avatar's power and toughness works in all zones, not only the battlefield."
+            },
+            {
+                "date": "2022-12-08",
+                "text": "If Serra Avatar is no longer in your graveyard when its triggered ability resolves, you still shuffle your library."
+            }
+        ]
+    },
+    "colorIdentityOverride": [
+        "WHITE"
+    ]
+}
+
 // Serra Zealot
 {
     "name": "Serra Zealot",
@@ -4755,6 +4819,67 @@
     },
     "colorIdentityOverride": [
         "WHITE"
+    ]
+}
+
+// Shiv's Embrace
+{
+    "name": "Shiv's Embrace",
+    "manaCost": "{2}{R}{R}",
+    "typeLine": "Enchantment — Aura",
+    "oracleText": "Enchant creature\nEnchanted creature gets +2/+2 and has flying.\n{R}: Enchanted creature gets +1/+0 until end of turn.",
+    "script": {
+        "activatedAbilities": [
+            {
+                "id": "Shiv's Embrace:1",
+                "cost": {
+                    "type": "CostAtomWrapper",
+                    "atom": {
+                        "type": "AtomMana",
+                        "cost": "{R}"
+                    }
+                },
+                "effect": {
+                    "type": "ModifyStats",
+                    "powerModifier": {
+                        "type": "Fixed",
+                        "amount": 1
+                    },
+                    "toughnessModifier": {
+                        "type": "Fixed",
+                        "amount": 0
+                    },
+                    "target": "EnchantedCreature"
+                }
+            }
+        ],
+        "staticAbilities": [
+            {
+                "type": "ModifyStats",
+                "powerBonus": 2,
+                "toughnessBonus": 2
+            },
+            {
+                "type": "GrantKeyword",
+                "keyword": "FLYING"
+            }
+        ],
+        "auraTarget": {
+            "type": "TargetObject",
+            "filter": {
+                "baseFilter": "creature"
+            }
+        }
+    },
+    "metadata": {
+        "collectorNumber": "216",
+        "rarity": "UNCOMMON",
+        "artist": "Bob Eggleton",
+        "flavorText": "\"Wear the foe's form to best it in battle. So sayeth the bey.\"",
+        "imageUri": "https://cards.scryfall.io/normal/front/7/c/7c9ba1a3-1de4-4771-b76a-89354bc799d3.jpg?1783946325"
+    },
+    "colorIdentityOverride": [
+        "RED"
     ]
 }
 
@@ -5329,6 +5454,29 @@
         "artist": "Randy Gallegos",
         "flavorText": "\"I preferred the harsh tutors—they made mischief all the more fun.\"\n—Teferi, third-level student",
         "imageUri": "https://cards.scryfall.io/normal/front/7/0/7042fdc8-e2dd-4f9a-97b9-00d95c9eae74.jpg"
+    },
+    "colorIdentityOverride": [
+        "BLUE"
+    ]
+}
+
+// Telepathy
+{
+    "name": "Telepathy",
+    "manaCost": "{U}",
+    "typeLine": "Enchantment",
+    "oracleText": "Your opponents play with their hands revealed.",
+    "script": {
+        "staticAbilities": [
+            "OpponentsPlayWithHandsRevealed"
+        ]
+    },
+    "metadata": {
+        "collectorNumber": "102",
+        "rarity": "UNCOMMON",
+        "artist": "Matthew D. Wilson",
+        "flavorText": "\"The most disappointing thing about learning telepathy is finding out how boring people really are.\"\n—Teferi, fourth-level student",
+        "imageUri": "https://cards.scryfall.io/normal/front/5/1/51729f36-0a0c-47fb-a3bf-22afc78df7a4.jpg"
     },
     "colorIdentityOverride": [
         "BLUE"

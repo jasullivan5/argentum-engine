@@ -330,7 +330,10 @@ sealed interface Duration {
      * Keyed per affected player, so "each opponent … during that player's next turn" gives every
      * opponent their own window. Honoured by
      * [com.wingedsheep.sdk.scripting.effects.CantCastSpellsEffect], whose per-player ban records a
-     * `turnNumber + 1` floor and binds only while its holder is the active player at or after it.
+     * `turnNumber + 1` floor and binds only while its holder is the active player at or after it,
+     * and by the floating-effect path for a [com.wingedsheep.sdk.scripting.effects.MustAttackGroupEffect]
+     * whose filter names one player's creatures (Gideon Jura): the floating effect is dormant until
+     * that player's next turn and is dropped at that turn's cleanup.
      */
     @SerialName("DuringAffectedPlayersNextTurn")
     @Serializable
@@ -532,7 +535,9 @@ sealed interface Duration {
      * Effect is consumed the first time it is used, or ends at end of turn if not consumed: the
      * first time its replacement effect is applied, or — on a granted `MayCastFromGraveyard` — the
      * first graveyard cast it authorizes ("you may cast a creature spell from your graveyard this
-     * turn", Chainer, Nightmare Adept).
+     * turn", Chainer, Nightmare Adept) — or, on a `GrantFlashToSpellsEffect`, the next matching
+     * spell its holder casts this turn ("the next sorcery spell you cast this turn can be cast as
+     * though it had flash", Quicken).
      */
     @SerialName("NextUse")
     @Serializable

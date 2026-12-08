@@ -51,8 +51,8 @@ import com.wingedsheep.sdk.model.EntityId
  * Auras (put into their owners' graveyards as a state-based action) or equipped by Equipment
  * (becomes unattached, stays on the battlefield) that have the stated quality. This covers
  * protection gained *after* the attachment landed — targeting-time protection is enforced by
- * `TargetValidator`. An attachment whose own printed ability grants that very protection to
- * its host is exempt ("This effect doesn't remove this Aura", the Ward cycle).
+ * `TargetValidator`. A protection whose granting effects all spare the attachment doesn't remove
+ * it ("This effect doesn't remove this Aura", the Ward cycle; Spectra Ward's "doesn't remove Auras").
  */
 class UnattachedAurasCheck(
     private val zones: ZoneTransitionService,
@@ -134,7 +134,7 @@ class UnattachedAurasCheck(
             // graveyard; an Equipment unattaches and stays on the battlefield.
             val hostLeft = container.get<AttachmentHostLeftComponent>()
             if (hostLeft != null) {
-                newState = newState.updateEntity(entityId) { c -> c.without<AttachmentHostLeftComponent>() }
+                val unmark = { st: GameState -> st.updateEntity(entityId) { c -> c.without<AttachmentHostLeftComponent>() } }
                 // Only act on the marker while the attachment is *still* pointing at the host that
                 // left (or is already unattached) — the marker exists for the blink case where the
                 // host returns under the same EntityId. If an effect has re-attached it to a
@@ -155,17 +155,19 @@ class UnattachedAurasCheck(
                             newState, entityId, cardComponent,
                             lastKnownAttachedTo = hostLeft.lastKnownHostId
                         )
-                        newState = result.newState
+                        // Consumed only now: the Aura's own departure freezes the host it recorded.
+                        newState = unmark(result.newState)
                         events.addAll(result.events)
                     } else {
                         // CR 704.5n: an Equipment whose host left becomes unattached but stays on
                         // the battlefield.
-                        val (detached, unattachEvents) = unattachEmittingEvent(newState, entityId)
+                        val (detached, unattachEvents) = unattachEmittingEvent(unmark(newState), entityId)
                         newState = detached
                         events.addAll(unattachEvents)
                     }
                     continue
                 }
+                newState = unmark(newState)
             }
 
             val attachedTo = container.get<AttachedToComponent>()
@@ -352,7 +354,11 @@ class UnattachedAurasCheck(
         ) == true
     }
 
-    /** CR 702.16c/d — see [com.wingedsheep.engine.handlers.predicates.EnchantRestriction.hostProtectedFromAttachment]. */
+    /**
+     * CR 702.16c/d, asked of an attachment already on its host, so a protection whose granting
+     * effects all spare it doesn't remove it — see
+     * [com.wingedsheep.engine.handlers.predicates.EnchantRestriction.hostProtectedFromAttachment].
+     */
     private fun hostProtectedFromAttachment(
         state: GameState,
         projected: ProjectedState,
@@ -360,6 +366,6 @@ class UnattachedAurasCheck(
         attachmentCard: CardComponent,
         hostId: EntityId
     ): Boolean = com.wingedsheep.engine.handlers.predicates.EnchantRestriction.hostProtectedFromAttachment(
-        state, projected, cardRegistry, attachmentId, attachmentCard, hostId
+        state, projected, attachmentId, attachmentCard, hostId, alreadyAttached = true
     )
 }

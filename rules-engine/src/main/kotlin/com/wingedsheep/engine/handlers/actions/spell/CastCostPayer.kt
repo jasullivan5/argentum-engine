@@ -487,7 +487,9 @@ internal class CastCostPayer(
                 isFromHand = isCastFrom(state, action.cardId, Zone.HAND),
                 // "your graveyard" — the caster's own, not an opponent's (CastFromGraveyardOnly).
                 isFromGraveyard = action.cardId in state.getZone(ZoneKey(action.playerId, Zone.GRAVEYARD)),
+                isFromAnyGraveyard = isCastFrom(state, action.cardId, Zone.GRAVEYARD),
                 isDisturbCast = action.useAlternativeCost && action.altAllows(AlternativeCostType.DISTURB),
+                isFlashbackCast = action.useAlternativeCost && action.altAllows(AlternativeCostType.FLASHBACK),
             ).copy(spendAsAnyColor = castSpendAsAnyColor(state, action))
         } else null
 
@@ -651,13 +653,17 @@ internal class CastCostPayer(
 
     /**
      * The restricted payment a cast opens when it is paying a `selfAlternativeCost` that says
-     * "spend only mana produced by <sources> to cast it this way" (Security Rhox), or null when
-     * mana from any source may pay. Gated exactly like that alternative's bundled additional costs
+     * "spend only mana produced by <sources> to cast it this way" (Security Rhox), or for a card whose
+     * [com.wingedsheep.sdk.model.CardScript.castManaSources] restricts every cast (Myr Superion), or
+     * null when mana from any source may pay. Gated exactly like that alternative's bundled additional costs
      * in [owedAdditionalCosts], so the mana restriction and the rest of the cost travel together.
      */
     fun manaSourceRestriction(state: GameState, action: CastSpell, cardDef: CardDefinition?): ManaSourceRestrictedPayment? {
-        if (!action.useAlternativeCost || !action.altAllows(AlternativeCostType.SELF_ALTERNATIVE)) return null
-        val sources = cardDef?.script?.selfAlternativeCost?.manaSources ?: return null
+        val altSources = if (action.useAlternativeCost && action.altAllows(AlternativeCostType.SELF_ALTERNATIVE))
+            cardDef?.script?.selfAlternativeCost?.manaSources else null
+        // "Spend only mana produced by <sources> to cast this spell" (Myr Superion) binds every cast.
+        // No card prints both restrictions; were one to, the alternative's would take precedence here.
+        val sources = altSources ?: cardDef?.script?.castManaSources ?: return null
         return ManaSourceRestrictedPayment.open(
             state, action.playerId, sources,
             com.wingedsheep.engine.handlers.EffectContext(sourceId = action.cardId, controllerId = action.playerId),

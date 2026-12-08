@@ -9,6 +9,7 @@ import com.wingedsheep.engine.mechanics.layers.SerializableModification
 import com.wingedsheep.engine.mechanics.layers.addFloatingEffect
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.scripting.effects.GrantKeywordEffect
 import kotlin.reflect.KClass
 
@@ -57,13 +58,23 @@ class GrantKeywordExecutor : EffectExecutor<GrantKeywordEffect> {
             return EffectResult.error(state, "Target is no longer on the battlefield or stack")
         }
 
+        // A target that "can't have or gain" the keyword gets nothing: no effect is created for it,
+        // so it stays without the keyword once the prohibition ends (Archetype rulings).
+        // "Can't be blocked" is the exception: no keyword ability says it, so a resolved spell or
+        // ability that makes a creature unblockable changes the game rules instead of granting an
+        // ability (Distortion Strike's ruling) — it survives "loses all abilities" and no "can't
+        // gain" prohibition touches it.
+        val isEvasionRule = effect.keyword == AbilityFlag.CANT_BE_BLOCKED.name
+        if (!isEvasionRule && state.projectedState.cantGainKeyword(targetId, effect.keyword)) return EffectResult.success(state)
+
         // Create a floating effect for the keyword grant. An optional [GrantKeywordEffect.condition]
         // rides along as the floating effect's source condition, so the keyword is live only while
         // the condition holds — the durational form of a printed "as long as …" clause, and how a
         // quoted conditional ability handed out by an animate effect is modelled (Restless Spire).
         val newState = state.addFloatingEffect(
             layer = Layer.ABILITY,
-            modification = SerializableModification.GrantKeyword(effect.keyword),
+            modification = if (isEvasionRule) SerializableModification.SetCantBeBlocked
+                else SerializableModification.GrantKeyword(effect.keyword),
             affectedEntities = setOf(targetId),
             duration = effect.duration,
             context = context,

@@ -7,6 +7,7 @@ import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.KeywordCardPool
 import com.wingedsheep.sdk.scripting.KeywordFamily
+import com.wingedsheep.sdk.scripting.ProtectionSpares
 import com.wingedsheep.sdk.scripting.conditions.ComparisonOperator
 import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
@@ -584,8 +585,13 @@ sealed interface Modification {
     ) : Modification {
         override val layer get() = Layer.ABILITY
     }
+    /**
+     * [prohibitsGain] is "can't have or gain [keyword]": besides removing the keyword where it
+     * applies, it records the keyword in [MutableProjectedValues.prohibitedKeywords], so no grant
+     * applied after it in Layer 6 — whatever its timestamp — nor a keyword counter gives it back.
+     */
     @Serializable
-    data class RemoveKeyword(val keyword: String) : Modification {
+    data class RemoveKeyword(val keyword: String, val prohibitsGain: Boolean = false) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -599,9 +605,21 @@ sealed interface Modification {
      * keyword, static, triggered and non-mana activated ability goes, but the object's mana
      * abilities (CR 605.1a) stay — read through
      * [com.wingedsheep.engine.mechanics.layers.ProjectedState.hasLostManaAbilities].
+     *
+     * [rulesTextOnly] is the ability half of a land-type-setting effect (CR 305.7): the land loses
+     * the abilities generated from its rules text (and its old land types' mana abilities), but
+     * keeps the Layer 6 grants of other effects whatever their timestamps — a "target land gains
+     * indestructible until end of turn" that resolved before a Blood Moon entered survives it. The
+     * projector realises it by collecting such a removal at [RULES_TEXT_REMOVAL_TIMESTAMP], so it
+     * applies first in Layer 6, and the timestamp-aware readers
+     * ([com.wingedsheep.engine.mechanics.layers.ProjectedState.lostAllAbilitiesAfter]) see every
+     * grant as gained after it.
      */
     @Serializable
-    data class RemoveAllAbilities(val exceptManaAbilities: Boolean = false) : Modification {
+    data class RemoveAllAbilities(
+        val exceptManaAbilities: Boolean = false,
+        val rulesTextOnly: Boolean = false,
+    ) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -615,8 +633,12 @@ sealed interface Modification {
         override val layer get() = Layer.ABILITY
     }
 
+    /** [spares]: which attachments this protection doesn't remove — see [ProjectedState.protectionRemovesAttachment]. */
     @Serializable
-    data class GrantProtectionFromColor(val color: String) : Modification {
+    data class GrantProtectionFromColor(
+        val color: String,
+        val spares: ProtectionSpares = ProtectionSpares.NONE
+    ) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -632,9 +654,10 @@ sealed interface Modification {
     /**
      * Grants protection from the chosen color (resolved dynamically from source's CastChoicesComponent).
      * Used for Ward Sliver: "All Slivers have protection from the chosen color."
+     * [spares]: which attachments this protection doesn't remove (Flickering Ward).
      */
     @Serializable
-    data object GrantProtectionFromChosenColor : Modification {
+    data class GrantProtectionFromChosenColor(val spares: ProtectionSpares = ProtectionSpares.NONE) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -684,15 +707,16 @@ sealed interface Modification {
     }
 
     /**
-     * Grants protection from the card type the source chose as it entered, read at apply-time
-     * from the source's `CastChoicesComponent` under [slot] and realized as the same
-     * `PROTECTION_FROM_CARDTYPE_<TYPE>` keyword a fixed card-type protection projects. Nothing is
-     * granted before a type is chosen. Serra's Emissary
-     * (`GrantProtectionFromToGroup(ProtectionScope.ChosenCardType(...))`).
+     * Grants protection from a source-bound [scope] — the card type or subtype the source chose as
+     * it entered — read at apply-time from the source's `CastChoicesComponent` and realized as the
+     * same keyword the fixed scope it resolves to projects (`PROTECTION_FROM_CARDTYPE_<TYPE>`,
+     * `PROTECTION_FROM_SUBTYPE_<X>@<CARDTYPE>`). Nothing is granted before a choice is made.
+     * Serra's Emissary (`ProtectionScope.ChosenCardType`), Riders of Gavony
+     * (`ProtectionScope.ChosenSubtype`).
      */
     @Serializable
-    data class GrantProtectionFromChosenCardType(
-        val slot: com.wingedsheep.sdk.scripting.ChoiceSlot
+    data class GrantProtectionFromChosen(
+        val scope: com.wingedsheep.sdk.scripting.ProtectionScope
     ) : Modification {
         override val layer get() = Layer.ABILITY
     }
@@ -703,9 +727,10 @@ sealed interface Modification {
      * battlefield permanent controlled by the source's (projected) controller, then adds
      * `PROTECTION_FROM_<COLOR>` for each. Applied in Layer 6 (ABILITY) after Layer 5 colors
      * are final, so it tracks the controller's board in real time. Used for Pledge of Loyalty.
+     * [spares]: which attachments this protection doesn't remove.
      */
     @Serializable
-    data object GrantProtectionFromControlledColors : Modification {
+    data class GrantProtectionFromControlledColors(val spares: ProtectionSpares = ProtectionSpares.NONE) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -744,6 +769,14 @@ sealed interface Modification {
     }
     @Serializable
     data object SetCantBlock : Modification {
+        override val layer get() = Layer.ABILITY
+    }
+    /**
+     * "Can't be blocked" set by a resolved spell or ability — a rules effect, not a granted ability:
+     * it is applied after Layer 6 settles and survives a "loses all abilities" effect.
+     */
+    @Serializable
+    data object SetCantBeBlocked : Modification {
         override val layer get() = Layer.ABILITY
     }
     @Serializable
@@ -795,14 +828,28 @@ sealed interface Modification {
     data class SetMustAttackOtherThan(val playerId: EntityId) : Modification {
         override val layer get() = Layer.ABILITY
     }
+    /**
+     * "Attacks [defender] if able" — adds [defender] to `mustAttackDefenders` (Gideon Jura's +2:
+     * creatures that player controls attack Gideon Jura if able). A directed requirement read at
+     * declaration by `DirectedAttackRequirements`; it doesn't set `mustAttack`, because once the
+     * named object is gone the creature is under no requirement at all.
+     */
+    @Serializable
+    data class SetMustAttackDefender(val defender: com.wingedsheep.engine.state.ObjectRef) : Modification {
+        override val layer get() = Layer.ABILITY
+    }
     @Serializable
     data object SetMustBlock : Modification {
         override val layer get() = Layer.ABILITY
     }
 
-    /** Grants "can block an additional N creatures" to affected entities. Cumulative. */
+    /**
+     * Grants "can block an additional N creatures" to affected entities. Cumulative. When
+     * [dynamicCount] is set it replaces [count] and is evaluated at projection time against the
+     * affected entity (Kemba's Legion: one more block per Equipment attached to it).
+     */
     @Serializable
-    data class CanBlockAdditional(val count: Int = 1) : Modification {
+    data class CanBlockAdditional(val count: Int = 1, val dynamicCount: DynamicAmount? = null) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -949,6 +996,10 @@ internal data class MutableProjectedValues(
     /** Parallel to [staticAbilities]: the source of the effect that gave each entry. */
     val staticAbilitySourceIds: MutableList<EntityId> = mutableListOf(),
     val enchantmentRestrictions: MutableList<ActiveEnchantmentRestriction> = mutableListOf(),
+    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.protectionSpares]. */
+    val protectionSpares: MutableMap<String, MutableList<ProtectionSparing>> = mutableMapOf(),
+    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.prohibitedKeywords]. */
+    val prohibitedKeywords: MutableSet<String> = mutableSetOf(),
     val colors: MutableSet<String> = mutableSetOf(),
     val types: MutableSet<String> = mutableSetOf(),
     val subtypes: MutableSet<String> = mutableSetOf(),
@@ -964,6 +1015,7 @@ internal data class MutableProjectedValues(
     var mustAttack: Boolean = false,
     var mustAttackPlayer: Boolean = false,
     val mustAttackOtherThan: MutableList<EntityId> = mutableListOf(),
+    val mustAttackDefenders: MutableList<com.wingedsheep.engine.state.ObjectRef> = mutableListOf(),
     var mustBlock: Boolean = false,
     val cantBeBlockedExceptByFilters: MutableList<GameObjectFilter> = mutableListOf(),
     val canOnlyBlockCreaturesWithFilters: MutableList<GameObjectFilter> = mutableListOf(),
@@ -984,3 +1036,17 @@ internal data class MutableProjectedValues(
      */
     val removedCardTypes: MutableSet<String> = mutableSetOf()
 )
+
+/** Whether this is a "can't have or gain [keyword]" prohibition ([Modification.RemoveKeyword.prohibitsGain]). */
+internal fun Modification.isKeywordProhibition(): Boolean = this is Modification.RemoveKeyword && prohibitsGain
+
+/**
+ * The Layer-6 timestamp a CR 305.7 rules-text ability removal
+ * ([Modification.RemoveAllAbilities] with `rulesTextOnly`) is collected at: earlier than any
+ * real timestamp, so it applies before every ability grant and none of them counts as undone by it.
+ */
+const val RULES_TEXT_REMOVAL_TIMESTAMP: Long = Long.MIN_VALUE
+
+/** [timestamp], or [RULES_TEXT_REMOVAL_TIMESTAMP] when this is a CR 305.7 rules-text removal. */
+internal fun Modification.collectionTimestamp(timestamp: Long): Long =
+    if (this is Modification.RemoveAllAbilities && rulesTextOnly) RULES_TEXT_REMOVAL_TIMESTAMP else timestamp

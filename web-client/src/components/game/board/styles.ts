@@ -1603,6 +1603,20 @@ export const styles: Record<string, React.CSSProperties> = {
     pointerEvents: 'none',
   } as React.CSSProperties,
   // Counter badge styles (for +1/+1 counters on battlefield cards)
+  // "Assigns combat damage equal to its toughness" chip (Tapestry Warden) — warm ember so it reads
+  // as a damage figure, distinct from the blue +1/+1 counter chip that shares the stat cluster.
+  toughnessDamageChip: {
+    backgroundColor: 'rgba(110, 38, 18, 0.94)',
+    borderRadius: 4,
+    border: '1px solid rgba(255, 178, 122, 0.65)',
+    boxShadow: '0 0 6px rgba(255, 140, 70, 0.35)',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 2,
+    color: '#ffb27a',
+    lineHeight: 1,
+    zIndex: 5,
+  } as React.CSSProperties,
   counterBadge: {
     position: 'absolute',
     bottom: 22,
@@ -1699,11 +1713,9 @@ export const styles: Record<string, React.CSSProperties> = {
     fontWeight: 700,
     zIndex: 5,
   } as React.CSSProperties,
-  // Stun counter badge (prevents untapping)
+  // Stun / shield counter chips. Flow items inside `cornerStack` (top-left, above the keyword
+  // icons) — not absolutely positioned, so the keyword stack can't paint over them.
   stunCounterBadge: {
-    position: 'absolute',
-    top: 4,
-    left: 4,
     backgroundColor: 'rgba(100, 40, 20, 0.95)',
     borderRadius: 4,
     border: '1px solid rgba(255, 140, 40, 0.6)',
@@ -1712,15 +1724,8 @@ export const styles: Record<string, React.CSSProperties> = {
     gap: 2,
     color: '#ff9030',
     fontWeight: 700,
-    zIndex: 5,
   } as React.CSSProperties,
-  // Finality counter badge (reanimated permanents — exiled instead of dying)
-  // Offset one slot down the left edge from stunCounterBadge (top: 4): a stunned permanent can
-  // also carry a shield counter, and both need to stay readable at once.
   shieldCounterBadge: {
-    position: 'absolute',
-    top: 32,
-    left: 4,
     backgroundColor: 'rgba(30, 60, 100, 0.95)',
     borderRadius: 4,
     border: '1px solid rgba(120, 180, 255, 0.7)',
@@ -1729,8 +1734,8 @@ export const styles: Record<string, React.CSSProperties> = {
     gap: 2,
     color: '#90c0ff',
     fontWeight: 700,
-    zIndex: 5,
   } as React.CSSProperties,
+  // Finality counter badge (reanimated permanents — exiled instead of dying)
   finalityCounterBadge: {
     position: 'absolute',
     bottom: 34,
@@ -2466,6 +2471,7 @@ const passiveCounterPalette: Record<string, CounterBadgePalette> = {
   HOOFPRINT: { bg: 'rgba(46, 38, 26, 0.95)', border: 'rgba(210, 180, 120, 0.65)', color: '#e2c894', glow: 'rgba(210, 180, 120, 0.5)' },
   INCARNATION: { bg: 'rgba(30, 30, 30, 0.95)', border: 'rgba(230, 230, 230, 0.65)', color: '#f0f0f0', glow: 'rgba(230, 230, 230, 0.5)' },
   MANNEQUIN: { bg: 'rgba(38, 32, 44, 0.95)', border: 'rgba(180, 160, 200, 0.65)', color: '#cfc0dc', glow: 'rgba(180, 160, 200, 0.5)' },
+  AWAKENING: { bg: 'rgba(20, 50, 20, 0.95)', border: 'rgba(110, 200, 90, 0.7)', color: '#a6e08c', glow: 'rgba(110, 200, 90, 0.55)' },
   REV: { bg: 'rgba(60, 30, 15, 0.95)', border: 'rgba(230, 140, 70, 0.7)', color: '#f0b070', glow: 'rgba(230, 140, 70, 0.55)' },
   BLOODSTAIN: { bg: 'rgba(56, 14, 18, 0.95)', border: 'rgba(212, 78, 82, 0.72)', color: '#f0a0a2', glow: 'rgba(212, 78, 82, 0.55)' },
   BLOOD: { bg: 'rgba(70, 10, 14, 0.95)', border: 'rgba(224, 60, 64, 0.75)', color: '#f2908f', glow: 'rgba(224, 60, 64, 0.55)' },
@@ -2473,6 +2479,7 @@ const passiveCounterPalette: Record<string, CounterBadgePalette> = {
   DIVINITY: { bg: 'rgba(48, 38, 70, 0.95)', border: 'rgba(190, 165, 235, 0.75)', color: '#d8c8f5', glow: 'rgba(190, 165, 235, 0.6)' },
   POSSESSION: { bg: 'rgba(45, 20, 60, 0.95)', border: 'rgba(180, 110, 220, 0.7)', color: '#cda0e8', glow: 'rgba(180, 110, 220, 0.55)' },
   LANDMARK: { bg: 'rgba(60, 50, 15, 0.95)', border: 'rgba(220, 190, 80, 0.7)', color: '#e8cf68', glow: 'rgba(220, 190, 80, 0.55)' },
+  LEVEL: { bg: 'rgba(18, 40, 62, 0.95)', border: 'rgba(120, 180, 235, 0.72)', color: '#a8d2f5', glow: 'rgba(120, 180, 235, 0.55)' },
   DREAD: { bg: 'rgba(25, 15, 35, 0.95)', border: 'rgba(120, 90, 160, 0.7)', color: '#b59ad0', glow: 'rgba(120, 90, 160, 0.55)' },
   INCUBATION: { bg: 'rgba(20, 45, 65, 0.95)', border: 'rgba(110, 190, 220, 0.65)', color: '#a0d4e8', glow: 'rgba(110, 190, 220, 0.5)' },
   FELLOWSHIP: { bg: 'rgba(58, 44, 20, 0.95)', border: 'rgba(214, 178, 96, 0.65)', color: '#e8d3a0', glow: 'rgba(214, 178, 96, 0.5)' },
@@ -2495,9 +2502,12 @@ const passiveCounterPalette: Record<string, CounterBadgePalette> = {
   HONE: { bg: 'rgba(36, 42, 50, 0.95)', border: 'rgba(196, 214, 228, 0.8)', color: '#e4eef8', glow: 'rgba(196, 214, 228, 0.65)' },
   STORAGE: { bg: 'rgba(34, 40, 52, 0.95)', border: 'rgba(150, 170, 200, 0.7)', color: '#c8d6ea', glow: 'rgba(150, 170, 200, 0.55)' },
   OIL: { bg: 'rgba(18, 26, 22, 0.95)', border: 'rgba(120, 190, 150, 0.7)', color: '#b8e6c8', glow: 'rgba(120, 190, 150, 0.55)' },
+  PRESSURE: { bg: 'rgba(52, 26, 18, 0.95)', border: 'rgba(230, 120, 70, 0.75)', color: '#f4c0a0', glow: 'rgba(230, 120, 70, 0.55)' },
+  PETRIFICATION: { bg: 'rgba(44, 44, 42, 0.95)', border: 'rgba(170, 168, 160, 0.75)', color: '#d8d6ce', glow: 'rgba(170, 168, 160, 0.55)' },
   HUNGER: { bg: 'rgba(48, 26, 26, 0.95)', border: 'rgba(200, 120, 100, 0.7)', color: '#e8b0a0', glow: 'rgba(200, 120, 100, 0.55)' },
   AGE: { bg: 'rgba(40, 36, 28, 0.95)', border: 'rgba(196, 170, 120, 0.7)', color: '#e6d3a8', glow: 'rgba(196, 170, 120, 0.55)' },
   DOOM: { bg: 'rgba(26, 18, 30, 0.95)', border: 'rgba(150, 100, 170, 0.7)', color: '#c8a0d8', glow: 'rgba(150, 100, 170, 0.55)' },
+  DESPAIR: { bg: 'rgba(20, 20, 28, 0.95)', border: 'rgba(120, 110, 150, 0.7)', color: '#b8b0d0', glow: 'rgba(120, 110, 150, 0.5)' },
   FIRE: { bg: 'rgba(58, 24, 12, 0.95)', border: 'rgba(240, 140, 60, 0.75)', color: '#ffb070', glow: 'rgba(240, 140, 60, 0.6)' },
   CONQUEROR: { bg: 'rgba(50, 42, 18, 0.95)', border: 'rgba(220, 190, 100, 0.7)', color: '#eed890', glow: 'rgba(220, 190, 100, 0.55)' },
   NET: { bg: 'rgba(20, 46, 42, 0.95)', border: 'rgba(110, 190, 175, 0.7)', color: '#a0dccc', glow: 'rgba(110, 190, 175, 0.5)' },
@@ -2562,6 +2572,11 @@ const passiveCounterPalette: Record<string, CounterBadgePalette> = {
   FEEDING: { bg: 'rgba(52, 10, 22, 0.95)', border: 'rgba(210, 70, 110, 0.7)', color: '#f0a8bf' },
   ISOLATION: { bg: 'rgba(38, 44, 54, 0.95)', border: 'rgba(200, 215, 235, 0.7)', color: '#dce6f2', glow: 'rgba(200, 215, 235, 0.5)' },
   CRYSTAL: { bg: 'rgba(18, 40, 62, 0.95)', border: 'rgba(130, 205, 245, 0.75)', color: '#c8ecff', glow: 'rgba(130, 205, 245, 0.5)' },
+  BLAZE: { bg: 'rgba(64, 20, 8, 0.95)', border: 'rgba(250, 110, 50, 0.78)', color: '#fbb890', glow: 'rgba(250, 110, 50, 0.55)' },
+  EON: { bg: 'rgba(10, 30, 60, 0.95)', border: 'rgba(90, 170, 250, 0.78)', color: '#b0d8ff', glow: 'rgba(90, 170, 250, 0.55)' },
+  FILIBUSTER: { bg: 'rgba(22, 34, 58, 0.95)', border: 'rgba(150, 180, 235, 0.75)', color: '#d4e2fb', glow: 'rgba(150, 180, 235, 0.5)' },
+  EYEBALL: { bg: 'rgba(40, 52, 30, 0.95)', border: 'rgba(190, 215, 140, 0.72)', color: '#e2efc6', glow: 'rgba(190, 215, 140, 0.45)' },
+  MANIFESTATION: { bg: 'rgba(36, 26, 60, 0.95)', border: 'rgba(180, 150, 240, 0.7)', color: '#dccbff', glow: 'rgba(180, 150, 240, 0.45)' },
   TRAINING: { bg: 'rgba(48, 40, 22, 0.95)', border: 'rgba(214, 170, 90, 0.7)', color: '#ecd09a' },
   MINUS_ZERO_MINUS_ONE: { bg: 'rgba(60, 20, 20, 0.95)', border: 'rgba(220, 120, 120, 0.7)', color: '#e09c9c' },
   MINUS_ZERO_MINUS_TWO: { bg: 'rgba(60, 20, 20, 0.95)', border: 'rgba(220, 120, 120, 0.7)', color: '#e09c9c' },

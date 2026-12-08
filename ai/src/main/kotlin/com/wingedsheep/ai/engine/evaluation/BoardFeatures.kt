@@ -4,15 +4,20 @@ import com.wingedsheep.engine.mechanics.targeting.UntargetableByRules
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.ai.engine.OpponentAggregate
 import com.wingedsheep.ai.engine.PlaneswalkerThreat
+import com.wingedsheep.ai.engine.isOpponentTo
+import com.wingedsheep.ai.engine.knowledge.TargetPolarity
 import com.wingedsheep.ai.engine.knowledge.CardIntent
 import com.wingedsheep.ai.engine.knowledge.EffectWalker
 import com.wingedsheep.ai.engine.knowledge.IntentTag
 import com.wingedsheep.ai.engine.knowledge.IntentCatalog
 import com.wingedsheep.ai.engine.knowledge.VehicleBody
+import com.wingedsheep.ai.engine.knowledge.SelfAnimation
 import com.wingedsheep.ai.engine.lifePoolsOf
 import com.wingedsheep.ai.engine.sidesFor
 import com.wingedsheep.engine.state.ComponentContainer
+import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.battlefield.chosenSubtype
 import com.wingedsheep.engine.state.permissions.MayPlayPermission
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.battlefield.DamageComponent
@@ -28,7 +33,13 @@ import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.CardsInZonesCantBeTargeted
+import com.wingedsheep.sdk.scripting.StaticAbility
+import com.wingedsheep.sdk.scripting.predicates.StatePredicate
+import com.wingedsheep.sdk.scripting.effects.DealDamageEffect
 import com.wingedsheep.sdk.scripting.effects.DrawCardsEffect
+import com.wingedsheep.sdk.scripting.effects.LoseLifeEffect
+import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 
@@ -54,8 +65,16 @@ object LifeDifferential : BoardFeature {
         }
     }
 
-    private fun sideLifeValue(state: GameState, side: List<EntityId>): Double =
-        state.lifePoolsOf(side).sumOf { lifeValue(it) }
+    private fun sideLifeValue(state: GameState, side: List<EntityId>): Double {
+        if (state.delayedTriggers.isEmpty()) return state.lifePoolsOf(side).sumOf { lifeValue(it) }
+        // A waiting step-based burn or drain is life already spent: the step will come. Pricing it
+        // here is what makes paying to stop one (CR 116.2c — Quenchable Fire's {U}) read as worth
+        // the mana, and what credits the caster with the second half of the spell.
+        // One value per pool (CR 810.4): a shared Two-Headed Giant total owes every teammate's debt.
+        return side.groupBy { state.teamLifeOwnerOf(it) }.entries.sumOf { (owner, members) ->
+            lifeValue(state.lifeTotal(owner) - members.sumOf { pendingDelayedLifeLoss(state, it) })
+        }
+    }
 
     /**
      * Public so a consumer that wants to price *anticipated* life loss can charge it at exactly
@@ -247,6 +266,13 @@ data class CreatureValuation(
      * of a card each one buys. [com.wingedsheep.ai.engine.AiProfile.walkersPricedAsEngines] sets it.
      */
     val walkersAsEngines: Boolean = false,
+    /**
+     * Price an attached Aura that sits on the wrong side of the table for its controller — a curse
+     * on their own permanent, a gift on an opponent's — at [BoardPresence.MISAIMED_AURA_VALUE]
+     * instead of its intent prior. [com.wingedsheep.ai.engine.AiProfile.misaimedAurasAreNoAsset]
+     * sets it.
+     */
+    val misaimedAurasAreNoAsset: Boolean = false,
     /**
      * Price power and toughness by what they do against the table instead of linearly
      * ([StatRelevance]): diminishing returns past a knee, so a 1000/1000 is not worth fifty 20/20s,
@@ -537,11 +563,53 @@ object BoardPresence : BoardFeature {
                     ?: CardIntent.UNKNOWN.staticPriorValue) - CardIntent.UNKNOWN.staticPriorValue)
                     .coerceAtLeast(0.0)
             } else 0.0
-            return (creatureValue(state, projected, entityId, container, creatureValuation, context) + growth + millValue + abilityValue)
+            // [creatureBodyValue] already pays for one exalted instance through the keyword.
+            val extraExalted = (exaltedInstances(projected, entityId, container, card) - 1).coerceAtLeast(0)
+            val blocksAnyNumber = intents.isEnabled && !container.has<FaceDownComponent>() &&
+                !projected.hasLostAllAbilities(entityId) && intents.blocksAnyNumber(card.name)
+            return (creatureValue(state, projected, entityId, container, creatureValuation, context, blocksAnyNumber) + growth + millValue + abilityValue +
+                extraExalted * EXALTED_INSTANCE_VALUE)
                 .coerceAtLeast(0.1)
         }
 
-        // Non-creature permanents
+        // Exalted pays off on any permanent type (Cathedral of War, Angelic Benediction): each
+        // instance is a +1/+1 for a lone attacker every turn, on top of what the permanent is.
+        return nonCreatureValue(state, projected, entityId, container, card, intents, creatureValuation) +
+            exaltedInstances(projected, entityId, container, card) * EXALTED_INSTANCE_VALUE
+    }
+
+    /**
+     * How many exalted triggers [entityId] carries (CR 702.83b — each instance triggers separately),
+     * counted the way the engine counts them: the printed keyword unless all abilities are lost,
+     * plus one per exalted counter, and one when the keyword is only granted by a static.
+     */
+    internal fun exaltedInstances(
+        projected: ProjectedState,
+        entityId: EntityId,
+        container: ComponentContainer,
+        card: CardComponent,
+    ): Int {
+        if (!projected.hasKeyword(entityId, Keyword.EXALTED)) return 0
+        val counters = container.get<CountersComponent>()?.getCount(CounterType.EXALTED) ?: 0
+        val printed = if (Keyword.EXALTED in card.baseKeywords && !projected.hasLostAllAbilities(entityId)) 1 else 0
+        return maxOf(printed + counters, 1)
+    }
+
+    /**
+     * One exalted instance: +1/+1 until end of turn to a creature that attacks alone, every turn —
+     * a little under vigilance's 0.8, about provoke's worth.
+     */
+    internal const val EXALTED_INSTANCE_VALUE = 0.5
+
+    private fun nonCreatureValue(
+        state: GameState,
+        projected: ProjectedState,
+        entityId: EntityId,
+        container: ComponentContainer,
+        card: CardComponent,
+        intents: IntentCatalog,
+        creatureValuation: CreatureValuation,
+    ): Double {
         if (card.isLand) {
             return if (container.has<TappedComponent>()) LAND_TAPPED else LAND_UNTAPPED
         }
@@ -553,7 +621,7 @@ object BoardPresence : BoardFeature {
         // max keeps both, and guarantees no permanent is ever valued lower than it was before
         // Phase 6 — so a position the AI played correctly on the old numbers still scores at least
         // as well.
-        val prior = priorValue(projected, entityId, container, card, intents, creatureValuation.entryTriggersAreSpent)
+        val prior = priorValue(state, projected, entityId, container, card, intents, creatureValuation.entryTriggersAreSpent)
 
         // Planeswalkers: the flat 4.0 priced a fresh Jace and a Jace at 1 loyalty identically.
         // Loyalty is both the walker's life total and its remaining activations, so it is the one
@@ -577,7 +645,8 @@ object BoardPresence : BoardFeature {
         }
 
         // Auras/equipment attached to something are valuable
-        if (container.has<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()) {
+        container.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.let { attached ->
+            if (creatureValuation.misaimedAurasAreNoAsset && isMisaimedAura(state, projected, entityId, attached.targetId, card, intents)) return MISAIMED_AURA_VALUE
             return maxOf(1.5, prior)
         }
 
@@ -599,8 +668,49 @@ object BoardPresence : BoardFeature {
             alternativeCrewReady = alternativeCrewReady(state, projected, entityId, container, card, intents, controller),
         )
         if (vehicle != null) return maxOf(0.5, vehicle + abilityOverBaseline(prior))
+        // A permanent that animates itself under a condition (Rusted Relic, Warden of the Wall) and
+        // isn't a creature right now: a share of the creature it becomes ([SelfAnimation]). Once
+        // the condition holds the projection makes it a creature, priced above.
+        val animated = if (!intents.isEnabled || container.has<FaceDownComponent>() || projected.hasLostAllAbilities(entityId)) null
+        else intents.definition(card.name)?.let(SelfAnimation::body)
+        if (animated != null) {
+            val body = animated.share * creatureBodyValue(
+                animated.power, animated.toughness, emptySet(), diminishingReturns = true,
+            ).coerceAtLeast(0.0)
+            return maxOf(0.5, body + abilityOverBaseline(prior))
+        }
         return maxOf(0.5, prior)
     }
+
+    /**
+     * Whether the Aura [auraId] sits on the wrong side of the table for its controller: a curse
+     * (Stay Hidden, Stay Silent's tap-and-lock) on a permanent of their own side, or a gift on an
+     * opponent's. Its intent prior prices what it does to the *right* host — a lock on our own
+     * creature is not "repeatable removal", and scoring it as such made casting one on our own
+     * Spyglass Siren look like a 4-point gain when the only opposing creature had ward.
+     *
+     * False for an Aura whose reading turns on its host or cannot be read
+     * ([IntentCatalog.auraHostPolarity]), and whenever a controller is unknown.
+     */
+    private fun isMisaimedAura(
+        state: GameState,
+        projected: ProjectedState,
+        auraId: EntityId,
+        hostId: EntityId,
+        card: CardComponent,
+        intents: IntentCatalog,
+    ): Boolean {
+        if (!intents.isEnabled || !card.isAura) return false
+        val polarity = intents.auraHostPolarity(card.name)
+        if (polarity != TargetPolarity.HARMFUL && polarity != TargetPolarity.BENEFICIAL) return false
+        val controller = projected.getController(auraId) ?: return false
+        val hostController = projected.getController(hostId) ?: return false
+        val sameSide = hostController == controller || hostController in state.teamOf(controller)
+        return if (polarity == TargetPolarity.HARMFUL) sameSide else state.isOpponentTo(hostController, controller)
+    }
+
+    /** An Aura doing its work on the wrong side of the table ([isMisaimedAura]) is no asset. */
+    internal const val MISAIMED_AURA_VALUE = 0.1
 
     /**
      * Whether [controller] could crew the Vehicle [vehicleId] through its alternative crew cost right
@@ -675,6 +785,7 @@ object BoardPresence : BoardFeature {
      * make it outrank every other unreadable permanent for no reason at all.
      */
     private fun priorValue(
+        state: GameState,
         projected: ProjectedState,
         entityId: EntityId,
         container: ComponentContainer,
@@ -686,7 +797,7 @@ object BoardPresence : BoardFeature {
         if (inForce.isEmpty()) return 0.0
         val unreadable = CardIntent.UNKNOWN.staticPriorValue
         return unreadable + inForce.sumOf {
-            (intentValue(projected, entityId, it) - unreadable).coerceAtLeast(0.0)
+            (intentValue(state, projected, entityId, it, intents) - unreadable).coerceAtLeast(0.0)
         }
     }
 
@@ -700,14 +811,54 @@ object BoardPresence : BoardFeature {
      * which is a little over half the rate [creatureValue] itself pays for toughness.
      */
     private fun intentValue(
+        state: GameState,
         projected: ProjectedState,
         entityId: EntityId,
         intent: CardIntent,
+        intents: IntentCatalog,
     ): Double {
         if (intent.anthemBonus <= 0) return intent.staticPriorValue
         val controller = projected.getController(entityId) ?: return intent.staticPriorValue
-        val pumped = projected.getBattlefieldControlledBy(controller).count { projected.isCreature(it) }
-        return intentValue(intent, pumped)
+        return intentValue(intent, anthemReach(state, projected, controller, entityId, intent, intents))
+    }
+
+    /**
+     * How many creatures [intent]'s anthem pumps for [controller]: those its
+     * [CardIntent.anthemFilter] matches ("each creature you control with a level counter on it",
+     * "other Merfolk you control"), not simply every creature they have. [sourceId] is the anthem
+     * itself, or null while it is still a spell — an "other" lord does not pump itself either way.
+     *
+     * Falls back to every creature [controller] has when there is no filter to read, no
+     * predicate evaluator to read it with (a catalog without a registry), or a chosen-type filter
+     * on a spell that has not chosen its type yet.
+     */
+    private fun anthemReach(
+        state: GameState,
+        projected: ProjectedState,
+        controller: EntityId,
+        sourceId: EntityId?,
+        intent: CardIntent,
+        intents: IntentCatalog,
+    ): Int {
+        val creatures = projected.getBattlefieldControlledBy(controller).filter { projected.isCreature(it) }
+        val group = intent.anthemFilter ?: return creatures.size
+        val predicates = intents.predicates ?: return creatures.size
+        // A chosen-type lord (Vanquisher's Banner) names its tribe on entry, so the filter alone
+        // matches every creature. On the battlefield the choice is read off the source, as the
+        // engine's layer resolver does — no choice yet pumps nothing. A spell has not chosen yet,
+        // so it keeps the every-creature reading.
+        val chosenType = if (group.chosenSubtypeKey != null) {
+            sourceId ?: return creatures.size
+            state.getEntity(sourceId)?.chosenSubtype() ?: return 0
+        } else {
+            null
+        }
+        val context = PredicateContext(controllerId = controller, sourceId = sourceId)
+        return creatures.count { id ->
+            !(group.excludeSelf && id == sourceId) &&
+                (chosenType == null || projected.getSubtypes(id).any { it.equals(chosenType, ignoreCase = true) }) &&
+                predicates.matches(state, projected, id, group.baseFilter, context)
+        }
     }
 
     /**
@@ -741,6 +892,7 @@ object BoardPresence : BoardFeature {
      * @param casterId whose board the spell would join — the anthem term's creature count.
      */
     internal fun spellValue(
+        state: GameState,
         projected: ProjectedState,
         card: CardComponent,
         casterId: EntityId,
@@ -758,7 +910,7 @@ object BoardPresence : BoardFeature {
         }
 
         val intent = intents.forName(card.name) ?: return null
-        val pumped = projected.getBattlefieldControlledBy(casterId).count { projected.isCreature(it) }
+        val pumped = if (intent.anthemBonus > 0) anthemReach(state, projected, casterId, null, intent, intents) else 0
         // One card, one reading — [priorValue]'s "baseline plus what each reading adds over it"
         // collapses to a max when there is a single intent, and a Room is not castable as one spell.
         val prior = maxOf(CardIntent.UNKNOWN.staticPriorValue, intentValue(intent, pumped))
@@ -780,6 +932,23 @@ object BoardPresence : BoardFeature {
 
     /** Board value of one point of P/T an anthem hands to one creature. */
     private const val ANTHEM_VALUE_PER_STAT = 0.25
+
+    /**
+     * Board value of a permanent's lock on targeting *itself* — "this creature can't be the target
+     * of black or red spells your opponents control" (Fiendslayer Paladin): a slice of hexproof that
+     * shuts out some of the opponent's removal, priced like a single colour's
+     * [UntargetableByRules.COLOR_SOURCE_KEYWORDS].
+     */
+    internal const val SELF_TARGET_LOCK_VALUE = 0.3
+
+    /**
+     * Whether [static] is a [CardsInZonesCantBeTargeted] lock over the battlefield that covers only
+     * the permanent holding it ([StatePredicate.IsSource]) — part of that creature's body, like
+     * hexproof, rather than a rule about the board (Tomik's lands, Display of Dominance).
+     */
+    fun isSelfTargetLock(static: StaticAbility): Boolean =
+        static is CardsInZonesCantBeTargeted && Zone.BATTLEFIELD in static.zones &&
+            static.filter.anyOf.isEmpty() && StatePredicate.IsSource in static.filter.statePredicates
 
     /** Board value of one loyalty counter. Only reached with card knowledge on. */
     internal const val LOYALTY_VALUE = 0.8
@@ -856,6 +1025,8 @@ object BoardPresence : BoardFeature {
         if (Keyword.LIFELINK.name in keywords) value += 0.5 + power * 0.3
         if (Keyword.VIGILANCE.name in keywords) value += 0.8  // attacks without cost
         if (Keyword.PROVOKE.name in keywords) value += 0.5
+        // Exalted: one instance's +1/+1 to a lone attacker each turn ([permanentValue] adds the rest).
+        if (Keyword.EXALTED.name in keywords) value += EXALTED_INSTANCE_VALUE
         // Afflict: every block costs the defender life (CR 702.130a), a tax on blocking it.
         if (Keyword.AFFLICT.name in keywords) value += 0.6
         // Ingest: every hit exiles the damaged player's top card (CR 702.115a) — a little mill,
@@ -886,6 +1057,8 @@ object BoardPresence : BoardFeature {
         container: ComponentContainer,
         valuation: CreatureValuation = CreatureValuation.LEGACY,
         statContext: StatContext? = null,
+        /** "Can block any number of creatures" — read off the card script, see [IntentCatalog.blocksAnyNumber]. */
+        blocksAnyNumber: Boolean = false,
     ): Double {
         val power = projected.getPower(entityId) ?: 0
         val toughness = projected.getToughness(entityId) ?: 0
@@ -910,9 +1083,11 @@ object BoardPresence : BoardFeature {
         // Everything that is a property of the card's own body — stats, keywords, DEFENDER — is
         // [creatureBodyValue]; everything below is a property of this permanent in this position.
         var value = creatureBodyValue(strikingPower, toughness, keywords, settledPower, settledToughness, statContext)
+        if (projected.getStaticAbilities(entityId).any(::isSelfTargetLock)) value += SELF_TARGET_LOCK_VALUE
 
         if (!projected.cantBlock(entityId)) {
-            value += extraBlockingValue(projected.getAdditionalBlockCount(entityId))
+            // "Can block any number of creatures" (Palace Guard) is the capped extra block.
+            value += extraBlockingValue(if (blocksAnyNumber) ANY_NUMBER_EXTRA_BLOCKS else projected.getAdditionalBlockCount(entityId))
         }
 
 
@@ -977,7 +1152,10 @@ object BoardPresence : BoardFeature {
         return value.coerceAtLeast(0.1)
     }
 
-    internal fun extraBlockingValue(count: Int): Double = count.coerceIn(0, 3) * 0.4
+    internal fun extraBlockingValue(count: Int): Double = count.coerceIn(0, ANY_NUMBER_EXTRA_BLOCKS) * 0.4
+
+    /** The extra blocks "can block any number of creatures" is priced as — [extraBlockingValue]'s cap. */
+    const val ANY_NUMBER_EXTRA_BLOCKS = 3
 
     /** What a land is worth on the battlefield. Historical constants; [landSequencing] refines them. */
     internal const val LAND_UNTAPPED = 0.6
@@ -1923,3 +2101,27 @@ class OneShotMana(private val intents: IntentCatalog) : BoardFeature {
         }
     }
 }
+
+/**
+ * Life [playerId] is already owed to a waiting step-based delayed trigger — "it deals an additional
+ * 3 damage to that player at the beginning of your next upkeep" (Quenchable Fire), "that player
+ * loses 1 life at the beginning of their next draw step" (Nafs Asp). Fixed amounts only, aimed at
+ * the player by a baked id or as the player the trigger fires for. An event-based one may never fire,
+ * so it is not counted.
+ */
+internal fun pendingDelayedLifeLoss(state: GameState, playerId: EntityId): Int =
+    state.delayedTriggers.sumOf { delayed ->
+        if (delayed.fireAtStep == null) return@sumOf 0
+        fun aimsAtPlayer(target: EffectTarget): Boolean = when (target) {
+            is EffectTarget.SpecificEntity -> target.entityId == playerId
+            EffectTarget.PlayerRef(Player.TriggeringPlayer) -> delayed.fireOnPlayerId == playerId
+            else -> false
+        }
+        EffectWalker.payoffLeaves(delayed.effect).sumOf { leaf ->
+            when (leaf) {
+                is DealDamageEffect -> if (aimsAtPlayer(leaf.target)) (leaf.amount as? DynamicAmount.Fixed)?.amount ?: 0 else 0
+                is LoseLifeEffect -> if (aimsAtPlayer(leaf.target)) (leaf.amount as? DynamicAmount.Fixed)?.amount ?: 0 else 0
+                else -> 0
+            }
+        }
+    }

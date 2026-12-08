@@ -248,11 +248,15 @@ class ObjectTriggerSubject internal constructor(
     /**
      * "blocks". [attackerFilter] constrains the blocked attacker ("blocks a creature with flying");
      * [minBlockedAttackers] is "blocks two or more creatures" (Lairwatch Giant), a single trigger
-     * per combat. Both are [Triggers.self]-only — the detector's shared branch can't honour them.
+     * per combat, [Triggers.self]-only. With [attackerFilter] the trigger fires once **per matching
+     * blocked attacker**, with that attacker as the triggering entity ("that creature") — under
+     * [Triggers.self] (Skystinger) or [Triggers.attached] ("whenever equipped creature blocks a
+     * creature, that creature doesn't untap…", Shield of the Righteous; pass
+     * `GameObjectFilter.Creature` for "a creature").
      */
     fun blocks(attackerFilter: GameObjectFilter? = null, minBlockedAttackers: Int = 1): TriggerSpec {
-        require(attackerFilter == null || binding == TriggerBinding.SELF) {
-            "attackerFilter is only supported with TriggerBinding.SELF"
+        require(attackerFilter == null || binding == TriggerBinding.SELF || binding == TriggerBinding.ATTACHED) {
+            "attackerFilter is only supported with TriggerBinding.SELF or TriggerBinding.ATTACHED"
         }
         require(minBlockedAttackers >= 1) { "minBlockedAttackers must be at least 1" }
         require(minBlockedAttackers == 1 || binding == TriggerBinding.SELF) {
@@ -307,7 +311,9 @@ class ObjectTriggerSubject internal constructor(
      * "deals damage [to [to]]". [batch] is the "one or more" template (CR 603.2c): on an observer
      * ([TriggerBinding.ANY]) "one or more … are dealt damage", on [self] "this deals damage to one
      * or more creatures" (Briarbridge Patrol) — once per batch, not per recipient; [requireExcess]
-     * is "excess damage". Combat damage is [dealsCombatDamage].
+     * is "excess damage"; [perInstruction] fires once per damage instruction ("whenever an
+     * instant or sorcery spell you control deals damage", Blaze Commando). Combat damage is
+     * [dealsCombatDamage].
      */
     fun dealsDamage(
         to: Recipient = Recipient.Any,
@@ -315,6 +321,7 @@ class ObjectTriggerSubject internal constructor(
         requireExcess: Boolean = false,
         batch: Boolean = false,
         requires: Set<DamagePredicate> = emptySet(),
+        perInstruction: Boolean = false,
     ): TriggerSpec = spec(
         DealsDamageEvent(
             damageType = damageType,
@@ -323,6 +330,7 @@ class ObjectTriggerSubject internal constructor(
             requires = requires,
             requireExcess = requireExcess,
             batch = batch,
+            perInstruction = perInstruction,
         )
     )
 
@@ -343,19 +351,21 @@ class ObjectTriggerSubject internal constructor(
      * Obliterator). Under [Triggers.a] / [Triggers.another] the subject filter picks the damaged
      * permanent, which becomes the triggering entity ("whenever a creature an opponent controls
      * with a bounty counter on it is dealt damage, destroy it"); that observer form takes no [by].
+     * [damageType] keeps only combat or noncombat damage — "whenever this is dealt combat damage"
+     * (Wall of Essence) is `isDealtDamage(damageType = DamageType.Combat)`.
      */
-    fun isDealtDamage(by: GameObjectFilter? = null): TriggerSpec {
+    fun isDealtDamage(by: GameObjectFilter? = null, damageType: DamageType = DamageType.Any): TriggerSpec {
         if (binding == TriggerBinding.ANY || binding == TriggerBinding.OTHER) {
             require(by == null) {
                 "Triggers.a/another(…).isDealtDamage() can't filter the damage source"
             }
-            return spec(DamageReceivedEvent(recipient = filterOrAny))
+            return spec(DamageReceivedEvent(recipient = filterOrAny, damageType = damageType))
         }
         unfiltered("isDealtDamage")
         require(by == null || binding == TriggerBinding.SELF) {
             "Triggers.attached.isDealtDamage() can't filter the damage source"
         }
-        return spec(DamageReceivedEvent(source = by))
+        return spec(DamageReceivedEvent(source = by, damageType = damageType))
     }
 
     /**
@@ -389,10 +399,12 @@ class ObjectTriggerSubject internal constructor(
     fun becomesUntapped(): TriggerSpec = spec(UntapEvent(filter = filter))
 
     /**
-     * "Whenever you tap this land for mana" — a *non-mana* rider on the land's own mana ability
-     * (Forbidden Orchard). It fires however the land was tapped to pay (manual activation or
-     * auto-pay) and goes on the stack, so it may target. A rider that *adds* mana is a triggered
-     * mana ability (CR 605.1b) — author that as `AdditionalManaOnSourceTap`.
+     * "Whenever you tap this land / creature for mana" — a *non-mana* rider on the permanent's own
+     * {T} mana ability (Forbidden Orchard, Zhur-Taa Druid). Under [Triggers.self] it names no
+     * permanent type: the source is the permanent, whatever it is. It fires however the permanent
+     * was tapped to pay (manual activation or auto-pay) and goes on the stack, so it may target.
+     * A rider that *adds* mana is a triggered mana ability (CR 605.1b) — author that as
+     * `AdditionalManaOnSourceTap`.
      *
      * Under [Triggers.attached] it is "Whenever enchanted / fortified land is tapped for mana"
      * (C.A.M.P.) — by *any* player, since the passive voice names no tapper. The resolving effect
@@ -402,8 +414,12 @@ class ObjectTriggerSubject internal constructor(
     fun tappedForMana(): TriggerSpec {
         only("tappedForMana", TriggerBinding.SELF, TriggerBinding.ATTACHED)
         unfiltered("tappedForMana")
-        val tapper = if (binding == TriggerBinding.ATTACHED) Player.Each else Player.You
-        return spec(PermanentTappedForMana(player = tapper, permanentFilter = GameObjectFilter.Land))
+        // ATTACHED is "enchanted / fortified land"; SELF is this permanent, land or not.
+        return if (binding == TriggerBinding.ATTACHED) {
+            spec(PermanentTappedForMana(player = Player.Each, permanentFilter = GameObjectFilter.Land))
+        } else {
+            spec(PermanentTappedForMana(player = Player.You, permanentFilter = null))
+        }
     }
 
     /**
@@ -533,13 +549,15 @@ class ObjectTriggerSubject internal constructor(
      * "one or more [type] counters are removed from" it. [lastRemoved] is "when the last [type]
      * counter is removed" (CR 310.12b and the other countdown mechanics); [byDamagePrevention] is a
      * removal made to prevent damage; [by] is the player who must have removed them ("when **you**
-     * remove the last intervention counter").
+     * remove the last intervention counter"); [perCounter] is "whenever **a** [type] counter is
+     * removed" — once per counter (Protean Hydra), see [CountersRemovedEvent.perCounter].
      */
     fun losesCounters(
         type: CounterType? = null,
         lastRemoved: Boolean = false,
         byDamagePrevention: Boolean = false,
         by: Player? = null,
+        perCounter: Boolean = false,
     ): TriggerSpec = spec(
         CountersRemovedEvent(
             counterType = type,
@@ -547,6 +565,7 @@ class ObjectTriggerSubject internal constructor(
             lastRemoved = lastRemoved,
             byDamagePrevention = byDamagePrevention,
             removedBy = by,
+            perCounter = perCounter,
         )
     )
 
@@ -841,10 +860,22 @@ class BatchTriggerSubject internal constructor(
      * [perSourceController] fires once per player controlling matching creatures that hit you,
      * binding that player as `Player.TriggeringPlayer` — "whenever one or more creatures an
      * opponent controls deal combat damage to you, that opponent …" (Norn's Decree).
+     *
+     * [orPlaneswalkersYouControl] — "… to you or a planeswalker you control": one firing for you
+     * and one for each planeswalker you control dealt combat damage (Vengeful Pharaoh).
      */
-    fun dealCombatDamageToYou(perSourceController: Boolean = false): TriggerSpec {
+    fun dealCombatDamageToYou(
+        perSourceController: Boolean = false,
+        orPlaneswalkersYouControl: Boolean = false,
+    ): TriggerSpec {
         noOther("dealCombatDamageToYou")
-        return spec(OneOrMoreDealCombatDamageToYouEvent(sourceFilter = filter, perSourceController = perSourceController))
+        return spec(
+            OneOrMoreDealCombatDamageToYouEvent(
+                sourceFilter = filter,
+                perSourceController = perSourceController,
+                orPlaneswalkersYouControl = orPlaneswalkersYouControl,
+            )
+        )
     }
 
     /**

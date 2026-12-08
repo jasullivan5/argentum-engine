@@ -16,9 +16,12 @@ import com.wingedsheep.sdk.scripting.events.SpellCastPredicate
 import com.wingedsheep.sdk.scripting.predicates.StatePredicate
 import com.wingedsheep.sdk.scripting.effects.CardSource
 import com.wingedsheep.sdk.scripting.effects.ChooseActionEffect
+import com.wingedsheep.sdk.scripting.effects.MoveToZoneEffect
 import com.wingedsheep.sdk.scripting.effects.GatherCardsEffect
 import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import java.lang.reflect.Modifier
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -133,9 +136,39 @@ object GraveyardSynergy {
             if (node is com.wingedsheep.sdk.scripting.MayCastSelfFromZones && node.costModification != null) {
                 return visitFields(node.copy(costModification = null))
             }
+            // "The number of creature cards in all graveyards" (Lhurgoyf, Nighthowler, Cruel Somnophage)
+            // grows with our own graveyard as much as anyone's; the `player = You` count is read by the
+            // zone-field walk below.
+            if (node is DynamicAmount.Count && node.zone == Zone.GRAVEYARD && node.player == Player.Each) return true
+            // "When this is put into a graveyard from anywhere" (Emrakul, the Aeons Torn, Kozilek,
+            // Butcher of Truth) functions from the graveyard only to see the card arrive there: it
+            // uses no card waiting in it. The effect it fires is still read below.
+            if (node is com.wingedsheep.sdk.scripting.TriggeredAbility && node.activeZones == setOf(Zone.GRAVEYARD) &&
+                node.binding == com.wingedsheep.sdk.scripting.TriggerBinding.SELF &&
+                (node.trigger as? EventPattern.ZoneChangeEvent)?.to == Zone.GRAVEYARD
+            ) {
+                return visitFields(node.copy(activeZones = setOf(Zone.BATTLEFIELD)))
+            }
+            // "Shuffle your graveyard into your library" (Feldon's Cane, the Eldrazi titans'
+            // trigger): a refill that staves off decking, not a graveyard put to use — whatever
+            // else the same composite does is still read.
+            if (node is com.wingedsheep.sdk.scripting.effects.CompositeEffect) {
+                val refilled = CardIntentAnalyzer.refilledOwnGraveyards(node.effects)
+                if (refilled.isNotEmpty()) {
+                    return visitFields(node.copy(effects = node.effects.filterNot {
+                        (it is GatherCardsEffect && it.storeAs in refilled) ||
+                            (it is com.wingedsheep.sdk.scripting.effects.MoveCollectionEffect && it.from in refilled)
+                    }))
+                }
+            }
             // A destination fills a graveyard; it never consumes that resource.
             if (node is com.wingedsheep.sdk.scripting.effects.CardDestination) return false
             if (node is ChooseActionEffect && isTutorWithGraveyardFallback(node)) return false
+            // "When this Aura is put into a graveyard from the battlefield, return it to its owner's
+            // hand" (Glistening Oil): the card only brings itself back, so no other card in the
+            // graveyard is used. An ability it can use from there (Reassembling Skeleton) is still read
+            // off the ability's own zone.
+            if (node is MoveToZoneEffect && node.target == EffectTarget.Self && node.fromZone == Zone.GRAVEYARD) return false
             // A target only our own graveyard can fill — "exile up to one target nonland card of each
             // card type from your graveyard … cast the copies" (Uldaros Theorix), "exile X target
             // creature cards from your graveyard" (Hour of Eternity) — names a graveyard card to use.

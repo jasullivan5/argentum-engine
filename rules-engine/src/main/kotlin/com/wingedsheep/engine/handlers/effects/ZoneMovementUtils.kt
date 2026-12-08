@@ -12,6 +12,7 @@ import com.wingedsheep.engine.core.GameEvent as EngineGameEvent
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.replacement.PendingReplacementRider
+import com.wingedsheep.sdk.scripting.CardsInZonesCantBeTargeted
 import com.wingedsheep.sdk.scripting.RegenerateInsteadOfDestruction
 import com.wingedsheep.sdk.scripting.ReplaceDestructionWith
 import com.wingedsheep.engine.registry.CardRegistry
@@ -61,6 +62,7 @@ import com.wingedsheep.engine.state.components.identity.MorphDataComponent
 import com.wingedsheep.engine.state.components.identity.RevealedToComponent
 import com.wingedsheep.engine.state.components.identity.TokenComponent
 import com.wingedsheep.engine.mechanics.MadnessGrants
+import com.wingedsheep.engine.mechanics.layers.ActiveFloatingEffect
 import com.wingedsheep.engine.mechanics.layers.SerializableModification
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.ManaCost
@@ -91,9 +93,9 @@ import com.wingedsheep.sdk.scripting.predicates.evaluateWith
  *        card should be linked to this source permanent's `LinkedExileComponent` after the move
  *        — set by a [RedirectZoneChange] with `linkToSource = true` (Valgavoth, Terror Eater).
  *        Each mover applies the link via [ZoneMovementUtils.linkExiledToSource].
- * @param shuffleIntoLibrary When true (and [destinationZone] is [Zone.LIBRARY]), the card is
- *        shuffled into its owner's library rather than placed on top — Darksteel Colossus /
- *        Progenitus. Movers translate this into [LibraryPlacement.Shuffled].
+ * @param libraryPlacement Where a redirect into [Zone.LIBRARY] puts the card, or null for the
+ *        mover's own placement: [LibraryPlacement.Shuffled] for Darksteel Colossus / Progenitus,
+ *        [LibraryPlacement.Bottom] for Nissa's Chosen. Read through [libraryPlacementFor].
  * @param reveal When true, the card is revealed as it is redirected (informational — the shuffle
  *        destination is otherwise hidden). Darksteel Colossus / Progenitus.
  * @param riderTiming Whether [additionalEffect] runs inline as part of the replacement or as a
@@ -105,10 +107,29 @@ data class ZoneChangeRedirectResult(
     val effectControllerId: EntityId? = null,
     val effectSourceId: EntityId? = null,
     val linkSourceId: EntityId? = null,
-    val shuffleIntoLibrary: Boolean = false,
+    val libraryPlacement: LibraryPlacement? = null,
     val reveal: Boolean = false,
     val riderTiming: ReplacementRiderTiming = ReplacementRiderTiming.WITH_REPLACEMENT
-)
+) {
+    /** The redirect's library placement when it sends the card to [zone]'s library, else null. */
+    fun libraryPlacementFor(zone: Zone): LibraryPlacement? =
+        libraryPlacement?.takeIf { zone == Zone.LIBRARY && destinationZone == Zone.LIBRARY }
+
+    companion object {
+        /** The engine placement a [RedirectZoneChange.placement] names (null = the mover's own). */
+        fun libraryPlacementOf(placement: com.wingedsheep.sdk.scripting.effects.ZonePlacement): LibraryPlacement? =
+            when (placement) {
+                com.wingedsheep.sdk.scripting.effects.ZonePlacement.Bottom -> LibraryPlacement.Bottom
+                com.wingedsheep.sdk.scripting.effects.ZonePlacement.Shuffled -> LibraryPlacement.Shuffled
+                com.wingedsheep.sdk.scripting.effects.ZonePlacement.Default -> null
+                // Rejected by RedirectZoneChange's init; listed so a new value can't silently mean "top".
+                com.wingedsheep.sdk.scripting.effects.ZonePlacement.Top,
+                com.wingedsheep.sdk.scripting.effects.ZonePlacement.Tapped,
+                com.wingedsheep.sdk.scripting.effects.ZonePlacement.TappedAndAttacking ->
+                    error("RedirectZoneChange cannot place a card $placement")
+            }
+    }
+}
 
 /**
  * Utility functions for zone transitions: moving permanents between zones,
@@ -370,12 +391,23 @@ object ZoneMovementUtils {
      * Effects that exclusively target the leaving entity are removed entirely.
      */
     fun removeFloatingEffectsTargeting(state: GameState, entityId: EntityId): GameState {
-        val updatedEffects = state.floatingEffects.mapNotNull { floatingEffect ->
+        val updatedEffects = state.floatingEffects.mapNotNull { original ->
+            val floatingEffect = unpinIdentityTests(original, entityId)
             val modification = floatingEffect.effect.modification
             // The named attacker is a permanent reference too: a returned card is a new object.
             if (modification is SerializableModification.MustBlockSpecificAttacker &&
                 modification.attackerId == entityId) {
                 return@mapNotNull null
+            }
+            // A group's pinned "other than that creature" names that object only: returned, it is a
+            // new object the group covers again (Mark for Death's target blinked back can't block).
+            val group = floatingEffect.effect.dynamicGroupFilter
+            if (group != null && entityId in group.excludedEntities) {
+                return@mapNotNull floatingEffect.copy(
+                    effect = floatingEffect.effect.copy(
+                        dynamicGroupFilter = group.copy(excludedEntities = group.excludedEntities - entityId)
+                    )
+                )
             }
             if (entityId !in floatingEffect.effect.affectedEntities) {
                 floatingEffect
@@ -396,6 +428,48 @@ object ZoneMovementUtils {
         } else {
             state.copy(floatingEffects = updatedEffects)
         }
+    }
+
+    /**
+     * A player-held targeting lock pinned to the leaving object at resolution — Vines of
+     * Vastwood's "spells and abilities your opponents control can't target that creature this
+     * turn" — names that object only (CR 400.7): returned, it is a new object the lock never saw.
+     * A lock whose filter can now match nothing is dropped, so it stops showing on its holder.
+     */
+    fun unpinPlayerTargetLocks(state: GameState, entityId: EntityId): GameState {
+        if (state.grantedStaticAbilities.none { it.ability is CardsInZonesCantBeTargeted }) return state
+        var changed = false
+        val updated = state.grantedStaticAbilities.mapNotNull { grant ->
+            val lock = grant.ability as? CardsInZonesCantBeTargeted ?: return@mapNotNull grant
+            if (grant.entityId !in state.turnOrder) return@mapNotNull grant
+            val filter = ResolutionFilterBaker.unpin(lock.filter, entityId)
+            if (filter == lock.filter) return@mapNotNull grant
+            changed = true
+            if (filter.statePredicates.any { it == StatePredicate.Or(emptyList()) }) null
+            else grant.copy(ability = lock.copy(filter = filter))
+        }
+        return if (changed) state.copy(grantedStaticAbilities = updated) else state
+    }
+
+    /**
+     * A lasting filter's identity test pinned to the leaving object at resolution
+     * ([ResolutionFilterBaker.unpin]) — Terrifying Presence's "creatures other than target
+     * creature" shield, an `otherThan(target)` group restriction — names that object only.
+     */
+    private fun unpinIdentityTests(effect: ActiveFloatingEffect, entityId: EntityId): ActiveFloatingEffect {
+        fun unpin(filter: GameObjectFilter) = ResolutionFilterBaker.unpin(filter, entityId)
+        val group = effect.effect.dynamicGroupFilter
+        val newGroup = group?.let { g -> unpin(g.baseFilter).let { if (it == g.baseFilter) g else g.copy(baseFilter = it) } }
+        val modification = when (val m = effect.effect.modification) {
+            is SerializableModification.PreventCombatDamageFromGroup -> m.copy(filter = unpin(m.filter))
+            is SerializableModification.PreventAllDamageFromGroup -> m.copy(filter = unpin(m.filter))
+            is SerializableModification.PreventNextDamageFromMatching -> m.copy(filter = unpin(m.filter))
+            is SerializableModification.PreventAllDamageTo -> m.copy(sourceFilter = m.sourceFilter?.let(::unpin))
+            is SerializableModification.PreventAllDamageToGroup -> m.copy(sourceFilter = m.sourceFilter?.let(::unpin))
+            else -> m
+        }
+        if (newGroup === group && modification == effect.effect.modification) return effect
+        return effect.copy(effect = effect.effect.copy(dynamicGroupFilter = newGroup, modification = modification))
     }
 
     /**
@@ -472,7 +546,11 @@ object ZoneMovementUtils {
      * deliberately left intact so the live `aurasByTarget` index still surfaces ATTACHED-binding
      * "when equipped creature dies/leaves" triggers (e.g. Forebears Blade) during detection.
      */
-    fun markAttachmentsHostLeft(state: GameState, leavingHostId: EntityId): GameState {
+    fun markAttachmentsHostLeft(
+        state: GameState,
+        leavingHostId: EntityId,
+        hostSnapshot: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null,
+    ): GameState {
         val attachedIds = state.getEntity(leavingHostId)
             ?.get<AttachmentsComponent>()?.attachedIds ?: return state
         var newState = state
@@ -482,7 +560,7 @@ object ZoneMovementUtils {
             // detached by an earlier step in the same batch must not be dragged off.
             if (attachment.get<AttachedToComponent>()?.targetId != leavingHostId) continue
             newState = newState.updateEntity(attachmentId) { c ->
-                c.with(AttachmentHostLeftComponent(lastKnownHostId = leavingHostId))
+                c.with(AttachmentHostLeftComponent(leavingHostId, hostSnapshot))
             }
             // Bestow ends as the host leaves, before the next instruction can inspect creature
             // characteristics. Keep the attachment link for leave-trigger detection until the SBA.
@@ -578,6 +656,8 @@ object ZoneMovementUtils {
             // The number chosen as it entered (Nameless Race) belongs to *this* object; one
             // that leaves and returns chooses afresh as it enters (CR 400.7).
             .without<com.wingedsheep.engine.state.components.battlefield.EnteredWithValueComponent>()
+            // So does how many it devoured as it entered (CR 702.82b).
+            .without<com.wingedsheep.engine.state.components.battlefield.DevouredComponent>()
             // Likewise the accumulating "dealt damage to these players/planeswalkers this
             // game" memory (The Fallen): what comes back is a new object (CR 400.7).
             // ZoneTransitionService re-attaches it off the battlefield as last-known info.
@@ -639,6 +719,9 @@ object ZoneMovementUtils {
             .without<com.wingedsheep.engine.state.components.combat.BeingAttackedComponent>()
             .without<BlockingComponent>()
             .without<BlockedComponent>()
+            // The block record of this combat belongs to the old object (CR 400.7): a creature
+            // flickered mid-combat was never blocked by anything.
+            .without<com.wingedsheep.engine.state.components.combat.CombatPartnersThisCombatComponent>()
             .without<DamageAssignmentComponent>()
             .without<DamageAssignmentOrderComponent>()
             .without<AttackerOrderComponent>()
@@ -660,7 +743,13 @@ object ZoneMovementUtils {
         entityId: EntityId,
         canRegenerate: Boolean = true,
         /** Frozen look-back grants when this destruction is one of a simultaneous batch. */
-        lookBackGrants: com.wingedsheep.engine.event.LookBackGrants? = null
+        lookBackGrants: com.wingedsheep.engine.event.LookBackGrants? = null,
+        /**
+         * The player who controlled the spell or ability doing the destroying — recorded with the
+         * destruction for "destroyed this turn by a spell or ability an opponent controlled" (see
+         * [ZoneEntryOptions.destroyedBy]). Null when no spell or ability is behind it.
+         */
+        destroyedBy: EntityId? = null
     ): EffectResult {
         val container = state.getEntity(entityId)
             ?: return EffectResult.error(state, "Entity not found: $entityId")
@@ -719,7 +808,7 @@ object ZoneMovementUtils {
         val exiledState = consumeExileOnDeath(state, entityId)
         val result = zones.moveToZone(
             exiledState ?: state, entityId, if (exiledState != null) Zone.EXILE else Zone.GRAVEYARD,
-            ZoneEntryOptions(lookBackGrants = lookBackGrants)
+            ZoneEntryOptions(lookBackGrants = lookBackGrants, destroyedBy = destroyedBy)
         )
         return EffectResult.success(result.state, result.events)
     }
@@ -920,7 +1009,7 @@ object ZoneMovementUtils {
                 if (!causeSatisfied(state, entityId, container, effect.requiredCause)) continue
                 return ZoneChangeRedirectResult(
                     effect.newDestination,
-                    shuffleIntoLibrary = effect.shuffleIntoLibrary,
+                    libraryPlacement = ZoneChangeRedirectResult.libraryPlacementOf(effect.placement),
                     reveal = effect.reveal
                 )
             }
@@ -1013,7 +1102,11 @@ object ZoneMovementUtils {
                         // its exiled cards to the source (Valgavoth), carry the source id so the
                         // mover can attach the card to its LinkedExileComponent after the move.
                         val linkSource = if (effect.linkToSource && effect.newDestination == Zone.EXILE) permanentId else null
-                        return ZoneChangeRedirectResult(effect.newDestination, linkSourceId = linkSource)
+                        return ZoneChangeRedirectResult(
+                            effect.newDestination,
+                            linkSourceId = linkSource,
+                            libraryPlacement = ZoneChangeRedirectResult.libraryPlacementOf(effect.placement)
+                        )
                     }
                     is RedirectZoneChangeWith -> {
                         // selfOnly: only applies when the entity being moved IS this permanent
@@ -1063,7 +1156,10 @@ object ZoneMovementUtils {
             if (!matchesZoneChangeFilter(state, entityId, container, event.filter, grant.controllerId, enteringIsCreature = enteringIsCreature)) continue
             if (!causeSatisfied(state, entityId, container, effect.requiredCause)) continue
 
-            return ZoneChangeRedirectResult(effect.newDestination)
+            return ZoneChangeRedirectResult(
+                effect.newDestination,
+                libraryPlacement = ZoneChangeRedirectResult.libraryPlacementOf(effect.placement)
+            )
         }
 
         return ZoneChangeRedirectResult(toZone)
@@ -1626,7 +1722,11 @@ object ZoneMovementUtils {
     ): EffectResult {
         val healed = DamageUtils.healMarkedDamage(state, entityId)
         if (auraId !in healed.getBattlefield()) return EffectResult.success(healed)
-        return destroyPermanent(zones, healed, auraId, canRegenerate)
+        // The Aura is destroyed by its own umbra armor ability, so its controller is the destroyer.
+        return destroyPermanent(
+            zones, healed, auraId, canRegenerate,
+            destroyedBy = healed.projectedState.getController(auraId)
+        )
     }
 
     /**

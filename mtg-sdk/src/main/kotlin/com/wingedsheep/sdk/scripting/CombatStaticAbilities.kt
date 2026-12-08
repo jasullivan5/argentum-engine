@@ -1,5 +1,6 @@
 package com.wingedsheep.sdk.scripting
 
+import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.references.Player
@@ -71,6 +72,12 @@ data class MustAttack(
     val filter: GroupFilter = GroupFilter.source(),
     val defender: MustAttackDefender = MustAttackDefender.Any
 ) : StaticAbility {
+    init {
+        require(defender != MustAttackDefender.Source) {
+            "MustAttack can't name its source as the defender; only MustAttackGroupEffect can"
+        }
+    }
+
     override val description: String = defender.describe(filter.description)
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
@@ -124,7 +131,18 @@ enum class MustAttackDefender(
      * requirement points at players only, like goad's: attacking another player's planeswalker
      * doesn't break it. It stacks with goad, each naming its own player.
      */
-    PlayerOtherThanYou("", rider = " and attack a player other than you if able");
+    PlayerOtherThanYou("", rider = " and attack a player other than you if able"),
+
+    /**
+     * "creatures that player controls attack **Gideon Jura** if able" (Gideon Jura's +2): the
+     * named defender is the planeswalker (or battle) that is the effect's source, fixed when a
+     * [com.wingedsheep.sdk.scripting.effects.MustAttackGroupEffect] resolves. Like
+     * [EnchantedCreatureController] it binds a creature only while that defender could legally be
+     * attacked at no cost; once the source has left the battlefield — or became a new object — the
+     * creature is under no requirement at all, not even to attack someone else. Only the group
+     * effect accepts it: a printed [MustAttack] static has no use for it.
+     */
+    Source(" this permanent");
 
     /** "<subject> attack… each combat if able…" for a requirement on [subject]. */
     fun describe(subject: String): String = "$subject attack$phrase each combat if able$rider"
@@ -380,23 +398,6 @@ data class AssignUnblockedCombatDamageToDefendingCreature(
  * @property filter What this ability applies to
  */
 /**
- * This creature can't attack unless its controller sacrifices [count] permanents matching
- * [sacrificeFilter], paid as attackers are declared — Leviathan's "this creature can't attack
- * unless you sacrifice two Islands".
- *
- * A **cost**, not a condition, which is why it is not [CantAttackUnless]: merely controlling two
- * Islands is not enough, they have to go. It is also not an *optional* attack cost (CR 508.1g,
- * "costs a player may pay as a creature attacks"): the clause is a restriction checked at
- * CR 508.1c, and its cost is determined and paid at CR 508.1h–j. CR 508.1d is the reason an
- * unpayable one simply keeps the creature home rather than making the whole declaration illegal. The declaration is illegal up front when the controller
- * doesn't control enough matching permanents to pay (a cost you can't pay can't be paid), and
- * otherwise the declare-attackers step pauses for the choice of which to sacrifice, in the same
- * window the generic-mana [AttackTax] pauses to be paid.
- *
- * Unlike [CantAttackOrBlockUnlessPay] this has no blocking half: the printed line is attack-only,
- * and a blocking sibling would need its own pause in the blocker step.
- */
-/**
  * "You may exert this creature as it attacks." (CR 701.43d) — an *optional* cost to attack
  * (CR 508.1g): as attackers are declared, the controller chooses whether to exert each declared
  * attacker carrying it. Exerting (CR 701.43a) means the creature won't untap during its
@@ -408,7 +409,7 @@ data class AssignUnblockedCombatDamageToDefendingCreature(
  * exert chosen through this ability, never for an exert paid as an activated ability's cost
  * (`Costs.Exert`).
  *
- * Read off the card definition like [CantAttackUnlessSacrifice]; a face-down creature or one that
+ * Read off the card definition like [CantAttackUnlessPermanentCost]; a face-down creature or one that
  * has lost all abilities isn't offered the choice.
  *
  * [onlyIfNotExertedThisTurn] is the "If this creature hasn't been exerted this turn, you may exert
@@ -429,19 +430,58 @@ data class ExertAsItAttacks(
     }
 }
 
-@SerialName("CantAttackUnlessSacrifice")
+/**
+ * This creature can't attack unless its controller pays [count] permanents matching [filter] they
+ * control, the way [action] names, as attackers are declared — Leviathan's "this creature can't
+ * attack unless you sacrifice two Islands" ([AttackPermanentCostAction.SACRIFICE]), Floodtide
+ * Serpent's "can't attack unless you return an enchantment you control to its owner's hand"
+ * ([AttackPermanentCostAction.RETURN_TO_HAND]).
+ *
+ * A **cost**, not a condition, which is why it is not [CantAttackUnless]: merely controlling two
+ * Islands is not enough, they have to go. It is also not an *optional* attack cost (CR 508.1g,
+ * "costs a player may pay as a creature attacks"): the clause is a restriction checked at
+ * CR 508.1c, and its cost is determined and paid at CR 508.1h–j. CR 508.1d is the reason an
+ * unpayable one simply keeps the creature home rather than making the whole declaration illegal.
+ * The declaration is illegal up front when the controller doesn't control enough matching
+ * permanents to pay (a cost you can't pay can't be paid), and otherwise the declare-attackers step
+ * pauses for the choice of which to pay with, in the same window the generic-mana [AttackTax]
+ * pauses to be paid. The attacking creature itself is never eligible.
+ *
+ * Unlike [CantAttackOrBlockUnlessPay] this has no blocking half: the printed lines are attack-only,
+ * and a blocking sibling would need its own pause in the blocker step.
+ */
+@SerialName("CantAttackUnlessPermanentCost")
 @Serializable
-data class CantAttackUnlessSacrifice(
-    val sacrificeFilter: GameObjectFilter,
+data class CantAttackUnlessPermanentCost(
+    val filter: GameObjectFilter,
     val count: Int = 1,
+    val action: AttackPermanentCostAction = AttackPermanentCostAction.SACRIFICE,
 ) : StaticAbility {
-    override val description: String =
-        "can't attack unless you sacrifice $count ${sacrificeFilter.description}"
+    override val description: String = when (action) {
+        AttackPermanentCostAction.SACRIFICE ->
+            "can't attack unless you sacrifice $count ${filter.description}"
+        AttackPermanentCostAction.RETURN_TO_HAND ->
+            "can't attack unless you return $count ${filter.description} you control to its owner's hand"
+    }
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
-        val newFilter = sacrificeFilter.applyTextReplacement(replacer)
-        return if (newFilter !== sacrificeFilter) copy(sacrificeFilter = newFilter) else this
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter !== filter) copy(filter = newFilter) else this
     }
+}
+
+/**
+ * What a [CantAttackUnlessPermanentCost] does with the permanents its controller pays with. Not
+ * [com.wingedsheep.sdk.scripting.costs.PermanentCostAction]: that one prices variable-count spell
+ * and ability costs (exile/sacrifice/tap), and an attack cost never taps or exiles.
+ */
+@Serializable
+enum class AttackPermanentCostAction {
+    /** "…unless you sacrifice two Islands" (Leviathan). Fires sacrifice and dies triggers. */
+    SACRIFICE,
+
+    /** "…unless you return an enchantment you control to its owner's hand" (Floodtide Serpent). */
+    RETURN_TO_HAND,
 }
 
 /**
@@ -488,7 +528,8 @@ data class CantAttackUnless(
  * declaration time. The creature itself is never counted as its own co-attacker.
  *
  * @property coAttackerFilter The filter a *different* attacking creature must match.
- * @property filter What this ability applies to.
+ * @property filter The creatures it binds: itself by default, or e.g. the enchanted creature
+ *   ([GroupFilter.attachedCreature], Sightless Brawler bestowed).
  */
 @SerialName("CantAttackUnlessCoAttacker")
 @Serializable
@@ -515,7 +556,7 @@ data class CantAttackUnlessCoAttacker(
  * that obeys more requirements wins — another creature that must attack does, and this one stays
  * home (the card's ruling).
  *
- * Like that one, the engine reads it with [filter] scoped to the creature itself — printed on
+ * The engine reads it with [filter] scoped to the creature itself — printed on
  * it, or on a token through its granted static abilities. A face-down creature or one that has
  * lost its abilities is unrestricted.
  *
@@ -585,9 +626,9 @@ data class CantBlockUnlessCoBlocker(
 }
 
 /**
- * Creatures can't attack you unless their controller pays generic mana for each
- * attacking creature. Used for Ghostly Prison, Propaganda, Windborn Muse, and
- * Domain-scaled variants like Collective Restraint.
+ * Creatures can't attack you unless their controller pays a mana tax (generic, coloured or
+ * Phyrexian) for each attacking creature. Used for Ghostly Prison, Propaganda, Windborn Muse,
+ * Domain-scaled variants like Collective Restraint, and Norn's Annex's {W/P}.
  *
  * Only attacks on this permanent's controller are taxed — "creatures can't attack you" — unless
  * [coversPlaneswalkers] widens it to "you or planeswalkers you control" (Archangel of Tithes, Baird).
@@ -604,22 +645,39 @@ data class CantBlockUnlessCoBlocker(
  * ("As long as this creature is untapped, …") via [com.wingedsheep.sdk.dsl.Conditions.SourceIsUntapped].
  * When null (the default) the tax is always active (Ghostly Prison, Propaganda, Windborn Muse).
  *
+ * A tax that names coloured or Phyrexian mana — Norn's Annex's "unless their controller pays {W/P}
+ * for each of those creatures" — puts those symbols in [manaPerAttacker].
+ * The two parts add: each attacker owes `{amountPerAttacker}` generic plus [manaPerAttacker]. A
+ * Phyrexian symbol in the tax may be paid with 2 life (CR 107.4f) like any other cost's.
+ *
  * @property amountPerAttacker Generic mana to pay per attacking creature.
  * @property condition Optional gate on the source's state; tax is inactive when it fails.
  * @property coversPlaneswalkers Also tax attacks on planeswalkers the controller controls.
+ * @property manaPerAttacker Fixed non-generic symbols owed per attacking creature, on top of the
+ *   generic [amountPerAttacker] (which alone carries the generic part). Empty for the generic-only taxes.
  */
 @SerialName("AttackTax")
 @Serializable
 data class AttackTax(
-    val amountPerAttacker: DynamicAmount,
+    val amountPerAttacker: DynamicAmount = DynamicAmount.Fixed(0),
     val condition: Condition? = null,
     val coversPlaneswalkers: Boolean = false,
+    val manaPerAttacker: ManaCost = ManaCost.ZERO,
 ) : StaticAbility {
+    init {
+        require(manaPerAttacker.genericAmount == 0) { "AttackTax's generic part goes in amountPerAttacker, not manaPerAttacker" }
+    }
+
     override val description: String = buildString {
         if (condition != null) append("As long as ${condition.description}, ")
         append("creatures can't attack you")
         if (coversPlaneswalkers) append(" or planeswalkers you control")
-        append(" unless their controller pays {${amountPerAttacker.description}} for each ")
+        val price = when {
+            manaPerAttacker.isEmpty() -> "{${amountPerAttacker.description}}"
+            amountPerAttacker == DynamicAmount.Fixed(0) -> manaPerAttacker.toString()
+            else -> "{${amountPerAttacker.description}}$manaPerAttacker"
+        }
+        append(" unless their controller pays $price for each ")
         append(if (coversPlaneswalkers) "of those creatures" else "creature they control that's attacking you")
     }
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
@@ -936,7 +994,7 @@ data class CanAttackAsThoughHasty(
  * Enlist (CR 702.154): each instance offers its own optional attack-declaration tap cost
  * and creates its own linked power-boost trigger. Multiple instances are independent.
  * Unlike [ExertAsItAttacks], this chooses another creature and reads its power on resolution;
- * [CantAttackUnlessSacrifice] is a mandatory restriction, not an optional linked ability.
+ * [CantAttackUnlessPermanentCost] is a mandatory restriction, not an optional linked ability.
  */
 @SerialName("Enlist")
 @Serializable

@@ -26,6 +26,8 @@ import { FlipShowOverlay } from '../dexterity/FlipShowOverlay'
 import { TargetReselectedAnimations } from '../animations/TargetReselectedAnimations'
 import { useResponsive, useViewportSize, MOBILE_BREAKPOINT } from '@/hooks/useResponsive'
 import { ManaSymbol } from '../ui/ManaSymbols'
+import { PhyrexianLifeToggles } from '../ui/PhyrexianLifeToggles'
+import { parseManaCost } from '@/utils/manaCost'
 import { computeCoverage } from '../decisions/manaCoverage'
 
 // Import extracted components
@@ -268,6 +270,29 @@ export function GameBoard({ spectatorMode = false, topOffset = 0 }: GameBoardPro
     const store = useGameStore.getState()
     if (!store.overviewMode) store.toggleOverviewMode()
   }, [isMulti, overviewFits, overviewDefaultKey])
+
+  // Space passes priority — the same as clicking the Pass button, so it follows whatever that
+  // button would do (resolve, pass, end turn) and is inert whenever the button is disabled or
+  // hidden. Skipped while typing, while a decision is open, and when focus sits on another
+  // control (Space already activates a focused button natively).
+  const passButtonRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    if (spectatorMode) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+      if (e.defaultPrevented) return
+      const target = e.target as HTMLElement | null
+      if (target && target !== document.body &&
+        (target.isContentEditable || target.closest('input, textarea, select, button, a, [role="button"], [role="dialog"], [contenteditable="true"]'))) return
+      if (useGameStore.getState().pendingDecision) return
+      const button = passButtonRef.current
+      if (!button || button.disabled) return
+      e.preventDefault()
+      button.click()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [spectatorMode])
 
   // Grid row 1: keeps the battlefield clear of the fixed/absolute opponent hand.
   const oppHandReservation =
@@ -1783,8 +1808,10 @@ export function GameBoard({ spectatorMode = false, topOffset = 0 }: GameBoardPro
               <HelpDrawerButton />
             </div>
             <button
+              ref={passButtonRef}
               data-learn="pass"
               disabled={!passEnabled}
+              title={passEnabled ? 'Shortcut: Space' : undefined}
               onClick={() => {
                 submitAction({
                   type: 'PassPriority',
@@ -2357,79 +2384,27 @@ export function GameBoard({ spectatorMode = false, topOffset = 0 }: GameBoardPro
           alignItems: 'flex-end',
           zIndex: 100,
         }}>
-          {manaSelectionState.manaCost.match(/\{([^}]+)\}/g)?.some((symbol) => symbol.includes('/P')) && (() => {
+          {manaSelectionState.manaCost.includes('/P}') && (
             // Each Phyrexian pip (CR 107.4f) gets its own Mana | 2 Life choice; the lands above
             // re-fit to whatever mana is still owed whenever one flips.
-            const life = viewingPlayer?.life ?? 0
-            const lifePips = manaSelectionState.phyrexianLifePipIndices
-            const lifeAfter = life - lifePips.length * 2
-            const segment = (active: boolean, enabled: boolean, accent: string): React.CSSProperties => ({
-              padding: '4px 10px',
-              border: 'none',
-              background: active ? accent : 'transparent',
-              color: active ? '#fff' : enabled ? '#bbb' : '#555',
-              fontWeight: active ? 700 : 500,
-              fontSize: responsive.fontSize.small,
-              cursor: enabled && !active ? 'pointer' : 'default',
+            <div style={{
+              backgroundColor: 'rgba(0, 0, 0, 0.9)',
+              border: '1px solid rgba(239, 68, 68, 0.45)',
+              borderRadius: 8,
+              padding: '8px 12px',
               display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-            })
-            return (
-              <div style={{
-                backgroundColor: 'rgba(0, 0, 0, 0.9)',
-                border: '1px solid rgba(239, 68, 68, 0.45)',
-                borderRadius: 8,
-                padding: '8px 12px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}>
-                {manaSelectionState.manaCost.match(/\{([^}]+)\}/g)!.map((symbol, pipIndex) => {
-                  if (!symbol.includes('/P')) return null
-                  const paidWithLife = lifePips.includes(pipIndex)
-                  const canPayLife = paidWithLife || (lifePips.length + 1) * 2 <= life
-                  const toggle = () => useGameStore.getState().togglePhyrexianLifePayment(pipIndex)
-                  return (
-                    <div key={pipIndex} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <ManaSymbol symbol={symbol.slice(1, -1)} size={20} />
-                      <div
-                        role="radiogroup"
-                        aria-label={`Pay ${symbol} with`}
-                        style={{ display: 'flex', borderRadius: 6, border: '1px solid #555', overflow: 'hidden' }}
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={!paidWithLife}
-                          onClick={paidWithLife ? toggle : undefined}
-                          style={segment(!paidWithLife, true, 'rgba(37, 99, 235, 0.85)')}
-                        >
-                          <ManaSymbol symbol={symbol.slice(1, -3)} size={14} /> Mana
-                        </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={paidWithLife}
-                          disabled={!canPayLife}
-                          title={canPayLife ? undefined : 'Not enough life'}
-                          onClick={paidWithLife ? undefined : toggle}
-                          style={segment(paidWithLife, canPayLife, 'rgba(185, 28, 28, 0.9)')}
-                        >
-                          ♥ 2 Life
-                        </button>
-                      </div>
-                    </div>
-                  )
-                })}
-                {lifePips.length > 0 && (
-                  <span style={{ color: '#fca5a5', fontSize: responsive.fontSize.small }}>
-                    Life {life} → {lifeAfter}
-                  </span>
-                )}
-              </div>
-            )
-          })()}
+              flexDirection: 'column',
+              gap: 6,
+            }}>
+              <PhyrexianLifeToggles
+                symbols={parseManaCost(manaSelectionState.manaCost)}
+                lifePipIndices={manaSelectionState.phyrexianLifePipIndices}
+                life={viewingPlayer?.life ?? 0}
+                onToggle={(pipIndex) => useGameStore.getState().togglePhyrexianLifePayment(pipIndex)}
+                fontSize={responsive.fontSize.small}
+              />
+            </div>
+          )}
           {/* Mana progress indicator */}
           {manaProgress && (
             <div style={{

@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.state.components.stack
 
+import com.wingedsheep.engine.state.components.battlefield.chosenColors
 import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.engine.state.components.identity.TextReplacementComponent
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
@@ -143,6 +144,18 @@ data class EntitySnapshot(
     val copyOfOriginalName: String? = null,
     /** For auras/equipment: the entity this was attached to when it left (enchanted-creature dies triggers). */
     val attachedTo: EntityId? = null,
+    /** The identity [attachedTo] had then, so a host that left and came back isn't mistaken for it (CR 400.7). */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val attachedToRef: com.wingedsheep.engine.state.ObjectRef? = null,
+    /**
+     * The host as it last existed on the battlefield, once it has left too — before this attachment
+     * or after it. "Enchanted creature" then still has the keywords, controller and owner it had,
+     * even for a token that has ceased to exist (CR 608.2h).
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val attachedHost: EntitySnapshot? = null,
     /**
      * True if this permanent had at least one Equipment attached when it left the battlefield. The
      * live attachment links are torn down by the exit cleanup, so leaves/dies triggers asking "was
@@ -199,6 +212,15 @@ data class EntitySnapshot(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val wasRingBearer: Boolean = false,
+    /**
+     * True if this permanent had the monstrous designation (CR 701.37b) when it left. The marker
+     * lives on the permanent and is gone after the zone change (CR 400.7), so "if this creature is
+     * monstrous" rechecked on resolution after its source left (CR 603.4) reads it from here —
+     * Polis Crusher's ruling: once the ability triggers, it resolves even if the creature is gone.
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val wasMonstrous: Boolean = false,
     /** The zone it was cast from (hand, graveyard, library, exile) when it left; null if not cast or untracked. */
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -306,6 +328,15 @@ data class EntitySnapshot(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val textChoices: Map<com.wingedsheep.sdk.scripting.ChoiceSlot, String> = emptyMap(),
+    /**
+     * The colors chosen as the permanent entered (`ChoiceSlot.COLOR` — one, or several for "choose
+     * two colors"), frozen at departure for the same reason as [numberChoices]: Tablet of the
+     * Guilds' trigger still reads "the chosen colors" if the Tablet leaves before it resolves
+     * (CR 113.7a). Read through [sourceChosenColors].
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val colorChoices: List<com.wingedsheep.sdk.core.Color> = emptyList(),
     /**
      * True if this permanent was face down (CR 708) when it left the battlefield.
      *
@@ -421,6 +452,7 @@ data class EntitySnapshot(
                 name = state.getEntity(entityId)?.get<CardComponent>()?.name,
                 numberChoices = numberChoicesOf(state, entityId),
                 textChoices = textChoicesOf(state, entityId),
+                colorChoices = colorChoicesOf(state, entityId),
             )
         }
     }
@@ -439,6 +471,23 @@ internal fun textChoicesOf(state: GameState, entityId: EntityId): Map<com.winged
         ?.chosen.orEmpty().mapNotNull { (slot, value) ->
             (value as? com.wingedsheep.engine.state.components.battlefield.ChoiceValue.TextChoice)?.let { slot to it.text }
         }.toMap()
+
+/** The colors in [entityId]'s cast-choices bag (WUBRG order), empty when none was chosen. */
+fun colorChoicesOf(state: GameState, entityId: EntityId): List<com.wingedsheep.sdk.core.Color> =
+    state.getEntity(entityId)?.chosenColors().orEmpty()
+
+/**
+ * The colors [sourceId] chose as it entered — from [lastKnown] when it is that source's
+ * last-known information (the source has left; CR 113.7a / 608.2h), else live. The color
+ * counterpart of the `chosenSubtype` reads.
+ */
+fun sourceChosenColors(
+    state: GameState,
+    sourceId: EntityId,
+    lastKnown: EntitySnapshot?,
+): List<com.wingedsheep.sdk.core.Color> =
+    lastKnown?.takeIf { it.entityId == sourceId }?.colorChoices?.takeIf { it.isNotEmpty() }
+        ?: colorChoicesOf(state, sourceId)
 
 /**
  * The subtype `CardPredicate.HasChosenSubtype` matches, as the permanent last existed — the
@@ -559,6 +608,7 @@ fun captureCardInHandSnapshots(state: GameState, ids: List<EntityId>): List<Enti
  */
 fun captureLastKnown(state: GameState, entityId: EntityId): EntitySnapshot {
     val container = state.getEntity(entityId)
+    val attachedTo = container?.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId
     return captureEntitySnapshots(listOf(entityId), state).single().copy(
         typeLine = projectedTypeLine(state, entityId),
         keywords = state.projectedState.getKeywords(entityId),
@@ -582,13 +632,17 @@ fun captureLastKnown(state: GameState, entityId: EntityId): EntitySnapshot {
         damageSources = damagedBySourcesOf(state, entityId),
         wasCast = container?.has<com.wingedsheep.engine.state.components.battlefield.WasCastComponent>() == true,
         wasRingBearer = com.wingedsheep.engine.mechanics.targeting.SourceKindProtection.isRingBearer(state, entityId),
+        wasMonstrous = container?.has<com.wingedsheep.engine.state.components.battlefield.MonstrousComponent>() == true,
         castFromZone = container?.let(::castFromZoneOf),
         enteredFromZone = container?.get<com.wingedsheep.engine.state.components.battlefield.EnteredFromZoneComponent>()?.zone,
+        attachedTo = attachedTo,
+        attachedToRef = attachedTo?.let(state::objectRef),
         attachmentIds = attachmentIdsOf(state, entityId),
         attachments = attachmentLkiOf(state, entityId),
         // The cost strips the cast-choices bag too; "the last noted …" reads it from here.
         numberChoices = numberChoicesOf(state, entityId),
         textChoices = textChoicesOf(state, entityId),
+        colorChoices = colorChoicesOf(state, entityId),
     )
 }
 
@@ -605,6 +659,11 @@ data class AttachmentLki(
 ) {
     fun hasSubtype(subtype: Subtype): Boolean = subtypes.any { it.equals(subtype.value, ignoreCase = true) }
 }
+
+/** This departed attachment's snapshot once [departed] leaves too, if that is the host it was attached to. */
+fun EntitySnapshot.withHostDeparture(departed: EntitySnapshot): EntitySnapshot =
+    if (attachedHost == null && attachedToRef != null && attachedToRef == departed.objectRef) copy(attachedHost = departed)
+    else this
 
 /**
  * The attachments of [entityId] right now, each with its projected controller and subtypes

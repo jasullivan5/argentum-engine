@@ -14,6 +14,7 @@ import com.wingedsheep.engine.core.GameAction
 import com.wingedsheep.engine.core.PassPriority
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.legalactions.LegalAction
+import com.wingedsheep.engine.mechanics.combat.BlockStaticRules
 import com.wingedsheep.engine.mechanics.combat.SharedTeamBlockChoices
 import com.wingedsheep.engine.mechanics.combat.rules.BlockCheckContext
 import com.wingedsheep.engine.mechanics.combat.rules.BlockEvasionRule
@@ -223,6 +224,9 @@ class CombatAdvisor(
     private val blockEvasionRules: List<BlockEvasionRule>? by lazy {
         cardRegistry?.let { defaultBlockEvasionRules(PredicateEvaluator(it)) }
     }
+
+    /** Reads the rule-changing block statics ("can block any number of creatures") — see [blockCapacity]. */
+    private val blockRulePredicates: PredicateEvaluator? by lazy { cardRegistry?.let { PredicateEvaluator(it) } }
 
     /** Matches a block trigger's attacker filter ("blocks a creature with flying"); see [blockTriggersKill]. */
     private val blockTriggerPredicates: PredicateEvaluator? by lazy {
@@ -649,6 +653,17 @@ class CombatAdvisor(
         fixMenaceAssignments(state, projected, bestMap, validBlockers, assignedBlockers,
             saved.keys, if (partialChoice) supportedMenace else emptySet())
 
+        // ── Last stand against "can't be blocked unless all creatures defending player controls
+        // block it" (Tromokratis): the passes above read it as unblockable, but when it kills us
+        // the whole board blocking it is the block that saves us. ──
+        if (!partialChoice) {
+            allDefendersLastStand(state, projected, playerId, attackers, bestMap, myLife)?.let { plan ->
+                bestMap = plan.toMutableMap()
+                assignedBlockers.clear()
+                assignedBlockers.addAll(plan.keys)
+            }
+        }
+
         // ── Block tax: a plan we cannot pay for is a plan we would only decline (see
         // [CombatTaxBudget]) ──
         val legal = legalizeBlockerPlan(state, playerId, bestMap, mandatoryBlockerIds)
@@ -662,6 +677,33 @@ class CombatAdvisor(
             state, playerId,
             satisfyUnnamedRequirements(state, projected, playerId, attackers, validBlockers, finalPlan),
         )
+    }
+
+    /**
+     * Facing lethal, try the one block [CombatMath.canBeBlockedBy] never proposes against an attacker
+     * that "can't be blocked unless all creatures defending player controls block it": every
+     * creature we control on it. Adopted only when the engine accepts that declaration and it turns
+     * a lethal combat into a survivable one.
+     */
+    private fun allDefendersLastStand(
+        state: GameState,
+        projected: ProjectedState,
+        playerId: EntityId,
+        attackers: List<EntityId>,
+        plan: Map<EntityId, List<EntityId>>,
+        myLife: Int,
+    ): Map<EntityId, List<EntityId>>? {
+        if (!isLethalThisCombat(state, projected, attackers, plan, myLife, playerId)) return null
+        val registry = cardRegistry ?: return null
+        val ours = projected.getBattlefieldControlledBy(playerId).filter { projected.isCreature(it) }
+        if (ours.isEmpty()) return null
+        return attackers
+            .filter { CombatMath.requiresAllDefendersToBlock(state, projected, it, registry) }
+            .map { attacker -> ours.associateWith { listOf(attacker) } }
+            .firstOrNull { candidate ->
+                !isLethalThisCombat(state, projected, attackers, candidate, myLife, playerId) &&
+                    simulator.simulate(state, blockDeclaration(state, playerId, candidate)) !is SimulationResult.Illegal
+            }
     }
 
     /**
@@ -955,6 +997,13 @@ class CombatAdvisor(
 
         val blockedAttackerIds = currentPlan.values.flatten().toSet()
         val assignedBlockerIds = currentPlan.keys
+        // How many attackers a blocker may take on: its extra blocks, or no limit under "can block
+        // any number of creatures" (Palace Guard) — the engine's own [BlockStaticRules] count.
+        val blockRules by lazy {
+            cardRegistry?.let { registry -> blockRulePredicates?.let { BlockStaticRules(state, registry, it) } }
+        }
+        fun blockCapacity(blocker: EntityId): Long =
+            blockRules?.maxBlocks(blocker)?.toLong() ?: (1L + projected.getAdditionalBlockCount(blocker).coerceAtLeast(0))
 
         // 1. Remove: try removing blockers assigned to low-value attackers
         //    (the heuristic might have over-blocked)
@@ -994,7 +1043,7 @@ class CombatAdvisor(
         // Adding targets preserves required blocks; earlier teammates' saved choices stay fixed.
         for ((blocker, targets) in currentPlan.entries.filter {
             it.key in validBlockers &&
-                it.value.size < 1L + projected.getAdditionalBlockCount(it.key).coerceAtLeast(0)
+                it.value.size < blockCapacity(it.key)
         }.take(3)) {
             for (attacker in unblockedAttackers.take(3)) {
                 if (!canBlock(state, projected, attacker, blocker)) continue

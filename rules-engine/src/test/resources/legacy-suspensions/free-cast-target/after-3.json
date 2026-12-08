@@ -72,6 +72,23 @@
             "com.wingedsheep.engine.state.components.player.PlayerDescendedThisTurnComponent": {
                 "type": "com.wingedsheep.engine.state.components.player.PlayerDescendedThisTurnComponent",
                 "count": 1
+            },
+            "com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent": {
+                "type": "com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent",
+                "destructions": [
+                    {
+                        "permanent": {
+                            "entityId": "card-1002",
+                            "controllerId": "player-2",
+                            "ownerId": "player-2",
+                            "typeLine": "Artifact",
+                            "cardDefinitionId": "Sol Ring",
+                            "name": "Sol Ring",
+                            "colors": []
+                        },
+                        "destroyedBy": "player-1"
+                    }
+                ]
             }
         },
         "card-1001": {
@@ -291,14 +308,16 @@
             "logicalZone": {
                 "ownerId": "player-1",
                 "zoneType": "Graveyard"
-            }
+            },
+            "previousGeneration": 3
         },
         "card-1002": {
             "generation": 4,
             "logicalZone": {
                 "ownerId": "player-2",
                 "zoneType": "Graveyard"
-            }
+            },
+            "previousGeneration": 2
         }
     },
     "nextObjectGeneration": 6,

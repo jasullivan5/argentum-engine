@@ -60,7 +60,7 @@ object EntryCharacteristics {
         predicateEvaluator: PredicateEvaluator,
         entersWith: com.wingedsheep.sdk.scripting.effects.EntersWithCharacteristics? = null,
     ): com.wingedsheep.engine.mechanics.layers.ProjectedState? {
-        val choice = GrantedEntryCopy.find(state, entityId, predicateEvaluator)?.chosen(entryCopy) ?: entryCopy
+        val choice = GrantedEntryCopy.find(state, entityId, predicateEvaluator, controllerId)?.chosen(entryCopy) ?: entryCopy
         var scratch = choice?.takeIf { it.copiedCard != null }
             ?.let { EffectCopyEntry.apply(state, entityId, it) } ?: state
         val container = scratch.getEntity(entityId) ?: return null
@@ -68,15 +68,25 @@ object EntryCharacteristics {
             ?: container.get<ControllerComponent>()?.playerId
             ?: container.get<CardComponent>()?.ownerId
             ?: return null
-        scratch.logicalZone(entityId)?.let { scratch = scratch.removeFromZone(it, entityId) }
         val statics = StaticAbilityHandler(cardRegistry)
-        scratch = scratch.addToZone(ZoneKey(controller, Zone.BATTLEFIELD), entityId)
+        scratch = standingOnBattlefield(scratch, entityId, controller)
             .updateEntity(entityId) { statics.addContinuousEffectComponent(it.with(ControllerComponent(controller))) }
         // The effect's own "enters as a … creature" rider (Dance of the Manse) is part of how it enters.
         entersWith?.let {
             scratch = com.wingedsheep.engine.handlers.effects.zones.CharacteristicsEntry.apply(scratch, entityId, controller, it)
         }
+        // So are the printed "enters as a … in addition to its other types" replacements (EntersAs).
+        scratch = EntersWithReplacements.applyEntersAsToScratch(scratch, entityId, controller, cardRegistry, predicateEvaluator)
         return scratch.projectedState
+    }
+
+    /**
+     * A scratch [state] in which [entityId], as it is now, stands on the battlefield under
+     * [controllerId]. Read-only: for judging an entrant the entry hasn't placed yet.
+     */
+    fun standingOnBattlefield(state: GameState, entityId: EntityId, controllerId: EntityId): GameState {
+        val detached = state.logicalZone(entityId)?.let { state.removeFromZone(it, entityId) } ?: state
+        return detached.addToZone(ZoneKey(controllerId, Zone.BATTLEFIELD), entityId)
     }
 
     /**

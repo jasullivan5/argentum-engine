@@ -12,6 +12,8 @@ import com.wingedsheep.engine.core.ManaSourceOption
 import com.wingedsheep.engine.core.ManaSourcesSelectedResponse
 import com.wingedsheep.engine.mechanics.mana.ManaPool
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.LifePaymentPurpose
+import com.wingedsheep.engine.handlers.effects.life.LifePaymentService
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.model.EntityId
@@ -19,8 +21,8 @@ import com.wingedsheep.engine.core.Outcome
 
 /**
  * Resumes attack / block declarations that paused for the player to pick mana sources
- * for a generic mana tax (Propaganda, Ghostly Prison, Windborn Muse, Collective
- * Restraint, Whipgrass Entangler, etc.).
+ * for a mana tax (Propaganda, Ghostly Prison, Windborn Muse, Collective Restraint,
+ * Whipgrass Entangler, and Norn's Annex, whose {W/P} pips may be paid with life).
  *
  * The prompt is a [com.wingedsheep.engine.core.SelectManaSourcesDecision] with the
  * auto-pay suggestion pre-selected, so the default response taps the same lands the
@@ -55,8 +57,8 @@ class CombatTaxContinuationResumer(
         resumer(BlockTaxManaSelectionContinuation::class) { state, continuation, response, _ ->
             resumeBlockTaxSelection(state, continuation, response)
         },
-        resumer(com.wingedsheep.engine.core.AttackSacrificeSelectionContinuation::class) { state, continuation, response, _ ->
-            resumeAttackSacrificeSelection(state, continuation, response)
+        resumer(com.wingedsheep.engine.core.AttackPermanentCostSelectionContinuation::class) { state, continuation, response, _ ->
+            resumeAttackPermanentCostSelection(state, continuation, response)
         },
         resumer(com.wingedsheep.engine.core.AttackExertSelectionContinuation::class) { state, continuation, response, _ ->
             resumeAttackExertSelection(state, continuation, response)
@@ -64,54 +66,92 @@ class CombatTaxContinuationResumer(
     )
 
     /**
-     * Sacrifice the chosen permanents for one attacker's `CantAttackUnlessSacrifice` cost, then
-     * either ask for the next attacker's cost or commit the declaration.
+     * Pay one attacker's `CantAttackUnlessPermanentCost` with the chosen permanents — sacrifice
+     * them or return them to their owners' hands — then either ask for the next attacker's cost
+     * or commit the declaration.
      *
-     * The sacrifice reuses `ForceSacrificeExecutor.sacrificePermanents`, so it emits
+     * The choice is client-supplied, so each pick is re-checked against the same eligible set the
+     * prompt offered. A sacrifice reuses `ForceSacrificeExecutor.sacrificePermanents`, so it emits
      * `PermanentsSacrificedEvent`, snapshots the sacrificed permanents' characteristics, and lets
-     * dies/sacrifice triggers fire — a hand-rolled zone move here would silently skip all three.
+     * dies/sacrifice triggers fire; a return moves them together through the zone-transition
+     * service, which emits their zone-change events — a hand-rolled zone move here would silently
+     * skip all of that.
      */
-    private fun resumeAttackSacrificeSelection(
+    private fun resumeAttackPermanentCostSelection(
         state: GameState,
-        continuation: com.wingedsheep.engine.core.AttackSacrificeSelectionContinuation,
+        continuation: com.wingedsheep.engine.core.AttackPermanentCostSelectionContinuation,
         response: DecisionResponse,
     ): ExecutionResult {
         if (response !is com.wingedsheep.engine.core.CardsSelectedResponse) {
-            return ExecutionResult.error(state, "Expected card selection response for attack sacrifice")
+            return ExecutionResult.error(state, "Expected card selection response for attack cost")
         }
-        if (response.selectedCards.size != continuation.count) {
+        val chosen = response.selectedCards.distinct()
+        if (chosen.size != continuation.count) {
             return ExecutionResult.error(
                 state,
-                "Must sacrifice exactly ${continuation.count} permanents to attack"
+                "Must choose exactly ${continuation.count} permanents to attack"
             )
         }
+        val requirement = com.wingedsheep.engine.mechanics.combat.AttackPermanentCosts.requirementFor(
+            state, continuation.payingAttacker, services.cardRegistry
+        ) ?: return ExecutionResult.error(state, "Attacker no longer has an attack cost")
+        val payable = com.wingedsheep.engine.mechanics.combat.AttackPermanentCosts.payableOptions(
+            state, continuation.attackingPlayer, continuation.payingAttacker, requirement,
+            continuation.count, continuation.remaining, services.cardRegistry, services.predicateEvaluator
+        ).toSet()
+        if (!payable.containsAll(chosen)) {
+            return ExecutionResult.error(state, "Chosen permanents can't pay this attack cost")
+        }
 
-        val sacrificeResult = com.wingedsheep.engine.handlers.effects.zones.ForceSacrificeExecutor(services.zones, dynamicAmountEvaluator = services.dynamicAmountEvaluator)
-            .sacrificePermanents(state, continuation.attackingPlayer, response.selectedCards)
-            .toExecutionResult()
-        if (sacrificeResult.outcome !is Outcome.Done) return sacrificeResult
+        val paidResult = when (requirement.action) {
+            com.wingedsheep.sdk.scripting.AttackPermanentCostAction.SACRIFICE ->
+                com.wingedsheep.engine.handlers.effects.zones.ForceSacrificeExecutor(services.zones, dynamicAmountEvaluator = services.dynamicAmountEvaluator)
+                    .sacrificePermanents(state, continuation.attackingPlayer, chosen)
+                    .toExecutionResult()
+            com.wingedsheep.sdk.scripting.AttackPermanentCostAction.RETURN_TO_HAND -> {
+                val moved = services.zones.moveToZoneBatch(state, chosen, com.wingedsheep.sdk.core.Zone.HAND)
+                ExecutionResult.success(moved.state, moved.events)
+            }
+        }
+        if (paidResult.outcome !is Outcome.Done) return paidResult
+        // Each pick was payable on its own; a multi-permanent pick could still jointly take what a
+        // later cost needs. Refuse it so the player picks again rather than meeting an empty prompt.
+        if (!com.wingedsheep.engine.mechanics.combat.AttackPermanentCosts.remainingAffordable(
+                paidResult.state, continuation.attackingPlayer, continuation.remaining,
+                services.cardRegistry, services.predicateEvaluator
+            )
+        ) {
+            return ExecutionResult.error(state, "That choice leaves another attacker's cost unpayable")
+        }
+        // A declared attacker paid away as the cost (an enchantment creature returned, a creature
+        // sacrificed) is no longer on the battlefield, so it doesn't become an attacking creature
+        // (CR 508.1k): drop it from the declaration and its band.
+        val battlefield = paidResult.state.getBattlefield().toSet()
+        val attackers = continuation.attackers.filterKeys { it in battlefield }
+        val bands = continuation.bands.map { band -> band.filterTo(mutableSetOf()) { it in battlefield } }
+            .filter { it.size > 1 }
 
         val next = continuation.remaining.firstOrNull()
         if (next != null) {
-            return services.combatManager.attackPhase.pauseForNextAttackSacrifice(
-                state = sacrificeResult.state,
+            return services.combatManager.attackPhase.pauseForNextAttackPermanentCost(
+                state = paidResult.state,
                 attackingPlayer = continuation.attackingPlayer,
-                attackers = continuation.attackers,
+                attackers = attackers,
                 payingAttacker = next.attackerId,
                 count = next.count,
                 remaining = continuation.remaining.drop(1),
-                bands = continuation.bands,
-                carryEvents = sacrificeResult.events.toList(),
+                bands = bands,
+                carryEvents = paidResult.events.toList(),
             )
         }
 
         return services.combatManager.attackPhase.commitAttackDeclaration(
-            state = sacrificeResult.state,
+            state = paidResult.state,
             attackingPlayer = continuation.attackingPlayer,
-            attackers = continuation.attackers,
-            projected = sacrificeResult.state.projectedState,
-            taxEvents = sacrificeResult.events.toList(),
-            bands = continuation.bands,
+            attackers = attackers,
+            projected = paidResult.state.projectedState,
+            taxEvents = paidResult.events.toList(),
+            bands = bands,
         )
     }
 
@@ -223,7 +263,28 @@ class CombatTaxContinuationResumer(
         response: ManaSourcesSelectedResponse,
         reserved: Set<EntityId> = emptySet(),
     ): TaxPayment? {
-        val playerEntity = state.getEntity(playerId) ?: return null
+        var currentState = state
+        val events = mutableListOf<GameEvent>()
+
+        // Phyrexian pips paid with 2 life each (CR 107.4f) — Norn's Annex's {W/P} per attacker. The
+        // player names them; auto-pay spends the fewest that leave the rest payable with mana. An
+        // attack tax is not a spell or an ability, so only a total ban on paying life reaches it.
+        val lifePips = if (response.autoPay) {
+            services.manaSolver.choosePhyrexianLifePayments(
+                state, playerId, manaCost, excludeSources = reserved, purpose = LifePaymentPurpose.OTHER,
+            ) ?: return null
+        } else response.phyrexianLifePayments
+        val manaOwed = if (lifePips.isEmpty()) manaCost else {
+            val reduced = manaCost.withPhyrexianPaidByLife(lifePips) ?: return null
+            val life = lifePips.size * 2
+            if (!state.canPayLife(playerId, life, LifePaymentPurpose.OTHER)) return null
+            val (paidState, lifeEvents) = LifePaymentService.pay(services.zones, state, playerId, life) ?: return null
+            currentState = paidState
+            events.addAll(lifeEvents)
+            reduced
+        }
+
+        val playerEntity = currentState.getEntity(playerId) ?: return null
         val poolComponent = playerEntity.get<ManaPoolComponent>() ?: return null
         var pool = ManaPool(
             poolComponent.white, poolComponent.blue, poolComponent.black,
@@ -232,12 +293,10 @@ class CombatTaxContinuationResumer(
             snowMana = poolComponent.snowMana,
             manaUnits = poolComponent.manaUnits,
             snowColorless = poolComponent.snowColorless
-        ).withSpendingColors(state, playerId)
+        ).withSpendingColors(currentState, playerId)
 
-        val partial = pool.payPartial(manaCost)
+        val partial = pool.payPartial(manaOwed)
         var remainingCost = partial.remainingCost
-        var currentState = state
-        val events = mutableListOf<GameEvent>()
 
         if (!remainingCost.isEmpty()) {
             if (response.autoPay) {
@@ -275,7 +334,7 @@ class CombatTaxContinuationResumer(
             }
         }
 
-        val newPool = pool.pay(manaCost) ?: return null
+        val newPool = pool.pay(manaOwed) ?: return null
         currentState = currentState.updateEntity(playerId) { container ->
             container.with(
                 ManaPoolComponent(

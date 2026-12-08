@@ -877,8 +877,10 @@ data class CreateDelayedTriggerEffect(
      * The trigger only fires for events sourced from this entity. Context
      * references (e.g. ContextTarget(0)) are baked into a concrete entity id
      * at creation time by CreateDelayedTriggerExecutor. On a spell-cast trigger the watched
-     * entity is a player — the **caster** it waits on ("that player … whenever they cast a
-     * spell", Nuka-Nuke Launcher); the spell remains the triggering entity.
+     * entity is either a player — the **caster** it waits on ("that player … whenever they cast a
+     * spell", Nuka-Nuke Launcher) — or a card — the **spell** it waits on ("when you cast *that card*
+     * this turn", Havengul Lich), matching only the spell that card became by its very next zone
+     * change (CR 400.7). Either way the spell remains the triggering entity.
      *
      * For step-based delayed triggers (no [trigger]) there is no event to scope, so the baked
      * entity instead becomes the fired trigger's *triggering entity* — reachable from the effect
@@ -968,7 +970,15 @@ data class CreateDelayedTriggerEffect(
      * entity ids are copied onto the delayed trigger when it is created and seeded back into the
      * pipeline its effect resolves in, under the same names. Empty by default: nothing is carried.
      */
-    val carryCollections: List<String> = emptyList()
+    val carryCollections: List<String> = emptyList(),
+    /**
+     * A cost a player may pay to stop this delayed trigger before it triggers — "… at the
+     * beginning of your next upkeep step *unless that player or that planeswalker's controller
+     * pays {U} before that step*" (Quenchable Fire). Paying is a special action (CR 116.2c), taken
+     * any time the payer has priority while the trigger is still waiting, and removes it. Null
+     * (the default): nobody can stop it. See [DelayedTriggerStopCost].
+     */
+    val stopCost: DelayedTriggerStopCost? = null
 ) : Effect {
     init {
         require(stepScope != DelayedTriggerStepScope.ANY_MAIN_PHASE || step?.isMainPhase == true) {
@@ -988,6 +998,23 @@ data class CreateDelayedTriggerEffect(
         return if (newEffect !== effect) copy(effect = newEffect) else this
     }
 }
+
+/**
+ * The CR 116.2c special action on a [CreateDelayedTriggerEffect]: [payer] may pay [cost], any time
+ * they have priority before the delayed trigger triggers, to remove it — "unless that player or that
+ * planeswalker's controller pays {U} before that step" (Quenchable Fire). Once it has triggered,
+ * paying no longer stops it; paying once removes it, so the action is taken at most once.
+ *
+ * @property cost The mana the payer spends.
+ * @property payer Who may pay, baked when the delayed trigger is created. A player names that
+ *   player; a permanent names whoever controls it when the action is taken ("that planeswalker's
+ *   controller"), and nobody once that object has left the battlefield.
+ */
+@Serializable
+data class DelayedTriggerStopCost(
+    val cost: ManaCost,
+    val payer: EffectTarget,
+)
 
 /**
  * Expiry rule for an event-based delayed triggered ability.

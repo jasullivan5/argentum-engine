@@ -6,6 +6,7 @@ import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.filters.unified.Scope
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.scripting.util.pluralNounPhrase
+import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.values.EntityNumericProperty
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -95,6 +96,23 @@ data class CantBeBlockedByFewerThan(
 }
 
 /**
+ * This creature can't be blocked unless **every** creature the defending player controls blocks
+ * it (Tromokratis). Like [CantBeBlockedByFewerThan] it may be left unblocked and is enforced over
+ * the whole block declaration: once anything blocks it, each creature the defending player controls
+ * — tapped or otherwise unable to block included — must be among its blockers, so a single creature
+ * that can't or doesn't block it makes it unblockable.
+ *
+ * @property filter What this ability applies to (default: the source creature).
+ */
+@SerialName("CantBeBlockedUnlessAllDefendersBlock")
+@Serializable
+data class CantBeBlockedUnlessAllDefendersBlock(
+    val filter: GroupFilter = GroupFilter.source()
+) : StaticAbility {
+    override val description: String = "can't be blocked unless all creatures defending player controls block it"
+}
+
+/**
  * This creature can only block creatures matching a filter.
  * Generalized "can block only X creatures" — used for the Spirit token from Realm of Koh
  * ("can't block or be blocked by non-Spirit creatures") and any analogous restriction.
@@ -176,21 +194,29 @@ data class CantBlockCreaturesWithGreaterPower(
 }
 
 /**
- * This creature can't be blocked by creatures with power less than this creature's power.
- * Used for cards like Formation Breaker. The attacker-side dual of
+ * Creatures with power less than this permanent's power can't block the creatures [filter] covers.
+ * Self-scoped (the default) it is Formation Breaker's "can't be blocked by creatures with power less
+ * than this creature's power"; group-scoped it is Champion of Lambholt's "creatures with power less
+ * than this creature's power can't block creatures you control". The threshold is always the
+ * *source's* power — for the self form the source is the attacker. The attacker-side dual of
  * [CantBlockCreaturesWithGreaterPower].
  *
- * The comparison uses projected power for both the attacker (source) and each potential
- * blocker, so it accounts for buffs/debuffs that change power.
+ * The comparison uses projected power for both the source and each potential blocker, so it
+ * accounts for buffs/debuffs that change power.
  *
- * @property filter What this ability applies to (typically [GroupFilter.source])
+ * @property filter What this ability applies to ([GroupFilter.source] or a battlefield group)
  */
 @SerialName("CantBeBlockedByCreaturesWithLessPower")
 @Serializable
 data class CantBeBlockedByCreaturesWithLessPower(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
-    override val description: String = "can't be blocked by creatures with power less than this creature's power"
+    override val description: String =
+        if (filter.scope is com.wingedsheep.sdk.scripting.filters.unified.Scope.Self) {
+            "can't be blocked by creatures with power less than this creature's power"
+        } else {
+            "creatures with power less than this creature's power can't block ${filter.description}"
+        }
 }
 
 /**
@@ -321,9 +347,21 @@ data class MustBlockEachAttacker(
 @Serializable
 data class CanBlockAdditionalForCreatureGroup(
     val count: Int = 1,
-    val filter: GroupFilter
+    val filter: GroupFilter,
+    /**
+     * When set, replaces [count] with a value the engine re-reads on every projection, so the
+     * extra blocks track the game state — "can block an additional creature each combat for each
+     * Equipment attached to this creature" (Kemba's Legion) is
+     * `dynamicCount = DynamicAmounts.equipmentAttachedToSelf()`. When set, [count] is ignored;
+     * null uses the fixed [count].
+     */
+    val dynamicCount: DynamicAmount? = null
 ) : StaticAbility {
-    override val description: String = "${filter.description} can block an additional $count creature${if (count > 1) "s" else ""} each combat"
+    override val description: String = if (dynamicCount != null) {
+        "${filter.description} can block an additional X creatures each combat, where X is ${dynamicCount.description}"
+    } else {
+        "${filter.description} can block an additional $count creature${if (count > 1) "s" else ""} each combat"
+    }
 }
 
 /**

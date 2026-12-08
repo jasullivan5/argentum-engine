@@ -102,7 +102,10 @@ class TriggerMatcher(
         //     (Barrow-Blade)
         //   - BecomesUnblockedEvent, whose "isn't blocked" is a negative over the whole map
         //     (Farrel's Mantle)
+        //   - BlockEvent with an attackerFilter, to fire once per matching blocked attacker
+        //     (Shield of the Righteous)
         if (binding == TriggerBinding.ATTACHED &&
+            !(trigger is EventPattern.BlockEvent && trigger.attackerFilter != null) &&
             trigger !is EventPattern.BecomesBlockedEvent &&
             trigger !is EventPattern.BlocksOrBecomesBlockedByEvent &&
             trigger !is EventPattern.BecomesUnblockedEvent
@@ -217,12 +220,20 @@ class TriggerMatcher(
             }
             is EventPattern.BlockEvent -> {
                 if (event !is com.wingedsheep.engine.core.BlockingRelationshipsEvent) return false
-                if (binding != TriggerBinding.SELF) return true
+                // "Whenever equipped creature blocks a creature" — the host is the blocker.
+                val blockerId = when {
+                    binding == TriggerBinding.SELF -> sourceId
+                    binding == TriggerBinding.ATTACHED && trigger.attackerFilter != null ->
+                        state.getEntity(sourceId)
+                            ?.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()
+                            ?.targetId ?: return false
+                    else -> return true
+                }
                 // CR 509.3a-b: a creature put onto the battlefield blocking never "blocks".
-                if (sourceId in event.enteredBlockers) return false
-                val added = event.blockers[sourceId].orEmpty().size
+                if (blockerId in event.enteredBlockers) return false
+                val added = event.blockers[blockerId].orEmpty().size
                 if (trigger.attackerFilter != null) return added > 0 &&
-                    (event.blockedCounts[sourceId] ?: 0) >= trigger.minBlockedAttackers
+                    (event.blockedCounts[blockerId] ?: 0) >= trigger.minBlockedAttackers
                 val before = event.previousBlockedCounts[sourceId] ?: 0
                 if (trigger.minBlockedAttackers == 1) sourceId in event.newBlockers
                 else before < trigger.minBlockedAttackers && (event.blockedCounts[sourceId] ?: 0) >= trigger.minBlockedAttackers
@@ -289,7 +300,7 @@ class TriggerMatcher(
                 // The recipient form ("is dealt damage") matches in the main loop; the per-source
                 // form ("a source deals damage to this") is detectDamagedBySourceTriggers' alone.
                 if (trigger.source != null) return false
-                if (event !is DamageDealtEvent) return false
+                if (event !is DamageDealtEvent || !matchesDamageType(trigger.damageType, event)) return false
                 if (binding == TriggerBinding.SELF) return event.targetId == sourceId
                 if (binding == TriggerBinding.OTHER && event.targetId == sourceId) return false
                 // Observer form: the damaged permanent must match the recipient filter. A player
@@ -1926,9 +1937,9 @@ class TriggerMatcher(
                 val cmc = if (isFaceDown) 0 else ManaValues.of(projected.getBaseState(), entityId, cardComponent)
                 cmc % 2 != 0
             }
-            com.wingedsheep.sdk.scripting.predicates.CardPredicate.HasXInManaCost ->
-                // Printed cost's {X} symbol, not the computed CMC. Face-down has no mana cost.
-                if (isFaceDown) false else cardComponent.manaCost.hasX
+            is com.wingedsheep.sdk.scripting.predicates.CardPredicate.HasManaSymbolInCost ->
+                // Printed cost's symbols, not the computed CMC. Face-down has no mana cost.
+                if (isFaceDown) false else cardComponent.manaCost.has(predicate.kind)
             com.wingedsheep.sdk.scripting.predicates.CardPredicate.HasRepeatedManaSymbol ->
                 if (isFaceDown) false else cardComponent.manaCost.hasRepeatedSymbol
             is com.wingedsheep.sdk.scripting.predicates.CardPredicate.ManaCostIs ->
@@ -2173,18 +2184,6 @@ class TriggerMatcher(
     }
 
     /**
-     * Extract a subtype value from a GameObjectFilter (used for DealsDamageEvent.sourceFilter).
-     */
-    fun extractSubtypeFromFilter(filter: GameObjectFilter): String? {
-        for (predicate in filter.cardPredicates) {
-            if (predicate is com.wingedsheep.sdk.scripting.predicates.CardPredicate.HasSubtype) {
-                return predicate.subtype.value
-            }
-        }
-        return null
-    }
-
-    /**
      * Check if a BecomesTargetEvent matches a BecomesTargetEvent trigger.
      * Validates binding (SELF = targeted entity is this permanent) and
      * checks the targetFilter against the targeted entity.
@@ -2330,6 +2329,12 @@ class TriggerMatcher(
         return predicateEvaluator.matchesSnapshot(state, lastKnown, sourceFilter, context, zone = com.wingedsheep.sdk.core.Zone.BATTLEFIELD)
     }
 
+    /** Combat/noncombat gate for a damage trigger; [DamageType.Any] matches both. */
+    fun matchesDamageType(damageType: DamageType, event: DamageDealtEvent): Boolean =
+        damageType == DamageType.Any ||
+            (damageType == DamageType.Combat && event.isCombatDamage) ||
+            (damageType == DamageType.NonCombat && !event.isCombatDamage)
+
     fun matchesDealsDamageTrigger(
         trigger: EventPattern.DealsDamageEvent,
         event: DamageDealtEvent,
@@ -2342,9 +2347,7 @@ class TriggerMatcher(
          */
         abilitySourceId: EntityId? = null
     ): Boolean {
-        val combatMatches = trigger.damageType == DamageType.Any ||
-            (trigger.damageType == DamageType.Combat && event.isCombatDamage) ||
-            (trigger.damageType == DamageType.NonCombat && !event.isCombatDamage)
+        val combatMatches = matchesDamageType(trigger.damageType, event)
         // The recipient is read as it was when the damage was dealt when it has since left the
         // battlefield — a creature destroyed by this very damage is still "a creature an opponent
         // controls" (CR 603.10), even a token already swept out of existence.
@@ -3159,9 +3162,10 @@ class TriggerMatcher(
                 state.projectedState.getProjectedValues(entityId) != null
         // Relative to a referenced entity a trigger filter has no context to resolve; no trigger
         // uses it, so fail closed rather than matching every creature.
-        is com.wingedsheep.sdk.scripting.predicates.StatePredicate.BlockPairedWithEntityThisTurn -> false
+        is com.wingedsheep.sdk.scripting.predicates.StatePredicate.BlockPairedWithEntity -> false
         is com.wingedsheep.sdk.scripting.predicates.StatePredicate.BlockPairedWithMatchingThisTurn -> false
         is com.wingedsheep.sdk.scripting.predicates.StatePredicate.IsBlockingEntity -> false
+        is com.wingedsheep.sdk.scripting.predicates.StatePredicate.IsPairedWith -> false
         is com.wingedsheep.sdk.scripting.predicates.StatePredicate.IsEntity -> false
         // Suspected (CR 701.60a) reads off the floating-effect list, which is available here, so a
         // "whenever a suspected creature …" trigger filter gates exactly instead of failing open.
@@ -3320,6 +3324,7 @@ class TriggerMatcher(
         com.wingedsheep.sdk.scripting.predicates.StatePredicate.HasSingleTarget,
         is com.wingedsheep.sdk.scripting.predicates.StatePredicate.AttachedToCardType -> true
         is com.wingedsheep.sdk.scripting.predicates.StatePredicate.AttachedTo -> true
+        is com.wingedsheep.sdk.scripting.predicates.StatePredicate.HasAttached -> true
         is com.wingedsheep.sdk.scripting.predicates.StatePredicate.ControllerMeets -> true
         is com.wingedsheep.sdk.scripting.predicates.StatePredicate.IsEnchantedByAura -> true
         // Counter predicates require last-known-info to evaluate a creature that has already left

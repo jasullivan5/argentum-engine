@@ -257,6 +257,8 @@ export interface ManaSourceInfo {
   readonly producesColors?: readonly string[]
   readonly producesColorless?: boolean
   readonly manaAmount?: number
+  /** Mana the tap adds on top of [manaAmount] (Wild Growth). */
+  readonly bonusMana?: number
 }
 
 /**
@@ -728,6 +730,8 @@ export interface ChooseColorDecision extends PendingDecisionBase {
   readonly availableColors: readonly string[]
   /** How many distinct colors may be chosen; >1 means "one or more" (toggle + confirm). */
   readonly maxColors?: number
+  /** The fewest colors the answer must name; equal to maxColors for "choose two colors". */
+  readonly minColors?: number
 }
 
 /**
@@ -773,6 +777,14 @@ export interface SelectManaSourcesDecision extends PendingDecisionBase {
    * Waterbend (e.g. Ward—Waterbend). Empty for ordinary mana-only costs.
    */
   readonly waterbendPermanents?: readonly WaterbendPermanentChoice[]
+  /**
+   * Colours (server enum names, e.g. "WHITE") of the Phyrexian pips the server suggests paying with
+   * 2 life each — the fewest that leave the rest payable by `autoPaySuggestion` (Norn's Annex's
+   * {W/P} attack tax). Seeds the prompt's per-pip Mana | 2 Life toggles.
+   */
+  readonly suggestedPhyrexianLifePayments?: readonly string[]
+  /** Whether this payment accepts 2 life for each Phyrexian pip (only combat taxes today). */
+  readonly phyrexianLifePayable?: boolean
 }
 
 /**
@@ -1191,8 +1203,9 @@ export interface LegalActionInfo {
   readonly isAffordable?: boolean
   /**
    * Why taking this action right now would do nothing — its resolution-time choice has no eligible
-   * option yet (Forcefield's "unblocked creature" before blockers are declared). The card doesn't
-   * glow and the menu greys the option out with this line under it.
+   * option yet (Forcefield's "unblocked creature" before blockers are declared), or its "if this
+   * creature is a Scout" gate is unmet (Figure of Fable). Still legal: the card doesn't glow for it,
+   * and the menu keeps the option clickable but muted, with this line as a warning under it.
    */
   readonly inertReason?: string
   /** Additional cost info (sacrifice, etc.) */
@@ -1252,6 +1265,14 @@ export interface LegalActionInfo {
    * actually picked. The prices are the server's; the client only looks one up.
    */
   readonly manaCostByTargetCount?: Readonly<Record<number, string>>
+  /**
+   * When set, a per-target modifier in play counts only targets matching a filter ("for each
+   * creature it targets", Battlefield Thaumaturge) and these are the objects that match:
+   * `manaCostByTargetCount` is then keyed by `different targets + 1000 × chosen targets among
+   * these` (`TARGET_PRICE_MATCHED_STRIDE`). The server decides which objects match; the client
+   * only counts.
+   */
+  readonly targetPriceCountedIds?: readonly EntityId[]
   /** Whether this spell requires damage distribution at cast time (for DividedDamageEffect) */
   readonly requiresDamageDistribution?: boolean
   /** Total damage to distribute for DividedDamageEffect spells */
@@ -1455,6 +1476,11 @@ export interface AdditionalCostInfo {
   readonly tapBatchMaxActivations?: number
   readonly validDiscardTargets?: readonly EntityId[]
   readonly discardCount?: number
+  /**
+   * "Discard two cards with the same name" (Sphinx of the Chimes): validDiscardTargets split into
+   * name groups. One payment takes its cards from a single group.
+   */
+  readonly discardSelectionGroups?: readonly (readonly EntityId[])[] | null
   /**
    * Upper bound for a variable discard ("discard X cards", Channeled Force): pick
    * discardCount..discardMaxCount cards. Absent means exactly discardCount.
@@ -2605,10 +2631,9 @@ export interface PrintingRef {
 
 /**
  * One card in a deck-submission payload, optionally pinned to a specific [PrintingRef].
- * Mirrors `com.wingedsheep.gameserver.protocol.DeckEntryDTO`. When the rich `cardEntries`
- * list is non-empty on a deck-carrying message, the server treats it as authoritative
- * over `deckList`. When `printing` is undefined the server resolves the card's default
- * printing — identical to the legacy name-only path.
+ * Mirrors `com.wingedsheep.gameserver.protocol.DeckEntryDTO`. Lobby and game submissions deal
+ * `deckList` and take only each card's art from here; a card without a `printing` shows its
+ * default one.
  */
 export interface DeckEntry {
   readonly name: string
@@ -3583,6 +3608,7 @@ export type DeckFormat =
   | 'PREMODERN'
   | 'HIGHLANDER'
   | 'CANADIAN_HIGHLANDER'
+  | 'PRIMORDIAL'
 
 export interface QuickGameLobbyStateMessage {
   readonly type: 'quickGameLobbyState'
@@ -3629,6 +3655,8 @@ export type AiDeckSpec =
       readonly deckList: Record<string, number>
       readonly label?: string
       readonly commander?: string | null
+      /** The printings picked for the deck and its commander, card name → printing. */
+      readonly printings?: Readonly<Record<string, PrintingRef>>
     }
 
 /**

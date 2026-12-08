@@ -200,6 +200,7 @@ class CombatManager(
                     .without<BlockingComponent>()
                     .without<BlockedComponent>()
                     .without<com.wingedsheep.engine.state.components.combat.BlockersThisCombatComponent>()
+                    .without<com.wingedsheep.engine.state.components.combat.CombatPartnersThisCombatComponent>()
                     .without<DamageAssignmentComponent>()
                     .without<DamageAssignmentOrderComponent>()
                     .without<AttackerOrderComponent>()
@@ -215,6 +216,10 @@ class CombatManager(
                     .endingCombatGraveyardArrival()
             }
         )
+
+        // "You choose which creatures block this combat" (Odric, Master Tactician) ends with the
+        // combat phase; "this turn" grants stay for any later combat phase this turn.
+        newState = CombatDeclarationControl.endCombatGrants(newState)
 
         if (newState.enlistmentsThisCombat.isNotEmpty()) newState = newState.copy(enlistmentsThisCombat = emptyList())
 

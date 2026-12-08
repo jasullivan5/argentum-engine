@@ -14,6 +14,7 @@ import com.wingedsheep.ai.engine.knowledge.IntentCatalog
 import com.wingedsheep.ai.engine.knowledge.TargetPolarity
 import com.wingedsheep.ai.engine.knowledge.TargetPolarityAnalyzer
 import com.wingedsheep.engine.core.*
+import com.wingedsheep.engine.handlers.effects.composite.asConditional
 import com.wingedsheep.engine.mechanics.layers.ActiveFloatingEffect
 import com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality
 import com.wingedsheep.sdk.scripting.values.CardNumericProperty
@@ -680,6 +681,27 @@ class DecisionResponder(
             return CardsSelectedResponse(decision.id, if (total >= floor) payment else emptyList())
         }
 
+        // An attack paid with permanents ("can't attack unless you sacrifice two Islands" /
+        // "return an enchantment you control to its owner's hand"): the attack is already
+        // declared, so pay as cheaply as possible. A sacrifice loses the permanent, so give up the
+        // ones worth least on the board; a bounce keeps the card and costs only the mana to recast
+        // it, so return the cheapest first. The bounce prompt used to fall through to "pick best"
+        // and return the enchantment the AI most wanted to keep.
+        ((state.peekContinuation() as? Suspension)?.takeIf { it.question.id == decision.id }
+            ?.answer as? AttackPermanentCostSelectionContinuation)?.let { attackCost ->
+            val projected = state.projectedState
+            fun boardValue(id: EntityId): Double {
+                val card = state.getEntity(id)?.get<CardComponent>() ?: return 0.0
+                return BoardPresence.permanentValue(state, projected, id, card, intents)
+            }
+            val ranked = when (attackCost.action) {
+                com.wingedsheep.sdk.scripting.AttackPermanentCostAction.SACRIFICE -> options.sortedBy(::boardValue)
+                com.wingedsheep.sdk.scripting.AttackPermanentCostAction.RETURN_TO_HAND ->
+                    options.sortedWith(compareBy<EntityId>({ manaValueOf(state, it) }, ::boardValue))
+            }
+            return CardsSelectedResponse(decision.id, ranked.take(min))
+        }
+
         // Context-aware ranking
         val prompt = decision.prompt.lowercase()
         // A library search says so on the decision; its prompt and label name the filter and the
@@ -776,9 +798,7 @@ class DecisionResponder(
                 else -> {
                     val kinds = state.getEntity(id)?.get<CountersComponent>()?.counters
                         ?.filterValues { it > 0 }?.keys.orEmpty()
-                    val polarities = kinds.map { kind ->
-                        if (kind == CounterType.POISON) TargetPolarity.HARMFUL else TargetPolarityAnalyzer.counterPolarity(kind)
-                    }
+                    val polarities = kinds.map(TargetPolarityAnalyzer::counterPolarity)
                     val holder = if (id in state.turnOrder) id else projected.getController(id)
                     if (holder == playerId) polarities.none { it == TargetPolarity.HARMFUL }
                     else holder != null && state.isOpponentTo(holder, playerId) &&
@@ -932,19 +952,47 @@ class DecisionResponder(
      * pick it could have spent on the next-best distinct card.
      */
     private fun distinctPicks(state: GameState, decision: SelectCardsDecision, ranked: List<EntityId>): List<EntityId> {
-        if (!decision.onePerManaValue && !decision.onePerPower && !decision.onePerCardName) return ranked
+        val onePerName = decision.onePerCardName || selectionCountedByName(state, decision)
+        if (!decision.onePerManaValue && !decision.onePerPower && !onePerName) return ranked
         val claimed = mutableSetOf<Any>()
         return ranked.filter { id ->
             val card = state.getEntity(id)?.get<CardComponent>()
             val keys = buildList {
                 if (decision.onePerManaValue) add("mv" to NumericTargetEquality.value(state, id, CardNumericProperty.MANA_VALUE))
                 if (decision.onePerPower) add("power" to card?.baseStats?.basePower)
-                if (decision.onePerCardName) add("name" to card?.name)
+                if (onePerName) add("name" to card?.name)
             }
             // A card with no fixed power can't be kept under onePerPower; the server drops it too.
             if (decision.onePerPower && card?.baseStats?.basePower == null) return@filter false
             if (keys.any { it in claimed }) false else { claimed.addAll(keys); true }
         }
+    }
+
+    /**
+     * Whether a later step of the resolving program counts the cards this selection stores by
+     * different names — "if you reveal three cards with different names, …" (Signal the Clans,
+     * a `Compare` over [com.wingedsheep.sdk.scripting.values.DynamicAmount.DistinctNamesInCollections]).
+     * Two copies of one card would switch the payoff off, so the picks are kept one per name, as
+     * an `onePerCardName` restriction would keep them.
+     */
+    private fun selectionCountedByName(state: GameState, decision: SelectCardsDecision): Boolean {
+        val select = (state.peekContinuation() as? Suspension)?.takeIf { it.question.id == decision.id }
+            ?.answer as? SelectFromCollectionContinuation ?: return false
+        // The program that owns this suspension is the topmost one below it.
+        val owner = state.continuationStack.lastOrNull { it is EffectProgram } as? EffectProgram ?: return false
+        return countsByName(owner.root, select.storeSelected)
+    }
+
+    private fun countsByName(effect: com.wingedsheep.sdk.scripting.effects.Effect, key: String): Boolean {
+        effect.asConditional()?.let { branch ->
+            val condition = branch.condition as? com.wingedsheep.sdk.scripting.conditions.Compare
+            if (condition != null && listOf(condition.left, condition.right).any {
+                    it is com.wingedsheep.sdk.scripting.values.DynamicAmount.DistinctNamesInCollections && key in it.collections
+                }
+            ) return true
+            return countsByName(branch.then, key) || branch.otherwise?.let { countsByName(it, key) } == true
+        }
+        return effect is com.wingedsheep.sdk.scripting.effects.CompositeEffect && effect.effects.any { countsByName(it, key) }
     }
 
     /** Prefer the smallest legal selection, honoring reductions such as “discard two unless one is a creature.” */
@@ -1005,7 +1053,7 @@ class DecisionResponder(
 
     /** [respondManaSelection]'s decline: an optional payment with no auto-pay solution. */
     private fun declinesPayment(decision: SelectManaSourcesDecision): Boolean =
-        decision.autoPaySuggestion.isEmpty() && decision.canDecline
+        !decision.autoPayable && decision.canDecline
 
     /**
      * Whether saying yes buys nothing but end-of-turn grants on creatures that cannot use them —
@@ -1169,6 +1217,14 @@ class DecisionResponder(
         decision: ChooseColorDecision,
         playerId: EntityId
     ): DecisionResponse {
+        if (decision.minColors > 1) {
+            // "Choose two colors" (Tablet of the Guilds): a one-color simulation can't answer it,
+            // and what the pick pays off is the colours this player casts — rank by own demand.
+            val weights = priors?.let {
+                it.colorWeights(state, playerId, it.polarityOf(state, decision.context.sourceId, ChoicePriors.Polarity.OWN))
+            }.orEmpty()
+            return decision.answerWith(decision.availableColors.sortedByDescending { weights[it] ?: 0.0 })
+        }
         priors?.let { priors ->
             // Most colour choices are invisible to a one-step simulation — the colour a land will
             // tap for, the colour a creature gains protection from — so every option ties and the
@@ -1323,6 +1379,7 @@ class DecisionResponder(
         if (topOrBottomWeighsTheDraw && castabilityAwareCardSelection) {
             topOrBottomByDraw(state, decision)?.let { return it }
         }
+        enteringPlayerChoice(state, decision, playerId)?.let { return it }
         if (priors != null) return respondOptionInformed(state, decision, playerId, priors)
 
         val best = decision.options.indices.maxByOrNull { index ->
@@ -1331,6 +1388,33 @@ class DecisionResponder(
                 playerId
             )
         }!!
+        return OptionChosenResponse(decision.id, best)
+    }
+
+    /**
+     * "As this enters, choose a player" ([com.wingedsheep.sdk.scripting.ChoiceType.PLAYER]). The
+     * choice only records a name on the permanent, so every option simulates to the same board and
+     * the plain tie fell to the first seat — the AI named itself as Stuffy Doll's victim whenever it
+     * sat first. Such a player is the one the permanent acts on later (Stuffy Doll's damage), so
+     * ties lean to an opponent; a simulated difference still wins. Null for any other question.
+     */
+    private fun enteringPlayerChoice(
+        state: GameState,
+        decision: ChooseOptionDecision,
+        playerId: EntityId,
+    ): OptionChosenResponse? {
+        val answer = (state.peekContinuation() as? Suspension)?.takeIf { it.question.id == decision.id }?.answer
+        val playerIds = when (answer) {
+            is EntersWithChoiceSpellContinuation ->
+                answer.playerIds.takeIf { answer.choiceType == com.wingedsheep.sdk.scripting.ChoiceType.PLAYER }
+            is EntersWithChoiceOnBattlefieldContinuation ->
+                answer.playerIds.takeIf { answer.choiceType == com.wingedsheep.sdk.scripting.ChoiceType.PLAYER }
+            else -> null
+        }?.takeIf { it.size == decision.options.size } ?: return null
+        val best = bestWithTieBreak(
+            decision.options.indices.toList(),
+            { if (playerIds[it] == playerId) 0.0 else 1.0 },
+        ) { index -> evaluateResult(state, simulator.simulateDecision(state, OptionChosenResponse(decision.id, index)), playerId) }
         return OptionChosenResponse(decision.id, best)
     }
 
@@ -1627,7 +1711,7 @@ class DecisionResponder(
         // autoPay=true would error inside the resumer ("Cannot pay mana cost with
         // auto-pay") and the engine would re-prompt the same decision, freezing the
         // AI in an infinite retry loop.
-        if (decision.autoPaySuggestion.isNotEmpty()) {
+        if (decision.autoPayable) {
             return ManaSourcesSelectedResponse(decision.id, autoPay = true)
         }
 

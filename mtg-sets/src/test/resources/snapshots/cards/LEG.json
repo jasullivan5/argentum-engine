@@ -5629,7 +5629,7 @@
                         ],
                         "statePredicates": [
                             {
-                                "type": "BlockPairedWithEntityThisTurn",
+                                "type": "BlockPairedWithEntity",
                                 "reference": {
                                     "type": "BoundVariable",
                                     "name": "t0"
@@ -5745,7 +5745,7 @@
                                 ],
                                 "statePredicates": [
                                     {
-                                        "type": "BlockPairedWithEntityThisTurn",
+                                        "type": "BlockPairedWithEntity",
                                         "reference": "TriggeringEntity",
                                         "direction": "BLOCKED_BY"
                                     }
@@ -5861,7 +5861,7 @@
                             ],
                             "statePredicates": [
                                 {
-                                    "type": "BlockPairedWithEntityThisTurn",
+                                    "type": "BlockPairedWithEntity",
                                     "reference": {
                                         "type": "BoundVariable",
                                         "name": "t0"
@@ -8499,7 +8499,8 @@
                                     "amount": 1
                                 }
                             },
-                            "storeAs": "gathered0"
+                            "storeAs": "gathered0",
+                            "lookAudience": "None"
                         },
                         {
                             "type": "MoveCollection",
@@ -12234,7 +12235,11 @@
                         "source": {
                             "type": "FromZone",
                             "zone": "Graveyard",
-                            "player": "OwnerOfTriggeringEntity",
+                            "player": {
+                                "type": "OwnerOf",
+                                "targetDescription": "that creature",
+                                "entity": "TriggeringEntity"
+                            },
                             "filter": "creature"
                         },
                         "storeAs": "gathered0"
@@ -14753,7 +14758,11 @@
                                                 },
                                                 "newOwner": {
                                                     "type": "PlayerRef",
-                                                    "player": "OwnerOfSource"
+                                                    "player": {
+                                                        "type": "OwnerOf",
+                                                        "targetDescription": "this",
+                                                        "entity": "Self"
+                                                    }
                                                 }
                                             },
                                             {

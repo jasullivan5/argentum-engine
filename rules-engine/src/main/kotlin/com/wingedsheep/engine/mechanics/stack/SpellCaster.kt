@@ -360,6 +360,7 @@ internal class SpellCaster(
                     semanticName = spellName,
                 ),
                 declaredCostSlot = declaredCostSlot,
+                timesKicked = timesKicked(declaredCostSlot, additionalCostChoices),
                 totalManaSpent = totalManaSpent,
                 distinctColorsSpent =
                     com.wingedsheep.engine.handlers.ManaSpentReader.distinctColorsSpent(newState, cardId),
@@ -790,6 +791,7 @@ internal class SpellCaster(
                     .updateEntity(cardId) {
                         it.without<com.wingedsheep.engine.state.components.battlefield.SuspendedComponent>()
                             .without<com.wingedsheep.engine.state.components.identity.ExiledFromZoneComponent>()
+                            .without<com.wingedsheep.engine.state.components.identity.MayLookAtInExileComponent>()
                             .without<com.wingedsheep.engine.state.components.battlefield.CountersComponent>()
                             // Foretold-ness was read at cast (ChoiceSlot.FORETOLD); the card is a
                             // new object once it leaves exile (CR 400.7).
@@ -851,4 +853,16 @@ internal class SpellCaster(
         }
         return newState
     }
+}
+
+/**
+ * How many times a cast was kicked: the multikicker count recorded under [ChoiceSlot.KICKED]
+ * (CR 702.33c), else the number of kicker costs paid for "kicker [A] and/or [B]" (CR 702.33d),
+ * else 1 for a spell kicked once; 0 when the cast didn't declare [ChoiceSlot.KICKED].
+ */
+internal fun timesKicked(declaredCostSlot: ChoiceSlot?, additionalCostChoices: Map<ChoiceSlot, Int>): Int {
+    if (declaredCostSlot != ChoiceSlot.KICKED) return 0
+    additionalCostChoices[ChoiceSlot.KICKED]?.let { return it }
+    val linked = listOf(ChoiceSlot.FIRST_KICKER, ChoiceSlot.SECOND_KICKER).count { it in additionalCostChoices }
+    return if (linked > 0) linked else 1
 }

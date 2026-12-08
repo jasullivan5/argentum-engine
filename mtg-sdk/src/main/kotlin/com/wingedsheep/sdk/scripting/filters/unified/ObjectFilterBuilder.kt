@@ -5,10 +5,12 @@ import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.ManaCost
+import com.wingedsheep.sdk.core.ManaSymbolKind
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.scripting.events.DamageType
 import com.wingedsheep.sdk.scripting.predicates.BlockDirection
+import com.wingedsheep.sdk.scripting.predicates.BlockHistoryWindow
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
 import com.wingedsheep.sdk.scripting.predicates.ControlMark
 import com.wingedsheep.sdk.scripting.predicates.ControllerPredicate
@@ -280,7 +282,10 @@ interface ObjectFilterBuilder<out Self> {
     fun manaValueIsOdd() = withCardPredicate(CardPredicate.ManaValueIsOdd)
 
     /** Printed mana cost contains an {X} symbol (Paradox Surveyor). */
-    fun hasXInManaCost() = withCardPredicate(CardPredicate.HasXInManaCost)
+    fun hasXInManaCost() = withCardPredicate(CardPredicate.HasManaSymbolInCost(ManaSymbolKind.X))
+
+    /** Printed mana cost contains a Phyrexian (or hybrid Phyrexian) symbol — "with {H} in its mana cost" (Rage Extractor). */
+    fun hasPhyrexianManaSymbol() = withCardPredicate(CardPredicate.HasManaSymbolInCost(ManaSymbolKind.PHYREXIAN))
 
     /** Printed mana cost has the same mana symbol more than once — `{X}{X}{R}`, `{G}{G}` (Jegantha). */
     fun hasRepeatedManaSymbol() = withCardPredicate(CardPredicate.HasRepeatedManaSymbol)
@@ -539,6 +544,14 @@ interface ObjectFilterBuilder<out Self> {
         withCardPredicate(CardPredicate.SharesNameWithYourCard(filter))
 
     /**
+     * Must have the same name as at least one permanent matching [filter] on the battlefield,
+     * **whoever controls it** — "if it has the same name as a permanent" (Mitotic Manipulation).
+     * The any-controller form of [sharingNameWithPermanentYouControl].
+     */
+    fun sharingNameWithPermanent(filter: GameObjectFilter = GameObjectFilter.Permanent) =
+        withCardPredicate(CardPredicate.SharesNameWithYourCard(filter, anyController = true))
+
+    /**
      * Must have the same name as at least one card matching [filter] in the evaluating player's own
      * [zone] — "an instant or sorcery card with the same name as a card in your graveyard"
      * (Frostpyre Arcanist, `zone = Zone.GRAVEYARD`). The battlefield form is
@@ -556,6 +569,23 @@ interface ObjectFilterBuilder<out Self> {
      */
     fun nameNotSharedWithPermanentYouControl(filter: GameObjectFilter, another: Boolean = false) =
         withCardPredicate(CardPredicate.Not(CardPredicate.SharesNameWithYourCard(filter, excludeSelf = another)))
+
+    /**
+     * Must **not** have the same name as any permanent matching [filter] attached to [host] — "a
+     * Curse card that doesn't have the same name as a Curse attached to enchanted player" (Curse of
+     * Misfortunes). `Not` over [CardPredicate.SharesNameWithAttachment].
+     */
+    fun nameNotSharedWithAttachmentOf(host: EffectTarget, filter: GameObjectFilter) =
+        withCardPredicate(CardPredicate.Not(CardPredicate.SharesNameWithAttachment(host, filter)))
+
+    /**
+     * Must share **at least one** creature type with a permanent the evaluating player controls
+     * matching [filter] (Descendants' Path: "a creature card that shares a creature type with a
+     * creature you control"). `Not` over [CardPredicate.DoesNotShareCreatureTypeWithPermanentYouControl];
+     * a Changeling card has every creature type in every zone (CR 702.73a).
+     */
+    fun sharingCreatureTypeWithPermanentYouControl(filter: GameObjectFilter) =
+        withCardPredicate(CardPredicate.Not(CardPredicate.DoesNotShareCreatureTypeWithPermanentYouControl(filter)))
 
     /**
      * Must share **no** creature type with any permanent the evaluating player controls matching
@@ -1002,6 +1032,14 @@ interface ObjectFilterBuilder<out Self> {
      */
     fun attachedTo(hostFilter: GameObjectFilter) = withStatePredicate(StatePredicate.AttachedTo(hostFilter))
 
+    /**
+     * Must have at least one permanent attached that matches [attachmentFilter] — the inverse of
+     * [attachedTo]. Chains through an attachment: `Creature.hasAttached(Any.attachedToBySource())`
+     * is "the creature the permanent this source enchants is attached to" (Artificer's Hex).
+     * See [StatePredicate.HasAttached].
+     */
+    fun hasAttached(attachmentFilter: GameObjectFilter) = withStatePredicate(StatePredicate.HasAttached(attachmentFilter))
+
     /** Must be attacking or blocking */
     fun attackingOrBlocking() =
         withStatePredicate(StatePredicate.Or(listOf(StatePredicate.IsAttacking, StatePredicate.IsBlocking)))
@@ -1165,6 +1203,19 @@ interface ObjectFilterBuilder<out Self> {
     fun unpaired() = withStatePredicate(StatePredicate.Not(StatePredicate.IsPaired))
 
     /**
+     * Must be soulbond-paired with a creature matching [partner] — "unless it's paired with a
+     * creature with soulbond" (Flowering Lumberknot). See [StatePredicate.IsPairedWith].
+     */
+    fun pairedWith(partner: GameObjectFilter) = withStatePredicate(StatePredicate.IsPairedWith(partner))
+
+    /**
+     * Must be soulbond-paired with the creature [reference] names — "the creature paired with the
+     * target creature" (Joint Assault, its `target(...)` handle).
+     */
+    fun pairedWith(reference: EffectTarget.SingleEntity) =
+        pairedWith(GameObjectFilter.Any.withStatePredicate(StatePredicate.IsEntity(reference)))
+
+    /**
      * Must have blocked, or been blocked by, a creature matching [partner] this turn — as that
      * creature stood when the block was declared: "target creature that blocked or was blocked by a
      * legendary creature this turn" (You Cannot Pass!, `Creature.legendary()`), "… by a Zombie this
@@ -1178,7 +1229,7 @@ interface ObjectFilterBuilder<out Self> {
      * creatures that blocked or were blocked by it this turn" (Gaze of the Gorgon).
      */
     fun blockedOrWasBlockedByThisTurn(reference: EffectTarget.SingleEntity) =
-        withStatePredicate(StatePredicate.BlockPairedWithEntityThisTurn(reference, BlockDirection.EITHER))
+        withStatePredicate(StatePredicate.BlockPairedWithEntity(reference, BlockDirection.EITHER))
 
     /**
      * Must have been blocked by the creature [reference] names this turn — "all creatures that were
@@ -1186,7 +1237,18 @@ interface ObjectFilterBuilder<out Self> {
      * this turn" (Glyph of Delusion).
      */
     fun wasBlockedByThisTurn(reference: EffectTarget.SingleEntity) =
-        withStatePredicate(StatePredicate.BlockPairedWithEntityThisTurn(reference, BlockDirection.BLOCKED_BY))
+        withStatePredicate(StatePredicate.BlockPairedWithEntity(reference, BlockDirection.BLOCKED_BY))
+
+    /**
+     * Must have been blocked by the creature [reference] names during the combat in progress —
+     * "each creature it blocked this combat" (Cathedral Membrane). Unlike the live
+     * `IsBlockedBySource`, it keeps matching after the pairing ends (the blocker died or either
+     * creature was removed from combat); a block from an earlier combat this turn doesn't count.
+     */
+    fun wasBlockedByThisCombat(reference: EffectTarget.SingleEntity) =
+        withStatePredicate(
+            StatePredicate.BlockPairedWithEntity(reference, BlockDirection.BLOCKED_BY, BlockHistoryWindow.THIS_COMBAT)
+        )
 
     /** Must have at least one Equipment attached */
     fun equipped() = withStatePredicate(StatePredicate.IsEquipped)
@@ -1264,6 +1326,13 @@ interface ObjectFilterBuilder<out Self> {
      * stack wasn't cast (CR 707.10). See [StatePredicate.WasCast].
      */
     fun cast(fromZone: Zone? = null) = withStatePredicate(StatePredicate.WasCast(fromZone))
+
+    /**
+     * Must be a spell on the stack that was the [n]th spell cast this turn, counting every player's
+     * spells — Second Guess's "target spell that's the second spell cast this turn" is
+     * `TargetFilter.SpellOnStack.nthSpellCastThisTurn(2)`. See [StatePredicate.WasCast].
+     */
+    fun nthSpellCastThisTurn(n: Int) = withStatePredicate(StatePredicate.WasCast(nthSpellThisTurn = n))
 
     /**
      * Must be a spell on the stack that was *not* cast — not from [fromZone] when set, not at all

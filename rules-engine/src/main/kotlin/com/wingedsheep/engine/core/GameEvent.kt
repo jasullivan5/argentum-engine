@@ -225,6 +225,14 @@ data class DamageDealtEvent(
      * reads a source gone from the battlefield (a token that traded in combat) from it.
      */
     val sourceLastKnown: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null,
+    /**
+     * True when this event belongs to the same damage *instruction* as the [DamageDealtEvent]
+     * before it in the event stream — another recipient of one simultaneous damage effect, or the
+     * "and N damage to …" half of one sentence authored as adjacent damage effects. False opens a
+     * new instruction. Read by per-instruction damage triggers
+     * (`DealsDamageEvent(perInstruction = true)`, Blaze Commando); everything else ignores it.
+     */
+    val continuesInstruction: Boolean = false,
 ) : GameEvent
 
 /**
@@ -915,6 +923,12 @@ data class SpellCastEvent(
      * [ChoiceSlot.KICKED] only, so a bargained spell doesn't satisfy it).
      */
     val declaredCostSlot: ChoiceSlot? = null,
+    /**
+     * How many times this cast was kicked: the multikicker count (CR 702.33c), the number of
+     * kicker costs paid for "kicker [A] and/or [B]" (CR 702.33d), 1 for a single kicker, 0 when
+     * unkicked. Feeds `ContextPropertyKey.TIMES_TRIGGERING_SPELL_WAS_KICKED` (Rumbling Aftershocks).
+     */
+    val timesKicked: Int = 0,
     /** Total mana spent to cast this spell (for Expend trigger detection) */
     val totalManaSpent: Int = 0,
     /**
@@ -1666,6 +1680,32 @@ data class CompanionPutIntoHandEvent(
 ) : GameEvent
 
 /**
+ * A player took the CR 116.2d special action: paid [cost] to ignore [sourceName]'s static effect
+ * until end of turn (Leonin Arbiter).
+ */
+@Serializable
+@SerialName("StaticEffectIgnoredEvent")
+data class StaticEffectIgnoredEvent(
+    val playerId: EntityId,
+    val sourceId: EntityId,
+    val sourceName: String,
+    val cost: String,
+) : GameEvent
+
+/**
+ * A player took the CR 116.2c special action: paid [cost] to stop [sourceName]'s delayed triggered
+ * ability before it triggered (Quenchable Fire's {U}). The trigger is gone.
+ */
+@Serializable
+@SerialName("DelayedTriggerStoppedEvent")
+data class DelayedTriggerStoppedEvent(
+    val playerId: EntityId,
+    val sourceId: EntityId,
+    val sourceName: String,
+    val cost: String,
+) : GameEvent
+
+/**
  * A creature became renowned (CR 702.112b) — its renown trigger resolved with the intervening-`if`
  * still holding.
  *
@@ -1702,7 +1742,12 @@ data class BecameMonstrousEvent(
     val entityId: EntityId,
     val entityName: String,
     /** The monstrous permanent's controller as the ability resolved, for "you control" filters. */
-    val controllerId: EntityId
+    val controllerId: EntityId,
+    /**
+     * The X of the "monstrosity X" ability that made it monstrous (CR 701.37c), read by its
+     * becomes-monstrous triggers as their own X. Null for a fixed "monstrosity N".
+     */
+    val xValue: Int? = null
 ) : GameEvent
 
 /**

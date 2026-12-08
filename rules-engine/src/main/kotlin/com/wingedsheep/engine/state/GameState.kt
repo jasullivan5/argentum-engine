@@ -278,8 +278,8 @@ data class GameState(
     /** Pending spell copies — copy the next instant/sorcery spell cast by a player (e.g., Howl of the Horde) */
     val pendingSpellCopies: List<PendingSpellCopy> = emptyList(),
 
-    /** Pending "next spell can't be countered" riders — stamp the next matching spell cast (e.g., Mistrise Village) */
-    val pendingUncounterableSpells: List<PendingUncounterableSpell> = emptyList(),
+    /** Pending "the next spell you cast this turn gets <rider>" grants (Mistrise Village, Savage Summoning) */
+    val pendingNextSpellRiders: List<PendingNextSpellRider> = emptyList(),
     val pendingNextSpellAffinities: List<PendingNextSpellAffinity> = emptyList(),
 
     /**
@@ -336,6 +336,13 @@ data class GameState(
      * Reset to false at every turn boundary.
      */
     val damageCantBePreventedThisTurn: Boolean = false,
+
+    /**
+     * Whether the current turn began as an extra turn (CR 500.7). Set by `TurnManager` as a turn
+     * that spends one of the active player's pending extra turns begins, and reset to false at
+     * every turn boundary. Read by [com.wingedsheep.sdk.scripting.conditions.IsExtraTurn].
+     */
+    val isExtraTurn: Boolean = false,
 
     /**
      * Turn numbers during which **no player** may activate a power-up ability (CR 702.193). Written
@@ -862,6 +869,17 @@ data class GameState(
 
     fun isCurrentObject(ref: ObjectRef): Boolean = objectRef(ref.entityId) == ref
 
+    /**
+     * The zone holding the object [ref]'s card became by its very next zone change, or null when
+     * that card is still [ref] itself, has ceased to exist, or has changed zones again since —
+     * each further move makes another new object (CR 400.7).
+     */
+    fun successorZone(ref: ObjectRef): ZoneKey? {
+        if (ref.entityId !in entities) return null
+        val identity = objectIdentities[ref.entityId] ?: return null
+        return identity.logicalZone.takeIf { identity.previousGeneration == ref.generation }
+    }
+
     /** Retains STACK while a popped spell resolves, and the origin during source-list removal. */
     fun logicalZone(entityId: EntityId): ZoneKey? = objectIdentities[entityId]?.logicalZone
 
@@ -883,7 +901,7 @@ data class GameState(
             )
         }
         return copy(
-            objectIdentities = objectIdentities + (entityId to ObjectIdentity(nextObjectGeneration, key)),
+            objectIdentities = objectIdentities + (entityId to ObjectIdentity(nextObjectGeneration, key, old?.generation)),
             nextObjectGeneration = nextObjectGeneration + 1
         )
     }
@@ -1384,14 +1402,25 @@ data class GameState(
             ?.get<com.wingedsheep.engine.state.components.identity.LifeTotalComponent>()?.life ?: 0
 
     /**
-     * Whether [playerId] can't lose life (CR 119.8) — a `CantLoseLifeComponent` lock on them, or in a
-     * shared-life team game on any teammate (CR 810.9h). Damage and life loss leave the total
-     * unchanged; a lowering exchange or redistribution doesn't happen.
+     * Whether [playerId] can't lose life (CR 119.8) — a `CantLoseLifeComponent` lock on them, or a
+     * battlefield permanent's [com.wingedsheep.sdk.scripting.PlayersCantLoseLife] covering them
+     * (Platinum Emperion); in a shared-life team game, either on any teammate (CR 810.9h). Damage
+     * and life loss leave the total unchanged; a lowering exchange or redistribution doesn't happen.
      */
     fun isLifeLossLocked(playerId: EntityId): Boolean {
         val seats = if (format.sharesTeamLife) teamOf(playerId) else listOf(playerId)
-        return seats.any {
-            getEntity(it)?.has<com.wingedsheep.engine.state.components.player.CantLoseLifeComponent>() == true
+        if (seats.any {
+                getEntity(it)?.has<com.wingedsheep.engine.state.components.player.CantLoseLifeComponent>() == true
+            }
+        ) return true
+        return getBattlefield().any { entityId ->
+            val marker = getEntity(entityId)
+                ?.get<com.wingedsheep.engine.state.components.battlefield.ForbidsLifeLossComponent>()
+                ?: return@any false
+            val sourceController = projectedState.getController(entityId) ?: return@any false
+            !projectedState.hasLostAllAbilities(entityId) && marker.prohibitions.any { prohibition ->
+                seats.any { seat -> coversPlayer(prohibition.affected, seat, sourceController) }
+            }
         }
     }
 
@@ -1417,15 +1446,24 @@ data class GameState(
             val sourceController = projectedState.getController(entityId) ?: return@any false
             !projectedState.hasLostAllAbilities(entityId) && marker.prohibitions.any { prohibition ->
                 (prohibition.counterType == null || prohibition.counterType == counterType) &&
-                    when (prohibition.affected) {
-                        is com.wingedsheep.sdk.scripting.references.Player.Each -> true
-                        is com.wingedsheep.sdk.scripting.references.Player.You -> playerId == sourceController
-                        is com.wingedsheep.sdk.scripting.references.Player.EachOpponent ->
-                            isOpponentOf(playerId, sourceController)
-                        else -> false
-                    }
+                    coversPlayer(prohibition.affected, playerId, sourceController)
             }
         }
+    }
+
+    /**
+     * Whether a player-scoped static's `affected` (`Each`, `You`, `EachOpponent`, read relative to
+     * the source's controller) covers [playerId].
+     */
+    private fun coversPlayer(
+        affected: com.wingedsheep.sdk.scripting.references.Player,
+        playerId: EntityId,
+        sourceController: EntityId
+    ): Boolean = when (affected) {
+        is com.wingedsheep.sdk.scripting.references.Player.Each -> true
+        is com.wingedsheep.sdk.scripting.references.Player.You -> playerId == sourceController
+        is com.wingedsheep.sdk.scripting.references.Player.EachOpponent -> isOpponentOf(playerId, sourceController)
+        else -> false
     }
 
     /**
@@ -1589,6 +1627,13 @@ data class GameState(
     /** The ability [ref] named while it was on the stack, as it last existed there once countered. */
     fun departedAbility(ref: ObjectRef): ComponentContainer? =
         departedAbilities[ref.entityId]?.takeIf { it.objectRef == ref }?.ability
+
+    /**
+     * The spells (never abilities) on the stack that [playerId] controls, top first — the pool of an
+     * "exile a spell you control" cost (`CostAtom.ExileFrom(Zone.STACK)`, Nivmagus Elemental).
+     */
+    fun spellsControlledBy(playerId: EntityId): List<EntityId> =
+        stack.asReversed().filter { getEntity(it)?.get<SpellOnStackComponent>()?.casterId == playerId }
 
     /**
      * Take an object off the stack without it resolving — countered, bounced, exiled, or moved by

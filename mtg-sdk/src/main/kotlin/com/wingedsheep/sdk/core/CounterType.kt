@@ -296,6 +296,14 @@ value class CounterType(val name: String) {
         val MANNEQUIN = CounterType("MANNEQUIN")
 
         /**
+         * Awakening counter (SOM — Liege of the Tangle). A pure marker with no inherent rule: each
+         * land Liege marks is an 8/8 green Elemental creature through a
+         * [com.wingedsheep.sdk.scripting.Duration.WhileAffectedHasCounter] animation keyed to it, so
+         * removing the counter ends the animation (and moving it to another land doesn't start one).
+         */
+        val AWAKENING = CounterType("AWAKENING")
+
+        /**
          * Incarnation counter (M21 — Nine Lives). A pure marker with no inherent rule: Nine Lives
          * puts one on itself each time it prevents damage to you, and its state trigger exiles it at
          * nine or more.
@@ -347,6 +355,13 @@ value class CounterType(val name: String) {
         val DOOM = CounterType("DOOM")
 
         /**
+         * Despair counter (AVR — Descent into Madness). Passive counter accumulated one-per-upkeep; the
+         * same resolution reads the count to size how many cards each player exiles, falling back to the
+         * enchantment's last-known count if it has left the battlefield. No inherent rule.
+         */
+        val DESPAIR = CounterType("DESPAIR")
+
+        /**
          * Possession counter (DSK — Unwilling Vessel). Passive storage counter with no inherent rule;
          * Eerie triggers accumulate it (an enchantment you control entering / fully unlocking a Room
          * each add one) and the card's dies trigger reads the count to size the X/X Spirit token it
@@ -389,6 +404,15 @@ value class CounterType(val name: String) {
          * NOT a keyword counter, so it is intentionally absent from `StateProjector.KEYWORD_COUNTER_MAP`.
          */
         val LANDMARK = CounterType("LANDMARK")
+
+        /**
+         * Level counter (CR 702.87a, Rise of the Eldrazi levelers). Put on a leveler by its Level up
+         * ability (`levelUp(cost)`); its count selects which level striation (CR 711.2) applies,
+         * read by `levelStriation(...)` through `Conditions.SourceCounterCountAtLeast/AtMost`. No
+         * inherent rule of its own, so it is intentionally absent from
+         * `StateProjector.KEYWORD_COUNTER_MAP`. Not the same as a Class's level (CR 702.87c).
+         */
+        val LEVEL = CounterType("LEVEL")
 
         /**
          * Dread counter (LCI — Grasping Shadows). Passive named counter with no inherent rule of its
@@ -617,6 +641,20 @@ value class CounterType(val name: String) {
          * card that uses it reads its own count back through `Conditions.SourceCounterCountAtLeast`.
          */
         val HUNGER = CounterType("HUNGER")
+
+        /**
+         * Petrification counter (M13 — Xathrid Gorgon). A pure marker with no rule of its own, like
+         * [HUNGER]: the Gorgon's ability grants defender, the artifact type, colorlessness and the
+         * activation ban as separate permanent effects, so removing the counter changes nothing.
+         */
+        val PETRIFICATION = CounterType("PETRIFICATION")
+
+        /**
+         * Pressure counter (M13 — Hellion Crucible). Passive tally with no rule of its own: one
+         * ability adds them, and the token ability's cost removes two
+         * ([com.wingedsheep.sdk.dsl.Costs.RemoveCounterFromSelf]).
+         */
+        val PRESSURE = CounterType("PRESSURE")
 
         /**
          * Age counter (CR 702.24, cumulative upkeep). Each upkeep the cumulative upkeep trigger puts one on
@@ -996,6 +1034,41 @@ value class CounterType(val name: String) {
          */
         val CRYSTAL = CounterType("CRYSTAL")
 
+        /**
+         * Manifestation counter (BNG — Arbiter of the Ideal). A memory aid with no inherent rule:
+         * the card Arbiter puts onto the battlefield enters with one, and is an enchantment in
+         * addition to its other types whether or not the counter is still there.
+         */
+        val MANIFESTATION = CounterType("MANIFESTATION")
+
+        /**
+         * Blaze counter (GTC — Five-Alarm Fire). Passive storage counter with no inherent rule: the
+         * enchantment's own "whenever a creature you control deals combat damage" trigger accumulates
+         * one per creature, and removing five is the cost of its 5-damage ability.
+         */
+        val BLAZE = CounterType("BLAZE")
+
+        /**
+         * Eon counter (ZEN — Magosi, the Waterveil). Passive store with no inherent rule: the land's
+         * "{U}, {T}: Put an eon counter on this land. Skip your next turn." banks one, and removing one
+         * (with returning the land to hand) is the cost of its extra-turn ability.
+         */
+        val EON = CounterType("EON")
+
+        /**
+         * Filibuster counter (RTR — Azor's Elocutors). Passive tally with no inherent rule: the
+         * creature's upkeep trigger adds one and wins the game at five, and each source that deals
+         * damage to its controller removes one.
+         */
+        val FILIBUSTER = CounterType("FILIBUSTER")
+
+        /**
+         * Eyeball counter (DKA — Jar of Eyeballs). Passive tally with no inherent rule: the artifact's
+         * own "whenever a creature you control dies" trigger adds two, and removing all of them is the
+         * cost of its look-at-the-top-X ability.
+         */
+        val EYEBALL = CounterType("EYEBALL")
+
         /** Every counter kind the SDK names, in declaration order. */
         val KNOWN: List<CounterType> = listOf(
             PLUS_ONE_PLUS_ONE,
@@ -1076,6 +1149,7 @@ value class CounterType(val name: String) {
             PAGE,
             HOOFPRINT,
             MANNEQUIN,
+            AWAKENING,
             INCARNATION,
             REV,
             BLOODSTAIN,
@@ -1083,11 +1157,13 @@ value class CounterType(val name: String) {
             SOUL,
             DIVINITY,
             DOOM,
+            DESPAIR,
             POSSESSION,
             FIRE,
             CONQUEROR,
             NET,
             LANDMARK,
+            LEVEL,
             DREAD,
             SPORE,
             INCUBATION,
@@ -1113,6 +1189,8 @@ value class CounterType(val name: String) {
             HONE,
             STORAGE,
             HUNGER,
+            PETRIFICATION,
+            PRESSURE,
             AGE,
             SLIME,
             OIL,
@@ -1169,6 +1247,11 @@ value class CounterType(val name: String) {
             FEEDING,
             ISOLATION,
             CRYSTAL,
+            MANIFESTATION,
+            BLAZE,
+            EON,
+            FILIBUSTER,
+            EYEBALL,
         )
 
         /**

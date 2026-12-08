@@ -2,6 +2,7 @@ package com.wingedsheep.engine.state.components.player
 
 import com.wingedsheep.engine.state.Component
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.ObjectRef
 import com.wingedsheep.sdk.core.BendType
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.Color
@@ -622,6 +623,35 @@ data class AdditionalPhasesComponent(
 data class InsertedPhasesResumeComponent(val anchor: Step) : Component
 
 /**
+ * Extra phases added after a main phase of the turn that hasn't ended yet (World at War: "After the
+ * second main phase this turn, there's an additional combat phase followed by an additional main
+ * phase" — [com.wingedsheep.sdk.scripting.effects.ExtraPhaseAnchor.MainPhaseOfTurn]). Each entry
+ * waits here, keyed by the main phase it follows, until the TurnManager ends that main phase
+ * ([MainPhasesEndedThisTurnComponent]) and moves it into [AdditionalPhasesComponent], so it lands
+ * directly after that phase (CR 500.8). Entries are kept most recently created first, like the
+ * queue they join. Swept at end-of-turn cleanup — a turn that never reaches the main phase adds none.
+ *
+ * @param entries The held phases, head first.
+ */
+@Serializable
+data class AnchoredAdditionalPhasesComponent(
+    val entries: List<AnchoredPhase> = emptyList()
+) : Component
+
+/** One held extra phase: [phase] goes into the queue as the [mainPhaseOrdinal]th main phase of the turn ends. */
+@Serializable
+data class AnchoredPhase(val mainPhaseOrdinal: Int, val phase: QueuedPhase)
+
+/**
+ * How many main phases (precombat or postcombat, natural or inserted — CR 505.1a) have ended on the
+ * active player's turn; a skipped one doesn't count. Read to place
+ * [AnchoredAdditionalPhasesComponent] entries ("after the second main phase this turn") and to tell
+ * an effect that resolves too late that its anchor has passed. Swept at end-of-turn cleanup.
+ */
+@Serializable
+data class MainPhasesEndedThisTurnComponent(val count: Int) : Component
+
+/**
  * Marker placed on the active player once a combat phase has ended this turn (natural or inserted).
  * The board-free answer to "is this the first combat phase of the turn" and "have attackers been
  * declared this turn yet": an inserted combat phase that comes *before* the natural one (Grim
@@ -793,6 +823,29 @@ data class SkipUntapComponent(
 data class SkipNextUntapStepComponent(val steps: Int = 1) : Component
 
 /**
+ * This player skips their next [phases] combat phases — Stonehorn Dignitary's "target opponent
+ * skips their next combat phase". Only a combat phase of a turn this player (or their shared-turn
+ * team, CR 805.8) is active in counts, natural or inserted (Relentless Assault), and only one that
+ * would otherwise happen: a combat phase another effect already skips (Fatespinner) doesn't use
+ * one up (CR 614.10a). Stacks per CR 614.10a — two such effects skip the next two combat phases.
+ *
+ * `TurnManager` consumes one as such a combat phase would begin. A skipped natural combat phase is
+ * then marked by [SkippingCombatPhaseComponent] until it is over, so each of its steps is proceeded
+ * past as though it didn't exist (CR 500.11): no priority, no "at the beginning of combat" trigger.
+ */
+@Serializable
+data class SkipNextCombatPhaseComponent(val phases: Int = 1) : Component
+
+/**
+ * Transient marker on the active player while the natural combat phase that consumed a
+ * [SkipNextCombatPhaseComponent] is being proceeded past. `TurnManager.skipsTurnPart` treats every
+ * combat step as skipped while it stands; it is removed as the postcombat main phase begins, and
+ * end-of-turn cleanup drops a stray one.
+ */
+@Serializable
+data object SkippingCombatPhaseComponent : Component
+
+/**
  * The parts of the *current* turn this player skips every instance of — Fatespinner's "the player
  * skips each instance of the chosen step or phase this turn".
  *
@@ -926,7 +979,7 @@ data class PlayerHexproofFromComponent(
 }
 
 /**
- * Marks a player as having protection from each quality in [scopes] (CR 702.16).
+ * Marks a player as having protection from each quality in [grants] (CR 702.16).
  *
  * Player-level protection (The One Ring's "you gain protection from everything until
  * your next turn"). Unlike hexproof/shroud, protection from a quality also prevents
@@ -934,19 +987,39 @@ data class PlayerHexproofFromComponent(
  * For a player only the **D**amage and **T**argeting parts of DEBT apply — players can't
  * be blocked, enchanted (outside Auras), or equipped in the common case.
  *
- * Multiple grants stack additively — each grant appends to [scopes]; the player is
- * protected from a source if it matches **any** scope. The whole component is removed in
- * one shot when the duration elapses ([removeOn]).
+ * Multiple grants stack additively — each grant appends to [grants]; the player is
+ * protected from a source if it matches **any** scope. Each grant keeps its own duration,
+ * so an end-of-turn grant layered on an until-your-next-turn one expires alone; the
+ * component goes once its last grant does.
  *
- * @property scopes The qualities the player is protected from (e.g.
- *   [com.wingedsheep.sdk.scripting.ProtectionScope.Everything]).
- * @property removeOn When this component is removed.
+ * @property grants Each quality the player is protected from (e.g.
+ *   [com.wingedsheep.sdk.scripting.ProtectionScope.Everything]) with when it ends.
  */
 @Serializable
 data class PlayerProtectionComponent(
-    val scopes: List<com.wingedsheep.sdk.scripting.ProtectionScope> = emptyList(),
-    val removeOn: PlayerEffectRemoval = PlayerEffectRemoval.UntilYourNextTurn
-) : Component
+    val grants: List<Grant> = emptyList()
+) : Component {
+    @Serializable
+    data class Grant(
+        val scope: com.wingedsheep.sdk.scripting.ProtectionScope,
+        val removeOn: PlayerEffectRemoval = PlayerEffectRemoval.UntilYourNextTurn
+    )
+
+    /** Every quality the player is currently protected from. */
+    val scopes: List<com.wingedsheep.sdk.scripting.ProtectionScope> get() = grants.map { it.scope }
+
+    /** This component with the grants that end at [removal] dropped, or null when none remain. */
+    fun expire(removal: PlayerEffectRemoval): PlayerProtectionComponent? =
+        grants.filter { it.removeOn != removal }.takeIf { it.isNotEmpty() }?.let(::PlayerProtectionComponent)
+
+    companion object {
+        /** Grants sharing one duration. */
+        fun of(
+            scopes: List<com.wingedsheep.sdk.scripting.ProtectionScope>,
+            removeOn: PlayerEffectRemoval = PlayerEffectRemoval.UntilYourNextTurn
+        ): PlayerProtectionComponent = PlayerProtectionComponent(scopes.map { Grant(it, removeOn) })
+    }
+}
 
 /**
  * Marks a player as unable to play cards from their **hand** (CR 601 casting and CR 305 land
@@ -1196,17 +1269,28 @@ enum class PlayerEffectRemoval {
  * is a player rather than a battlefield permanent, so the protection survives the granter
  * leaving the battlefield (Domri, Anarch of Bolas's +1).
  *
- * Multiple grants stack additively — each call appends to [filters]; a spell is uncounterable
- * if it matches any entry. The whole component is removed in one shot when the duration elapses.
+ * Multiple grants stack additively — each call appends to [grants]; a spell is uncounterable
+ * if any entry covers it. The whole component is removed in one shot when the duration elapses.
  *
- * @property filters Filters matched against the spell on the stack.
+ * @property grants The live grants.
  * @property removeOn When this component is removed.
  */
 @Serializable
 data class SpellsCantBeCounteredComponent(
-    val filters: List<GameObjectFilter> = emptyList(),
+    val grants: List<CounterImmunityGrant> = emptyList(),
     val removeOn: PlayerEffectRemoval = PlayerEffectRemoval.EndOfTurn
 ) : Component
+
+/**
+ * One "spells matching [spellFilter] can't be countered" grant. [counteredBy], when set, narrows
+ * it to counters from spells matching that filter ("… by blue or black spells" — Autumn's Veil);
+ * null stops every counter.
+ */
+@Serializable
+data class CounterImmunityGrant(
+    val spellFilter: GameObjectFilter,
+    val counteredBy: GameObjectFilter? = null
+)
 
 /**
  * Spells matching any of [filters] that the player owning this component casts may be cast as
@@ -1240,12 +1324,16 @@ data class FlashGrantsComponent(
  * @property removeOn When this grant lapses.
  * @property expiresForPlayerId For [PlayerEffectRemoval.UntilYourNextTurn], whose "next turn" ends
  *   the grant. Null → the grant's holder (the normal case: "you may cast …").
+ * @property nextSpellOnly A one-shot "the next [filter] spell you cast this turn" grant (Quicken):
+ *   [com.wingedsheep.engine.handlers.actions.spell.CastTriggers] removes it once the holder casts a
+ *   matching spell, whether or not that spell needed flash.
  */
 @Serializable
 data class FlashGrant(
     val filter: GameObjectFilter,
     val removeOn: PlayerEffectRemoval = PlayerEffectRemoval.EndOfTurn,
-    val expiresForPlayerId: EntityId? = null
+    val expiresForPlayerId: EntityId? = null,
+    val nextSpellOnly: Boolean = false
 )
 
 /** Independent casting bans; cleanup removes only entries whose duration has ended. */
@@ -1300,6 +1388,18 @@ fun GameState.bindingCastBans(playerId: EntityId): List<SpellCastRestriction> =
 @Serializable
 data class CantSearchLibrariesComponent(
     val removeOn: PlayerEffectRemoval = PlayerEffectRemoval.EndOfTurn
+) : Component
+
+/**
+ * The permanents whose static effect this player has paid to ignore until end of turn — the
+ * special action of CR 116.2d ("Any player may pay {2} for that player to ignore this effect until
+ * end of turn", Leonin Arbiter). Keyed by [ObjectRef], so a permanent
+ * that leaves and returns is a new object the payment no longer covers. Taken by
+ * `IgnoreStaticEffectHandler`, read by `LibrarySearchRestrictions`, removed at cleanup.
+ */
+@Serializable
+data class IgnoresStaticEffectsComponent(
+    val sources: Set<ObjectRef>
 ) : Component
 
 /**
@@ -1624,12 +1724,12 @@ data class ManaSpentOnSpellsThisTurnComponent(
 ) : Component
 
 /**
- * Tracks the number of nontoken creatures put into this player's graveyard
- * from the battlefield during the current turn.
- * Cleared at end of turn by TurnManager.
+ * Tracks the number of nontoken creatures that died under this player's (last-known) control
+ * during the current turn. Cleared at end of turn by CleanupPhaseManager.
  *
- * Used by Caller of the Claw: "create a 2/2 green Bear creature token for each
- * nontoken creature put into your graveyard from the battlefield this turn."
+ * Used by Vile Redeemer: "for each nontoken creature that died under your control this turn."
+ * "Put into your graveyard" counts by owner instead, off [CreatureDeathsThisTurnComponent]
+ * (Caller of the Claw).
  */
 @Serializable
 data class NonTokenCreaturesDiedThisTurnComponent(
@@ -1691,6 +1791,53 @@ data class PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent(
 @Serializable
 data class CreatureDeathsThisTurnComponent(
     val deaths: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList()
+) : Component
+
+/**
+ * One permanent destroyed by a spell or ability this turn: its last-known characteristics (a
+ * filter-ready [com.wingedsheep.engine.state.components.stack.EntitySnapshot]) and [destroyedBy],
+ * the player who controlled the spell or ability that destroyed it.
+ */
+@Serializable
+data class PermanentDestructionRecord(
+    val permanent: com.wingedsheep.engine.state.components.stack.EntitySnapshot,
+    val destroyedBy: EntityId
+)
+
+/**
+ * Records each permanent destroyed by a spell or ability (CR 701.8a) while under this player's
+ * control this turn — credited to the last-known controller, in destruction order. Written by
+ * `ZoneTransitionService` from `ZoneEntryOptions.destroyedBy`; a destruction replaced by another
+ * destination, a sacrifice, and state-based destruction (no spell or ability performs it) aren't
+ * recorded. Cleared at end of turn by CleanupPhaseManager. Backs
+ * [com.wingedsheep.sdk.scripting.conditions.PermanentDestroyedThisTurn] (Cobra Trap).
+ */
+@Serializable
+data class PermanentsDestroyedThisTurnComponent(
+    val destructions: List<PermanentDestructionRecord> = emptyList()
+) : Component
+
+/**
+ * One spell countered this turn: its characteristics as it last existed on the stack (a filter-ready
+ * [com.wingedsheep.engine.state.components.stack.EntitySnapshot]) and [counteredBy], the player who
+ * controlled the spell or ability that countered it.
+ */
+@Serializable
+data class SpellCounterRecord(
+    val spell: com.wingedsheep.engine.state.components.stack.EntitySnapshot,
+    val counteredBy: EntityId
+)
+
+/**
+ * Records each spell this player cast that a spell or ability countered this turn (CR 701.6a), in
+ * counter order — whatever the destination (graveyard, hand, library, exile). Written by
+ * `SpellCounterer`; a counter replaced by "exile it instead" and a spell that doesn't resolve for
+ * want of legal targets aren't recorded. Cleared at end of turn by CleanupPhaseManager. Backs
+ * [com.wingedsheep.sdk.scripting.conditions.SpellCounteredThisTurn] (Summoning Trap).
+ */
+@Serializable
+data class SpellsCounteredThisTurnComponent(
+    val counters: List<SpellCounterRecord> = emptyList()
 ) : Component
 
 /**
@@ -2179,9 +2326,32 @@ data class EnteredPermanentRecord(
      * whether the permanent now on the battlefield under [entityId] is the object that made this
      * entry or a later one (CR 400.7). Null on records from saved games that predate it.
      */
-    val entryTimestamp: Long? = null
+    val entryTimestamp: Long? = null,
+    /**
+     * The entering permanent's characteristics as it entered (projected types, colours, P/T, mana
+     * value, name, token status), so a filter can ask about the object long after it has left or
+     * changed — "an opponent had a green creature enter the battlefield under their control this
+     * turn" (Permafrost Trap) is matched against this. Null on records from saved games that
+     * predate it; [asSnapshot] rebuilds the type-and-token part from the other fields then.
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val snapshot: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null
 ) {
     val isLand: Boolean get() = com.wingedsheep.sdk.core.CardType.LAND in cardTypes
+
+    /** The entry as an [com.wingedsheep.engine.state.components.stack.EntitySnapshot] a filter can match. */
+    fun asSnapshot(): com.wingedsheep.engine.state.components.stack.EntitySnapshot =
+        snapshot ?: com.wingedsheep.engine.state.components.stack.EntitySnapshot(
+            entityId = entityId,
+            subtypes = subtypes,
+            typeLine = com.wingedsheep.sdk.core.TypeLine(
+                cardTypes = cardTypes,
+                subtypes = subtypes.map { com.wingedsheep.sdk.core.Subtype(it) }.toSet()
+            ),
+            wasToken = isToken,
+            battlefieldEntryTimestamp = entryTimestamp,
+        )
 }
 
 /**
@@ -2201,8 +2371,9 @@ data class EnteredPermanentRecord(
  *    battlefield under your control this turn", Bioengineered Future) and the
  *    `PermanentTypeEnteredBattlefieldThisTurn` condition (Mechan Shieldmate's "as long as an
  *    artifact entered the battlefield under your control this turn").
- *  - [countOfType] → `DynamicAmount.CardTypeEnteredUnderControlThisTurn` ("if three or more
- *    artifacts entered the battlefield under your control this turn", Malcator, Purity Overseer).
+ *  - [entries] matched by filter → `DynamicAmount.PermanentsEnteredUnderControlThisTurn` ("if three
+ *    or more artifacts entered the battlefield under your control this turn", Malcator, Purity
+ *    Overseer; "if an opponent had a green creature enter …", Permafrost Trap).
  *  - [countTokens] → `TurnTracker.TOKENS_CREATED` ("activate only if you created a token this
  *    turn", Idol of Oblivion; "the number of tokens you created this turn", Thalisse, Reverent
  *    Medium) — a created token's entry is its creation (CR 111.2); a resolved permanent-spell copy
@@ -2233,6 +2404,22 @@ data class PermanentsEnteredUnderControlThisTurnComponent(
     fun includes(entityId: EntityId, entryTimestamp: Long): Boolean =
         entries.any { it.entityId == entityId && it.entryTimestamp == entryTimestamp }
 }
+
+/**
+ * The previous turn's [PermanentsEnteredUnderControlThisTurnComponent] entries, rolled over by
+ * [com.wingedsheep.engine.core.CleanupPhaseManager] as it clears the this-turn log. "Last turn" is
+ * the immediately preceding turn, whoever's it was (Ephara, God of the Polis's upkeep trigger also
+ * fires on opponents' upkeeps). [turnNumber] is the turn the entries belong to: a reader only
+ * trusts the record while `state.turnNumber == turnNumber + 1`, so a turn whose log was empty —
+ * nothing is rolled over then — never leaves an older turn's record looking current. A repeated
+ * cleanup step (CR 514.3a) appends to the same turn's record rather than wiping it.
+ * Backs `DynamicAmount.CardTypeEnteredUnderControlLastTurn`.
+ */
+@Serializable
+data class PermanentsEnteredUnderControlLastTurnComponent(
+    val turnNumber: Int,
+    val entries: List<EnteredPermanentRecord> = emptyList()
+) : Component
 
 /**
  * How many nontoken permanents this player **put** onto the battlefield during the current turn —
@@ -2445,37 +2632,48 @@ data class CombatDamageReceivedThisTurnComponent(
 ) : Component
 
 /**
- * Every source that dealt *combat* damage to this player this turn, each frozen as it stood when it
- * dealt the damage ([com.wingedsheep.engine.state.components.battlefield.DamageSourceLki]: controller,
- * creature-ness, card types, legendary-ness, subtypes, name). Amounts aren't kept — only which
- * sources connected. Recorded at the one place all damage to a player funnels
- * through ([com.wingedsheep.engine.handlers.effects.DamageUtils.trackDamageReceivedByPlayer]), so only
+ * Every source that dealt damage to this player this turn, each frozen as it stood when it dealt the
+ * damage ([com.wingedsheep.engine.state.components.battlefield.DamageSourceLki]: controller,
+ * creature-ness, card types, legendary-ness, subtypes, name) — combat hits in [combatSources], noncombat
+ * hits in [noncombatSources]. Amounts aren't kept — only which sources connected. Recorded at the
+ * one place all damage to a player funnels through
+ * ([com.wingedsheep.engine.handlers.effects.DamageUtils.trackDamageReceivedByPlayer]), so only
  * damage actually dealt is recorded; cleared at end of turn by CleanupPhaseManager.
  *
- * Backs `DynamicAmount.CombatDamageSourcesThisTurn` — "target nonland permanent controlled by a
- * player who was dealt combat damage by three or more Pirates this turn" (Admiral Beckett Brass),
- * "an opponent was dealt combat damage by a legendary creature this turn" (Blitzball). Its rulings
- * (Beckett's) fix the shape: the sources count as they were when they dealt the damage,
- * whether or not they are still on the battlefield or still Pirates, and a source that dealt combat
- * damage twice (double strike) counts once — [countMatching] counts distinct source objects.
+ * Backs `DynamicAmount.DamageSourcesThisTurn` — "target nonland permanent controlled by a player who
+ * was dealt combat damage by three or more Pirates this turn" (Admiral Beckett Brass), "an opponent
+ * was dealt combat damage by a legendary creature this turn" (Blitzball), "if you've been dealt
+ * damage by two or more creatures this turn" (Inferno Trap). Its rulings (Beckett's) fix the shape:
+ * the sources count as they were when they dealt the damage, whether or not they are still on the
+ * battlefield or still Pirates, and a source that dealt damage twice (double strike, or combat and
+ * then noncombat) counts once — [countMatching] counts distinct source objects.
  */
 @Serializable
-data class CombatDamageSourcesThisTurnComponent(
-    val sources: Set<com.wingedsheep.engine.state.components.battlefield.DamageSourceLki> = emptySet()
+data class DamageReceivedSourcesThisTurnComponent(
+    val combatSources: Set<com.wingedsheep.engine.state.components.battlefield.DamageSourceLki> = emptySet(),
+    val noncombatSources: Set<com.wingedsheep.engine.state.components.battlefield.DamageSourceLki> = emptySet(),
 ) : Component {
     /** Record a hit; a source already on record with the same snapshot is not added twice. */
-    fun adding(source: com.wingedsheep.engine.state.components.battlefield.DamageSourceLki): CombatDamageSourcesThisTurnComponent {
+    fun adding(
+        source: com.wingedsheep.engine.state.components.battlefield.DamageSourceLki,
+        isCombatDamage: Boolean,
+    ): DamageReceivedSourcesThisTurnComponent {
         val key = source.copy(amount = 0)
-        return if (key in sources) this else copy(sources = sources + key)
+        return when {
+            isCombatDamage -> if (key in combatSources) this else copy(combatSources = combatSources + key)
+            else -> if (key in noncombatSources) this else copy(noncombatSources = noncombatSources + key)
+        }
     }
 
     /**
-     * How many distinct source objects matched [filter] when they dealt this player combat damage,
-     * "you" being [youId]. A source recorded twice with different snapshots (it changed between first-
-     * strike and regular damage) is one source, matching if either snapshot does.
+     * How many distinct source objects matched [filter] when they dealt this player damage — combat
+     * damage only when [combatOnly] — "you" being [youId]. A source recorded twice with different
+     * snapshots (it changed between first-strike and regular damage) is one source, matching if
+     * either snapshot does.
      */
-    fun countMatching(filter: GameObjectFilter, youId: EntityId): Int =
-        sources.filter { it.matches(filter, youId) }.distinctBy { it.sourceId ?: it }.size
+    fun countMatching(filter: GameObjectFilter, youId: EntityId, combatOnly: Boolean): Int =
+        (if (combatOnly) combatSources else combatSources + noncombatSources)
+            .filter { it.matches(filter, youId) }.distinctBy { it.sourceId ?: it }.size
 }
 
 
@@ -2536,7 +2734,13 @@ data class CombatDeclarationGrant(
     /** When the effect was created; the latest grant covering a declaration wins. */
     val timestamp: Long,
     val declarations: Set<CombatDeclaration>,
-    val declaringPlayers: Set<EntityId>
+    val declaringPlayers: Set<EntityId>,
+    /**
+     * "This combat" rather than "this turn": the grant is dropped when the combat phase ends
+     * ([com.wingedsheep.engine.mechanics.combat.CombatManager.endCombat]), so a later combat phase
+     * this turn is declared as usual.
+     */
+    val endsWithCombat: Boolean = false
 )
 
 /**
@@ -2657,3 +2861,15 @@ data class SpellKeywordGrant(
     val keyword: Keyword,
     val spellFilter: GameObjectFilter
 )
+
+/**
+ * How many times this player searched their own library this turn (CR 701.23), counted once per
+ * search whether or not a card was found. Recorded by `EmitLibrarySearchedEventExecutor` beside the
+ * `LibrarySearchedEvent` it emits; a search of another player's library or a forbidden search
+ * records nothing. Cleared at end of turn by CleanupPhaseManager. Backs
+ * [com.wingedsheep.sdk.scripting.values.TurnTracker.LIBRARY_SEARCHES] (Archive Trap).
+ */
+@Serializable
+data class LibrariesSearchedThisTurnComponent(
+    val count: Int = 0
+) : Component

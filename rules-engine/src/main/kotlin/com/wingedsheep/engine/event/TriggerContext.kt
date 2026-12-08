@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.event
 
+import com.wingedsheep.engine.state.components.stack.withHostDeparture
 import com.wingedsheep.engine.core.AbilityActivatedEvent
 import com.wingedsheep.engine.core.AbilityTriggeredEvent
 import com.wingedsheep.engine.core.AttackersDeclaredEvent
@@ -55,6 +56,11 @@ data class TriggerContext(
     val triggeringBattlefieldTimestamp: Long? = null,
     val triggeringPlayerId: EntityId? = null,
     val damageAmount: Int? = null,
+    /**
+     * For a prevention rider: the damage that reached the prevention, before it prevented any —
+     * read by `WOULD_BE_DAMAGE_AMOUNT` (falls back to [damageAmount] when unset).
+     */
+    val wouldBeDamageAmount: Int? = null,
     /** Final result captured for a die-roll observer, independent of later rolls. */
     val dieResult: Int? = null,
     /** Every final result of the roll instruction behind a one-or-more-dice trigger. */
@@ -208,6 +214,12 @@ data class TriggerContext(
      */
     val manaValueOfTriggeringSpell: Int? = null,
     /**
+     * For SpellCastEvent triggers — how many times the triggering spell was kicked, frozen at
+     * cast. `null` when unkicked or not driven by a spell cast. Read by
+     * `ContextPropertyKey.TIMES_TRIGGERING_SPELL_WAS_KICKED` (Rumbling Aftershocks).
+     */
+    val timesTriggeringSpellWasKicked: Int? = null,
+    /**
      * For SpellCastEvent triggers — the value chosen for `{X}` on the triggering spell (CR 601.2b).
      * `null` when the trigger was not driven by a spell cast or the spell had no {X}. Read by
      * `ContextPropertyKey.X_VALUE_OF_TRIGGERING_SPELL` so abilities like Geometer's Arthropod can
@@ -336,6 +348,15 @@ data class TriggerContext(
      * case, and leaves the attach case on its live read (CR 611.2b). `null` otherwise.
      */
     val unattachedFromEntityId: EntityId? = null,
+    /**
+     * For an attachment's own "enters" trigger — the permanent it entered attached to, frozen at
+     * trigger time. Resolves
+     * [com.wingedsheep.sdk.scripting.targets.EffectTarget.AttachedToTriggeringPermanent] for "when
+     * this Aura enters attached to a creature, … that creature" (Infinite Reflection): if the Aura
+     * is moved to another creature before the trigger resolves, "that creature" is still the first
+     * one (the card's ruling). `null` otherwise.
+     */
+    val enteredAttachedToEntityId: EntityId? = null,
     /**
      * For a battlefield-departure trigger — the creature the departing permanent chose as it
      * entered, frozen off the leave event's last-known snapshot. Resolves
@@ -475,6 +496,7 @@ data class TriggerContext(
                     modesChosenCount = event.chosenModesCount.takeIf { it > 0 },
                     manaSpentOnTriggeringSpell = event.totalManaSpent.takeIf { it > 0 },
                     colorsSpentOnTriggeringSpell = event.distinctColorsSpent.takeIf { it > 0 },
+                    timesTriggeringSpellWasKicked = event.timesKicked.takeIf { it > 0 },
                     manaValueOfTriggeringSpell = event.manaValue.takeIf { it > 0 },
                     xValueOfTriggeringSpell = event.xValue
                 )
@@ -571,10 +593,12 @@ data class TriggerContext(
                     triggeringEntityId = event.creatureId,
                     triggeringPlayerId = event.controllerId
                 )
-                // Monstrosity (CR 701.37b): same shape as renown.
+                // Monstrosity (CR 701.37b): same shape as renown, plus the "monstrosity X" value
+                // its triggers read as their own X (CR 701.37c — Hydra Broodmaster).
                 is com.wingedsheep.engine.core.BecameMonstrousEvent -> TriggerContext(
                     triggeringEntityId = event.entityId,
-                    triggeringPlayerId = event.controllerId
+                    triggeringPlayerId = event.controllerId,
+                    xValue = event.xValue
                 )
                 // Manifest dread (CR 701.60): the cards put into the graveyard this way are
                 // carried as capturedEntityIds, seeded into the resolving trigger's pipeline under
@@ -684,6 +708,12 @@ data class TriggerContext(
                     triggeringPlayerId = event.targetEntityId.takeIf { event.targetIsPlayer },
                     targetingSourceEntityId = event.sourceEntityId
                 )
+                // A library search (CR 701.23): the searcher is "that player", so a payoff on
+                // "whenever an opponent searches their library, that player …" (Ob Nixilis,
+                // Unshackled) resolves Player.TriggeringPlayer to them.
+                is com.wingedsheep.engine.core.LibrarySearchedEvent -> TriggerContext(
+                    triggeringPlayerId = event.playerId
+                )
                 is com.wingedsheep.engine.core.LibraryShuffledEvent -> TriggerContext(
                     // "…deals 2 damage to that player" — the shuffler is the triggering player.
                     triggeringPlayerId = event.playerId
@@ -769,4 +799,13 @@ internal fun com.wingedsheep.engine.handlers.EffectContext.withoutDepartedCaptur
     val departed = refs.filterNot { state.isCurrentObject(it) }.mapTo(HashSet()) { it.entityId }
     if (departed.isEmpty()) return this
     return copy(pipeline = pipeline.copy(storedCollections = pipeline.storedCollections + (key to captured - departed)))
+}
+
+/** Carries [departed] onto the triggering attachment's own snapshot when that was its last host. */
+internal fun TriggerContext.withHostDeparture(
+    departed: com.wingedsheep.engine.state.components.stack.EntitySnapshot,
+): TriggerContext {
+    val snapshot = triggeringLastKnownSnapshot ?: return this
+    val updated = snapshot.withHostDeparture(departed)
+    return if (updated === snapshot) this else copy(triggeringLastKnownSnapshot = updated)
 }

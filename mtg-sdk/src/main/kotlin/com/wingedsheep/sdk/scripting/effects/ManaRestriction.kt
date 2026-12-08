@@ -91,8 +91,8 @@ sealed interface ManaRestriction {
      *   - [allowAbilities] — an activated ability whose source is colorless, read off the source's
      *     projected colors at payment time (so a permanent made colorless by Mycosynth Lattice counts);
      *   - [permanentSourcesOnly] — narrows the abilities half to sources on the battlefield
-     *     ("an ability of a colorless permanent", Cultivator Drone), where the default also admits a
-     *     colorless card's ability from another zone ("abilities of colorless Eldrazi", Eldrazi Temple).
+     *     ("an ability of a colorless permanent", Cultivator Drone; Eldrazi Temple too, per its
+     *     2016-04-08 ruling), where the default also admits a colorless card's ability from another zone.
      *
      * `ColorlessSpellsOrAbilitiesOnly()` is the plain "cast colorless spells" (Sage of the
      * Unknowable composes it with [AbilityActivationOnly] for "or to activate an ability"). It is
@@ -302,11 +302,20 @@ sealed interface ManaRestriction {
      * from the caster's **own** graveyard — by flashback, disturb, harmonize, escape, or a
      * graveyard-cast permission alike. A card cast out of an opponent's graveyard doesn't
      * qualify ("your graveyard"), and ability activations never do. Rootcoil Creeper.
+     *
+     * [anyGraveyard] widens the origin to **a** graveyard — any player's, so a spell cast out of an
+     * opponent's graveyard (Dire Fleet Daredevil's permission) qualifies too. Altar of the Lost's
+     * "spend this mana only to cast spells with flashback from a graveyard" is
+     * `AllOf(SpellsWithKeywordOnly(Keyword.FLASHBACK), CastFromGraveyardOnly(anyGraveyard = true))`.
      */
     @SerialName("CastFromGraveyardOnly")
     @Serializable
-    data object CastFromGraveyardOnly : ManaRestriction {
-        override val description: String = "Spend this mana only to cast spells from your graveyard"
+    data class CastFromGraveyardOnly(
+        val anyGraveyard: Boolean = false,
+    ) : ManaRestriction {
+        override val description: String =
+            if (anyGraveyard) "Spend this mana only to cast spells from a graveyard"
+            else "Spend this mana only to cast spells from your graveyard"
     }
 
     /**
@@ -396,7 +405,7 @@ sealed interface ManaRestriction {
     /**
      * "Spend this mana only to cast spells that have [keyword]" — a spell whose card has the
      * keyword in its definition (printed, or derived from a parameterized keyword ability such as
-     * foretell or flashback). A keyword granted to the spell by another effect isn't read yet. Niko Defies Destiny's "cast spells that have foretell" is
+     * foretell or flashback). A keyword granted to the spell by another effect isn't read yet, except flashback: a flashback cast always counts as a spell with flashback, granted (Snapcaster Mage) or printed. Niko Defies Destiny's "cast spells that have foretell" is
      * `SpellsWithKeywordOnly(Keyword.FORETELL)`. Rejects ability activations and non-cast spends.
      */
     @SerialName("SpellsWithKeywordOnly")

@@ -1,7 +1,7 @@
 package com.wingedsheep.engine.mechanics.mana
 import com.wingedsheep.engine.state.components.battlefield.chosenCreatureOf
 import com.wingedsheep.engine.state.components.battlefield.chosenSubtype
-import com.wingedsheep.engine.state.components.battlefield.chosenColor
+import com.wingedsheep.engine.state.components.battlefield.chosenColors
 import com.wingedsheep.engine.state.components.battlefield.chosenOpponent
 import com.wingedsheep.engine.state.components.battlefield.chosenPlayer
 import com.wingedsheep.engine.state.components.battlefield.CastChoicesComponent
@@ -701,11 +701,12 @@ class CostCalculator(
                     .filterIsInstance<ManaSymbol.Colored>()
                     .forEach(addColoredIncrease)
             }
-            is CostModification.IncreaseColoredPerUnit -> {
+            is CostModification.IncreaseManaPerUnit -> {
                 val units =
                     evaluateReduction(state, modification.countSource, casterId, chosenTargets, abilitySourceId, cardDef)
-                val coloredSymbols = ManaCost.parse(modification.symbols).symbols
-                    .filterIsInstance<ManaSymbol.Colored>()
+                val perUnit = ManaCost.parse(modification.symbols)
+                val coloredSymbols = perUnit.symbols.filterIsInstance<ManaSymbol.Colored>()
+                if (units > 0 && perUnit.genericAmount > 0) addGenericIncrease(units * perUnit.genericAmount)
                 repeat(units) { coloredSymbols.forEach(addColoredIncrease) }
             }
             is CostModification.IncreaseGenericPerOtherSpellThisTurn -> {
@@ -777,8 +778,14 @@ class CostCalculator(
             // "for each target [beyond the first]" — different players and objects, not uses of
             // the word "target" (Hinata's ruling). 0 while targets are still unchosen;
             // [calculateMinPossibleCost] prices the cheapest reachable count for affordability.
-            is CostReductionSource.ChosenTargets ->
-                (chosenTargets.distinct().size - source.beyond).coerceAtLeast(0)
+            // With a filter only the matching targets count — "for each creature it targets"
+            // (Battlefield Thaumaturge), read relative to the modifier's permanent.
+            is CostReductionSource.ChosenTargets -> {
+                val counted = source.filter?.let { filter ->
+                    countTargetsMatchingFilter(state, playerId, chosenTargets.distinct(), filter, abilitySourceId)
+                } ?: chosenTargets.distinct().size
+                (counted - source.beyond).coerceAtLeast(0)
+            }
             is CostReductionSource.FixedIfCreatureAttackingYou -> {
                 if (isAnyCreatureAttacking(state, playerId)) source.amount else 0
             }
@@ -837,11 +844,20 @@ class CostCalculator(
     ): Int {
         val spellTypes = spellCard?.typeLine?.cardTypes?.toSet().orEmpty()
         if (spellTypes.isEmpty()) return 0
-        val exiledTypes = LinkedExileLookup.exiledCards(state, abilitySourceId)
-            .mapNotNull { state.getEntity(it)?.get<CardComponent>()?.typeLine?.cardTypes }
-            .flatMapTo(mutableSetOf()) { it }
+        val exiledTypes = linkedExileCardTypes(state, abilitySourceId)
         return spellTypes.count { it in exiledTypes }
     }
+
+    /**
+     * The distinct card types among the cards exiled with [sourceId] (its linked-exile pile),
+     * read off their printed type lines — exiled cards have no battlefield projection. Shared by
+     * the per-type reduction above and the [CardPredicate.SharesCardTypeWithLinkedExile] spell
+     * filter (Semblance Anvil's flat "{2} less" for spells sharing a type with the imprinted card).
+     */
+    private fun linkedExileCardTypes(state: GameState, sourceId: EntityId?): Set<CardType> =
+        LinkedExileLookup.exiledCards(state, sourceId)
+            .mapNotNull { state.getEntity(it)?.get<CardComponent>()?.typeLine?.cardTypes }
+            .flatMapTo(mutableSetOf()) { it }
 
     /**
      * The number of distinct card types (CR 205.2a) among the cards in [playerId]'s graveyard —
@@ -1200,9 +1216,73 @@ class CostCalculator(
             castUsing, zonePermissionModification,
         )
         if (!countsTargets) return TargetPricedCost(pricing.priced(pricing.optimisticTargets), null)
+        val key = perTargetCountKey(state, cardDef, modifiers)
+        if (key != null) {
+            val table = pricing.pricedByDistinctAndMatching(key)
+            return TargetPricedCost(table.values.minBy { it.cmc }, if (withTable) table else null)
+        }
         val range = pricing.countRange()
         val min = listOf(range.first, range.last).map(pricing::pricedAt).minBy { it.cmc }
         return TargetPricedCost(min, if (withTable) range.associateWith(pricing::pricedAt) else null)
+    }
+
+    /**
+     * The filter the filtered per-target modifiers in play count by ("for each creature it
+     * targets" — Battlefield Thaumaturge) — the spell's own and the battlefield's, whether or not
+     * they apply to this cast, so [targetPriceCountedIds] reaches the same answer from the state
+     * alone. With one, a spell's price depends on how many different targets it has (for any
+     * modifier counting every target — Hinata, Fireball) *and* how many of them match, so
+     * [priceByTargets] keys its table by both ([targetPriceKey]). Null when no per-target modifier
+     * in play has a filter — or two have different ones, which no card prints yet: the table is
+     * then keyed by different targets alone.
+     */
+    private fun perTargetCountKey(
+        state: GameState,
+        cardDef: CardDefinition,
+        modifiers: List<Pair<EntityId, ModifySpellCost>>,
+    ): PerTargetKey? {
+        val keyed = buildList {
+            for (ability in cardDef.script.staticAbilities) {
+                if (ability is ModifySpellCost && ability.target == SpellCostTarget.SelfCast) {
+                    chosenTargetsSource(ability.modification)?.let { add(null to it) }
+                }
+            }
+            for ((sourceId, ability) in modifiers) chosenTargetsSource(ability.modification)?.let { add(sourceId to it) }
+        }
+        val filtered = keyed.filter { it.second.filter != null }
+        val (sourceId, first) = filtered.firstOrNull() ?: return null
+        if (filtered.any { it.second.filter != first.filter }) return null
+        return PerTargetKey(first.filter!!, sourceId)
+    }
+
+    private class PerTargetKey(val filter: GameObjectFilter, val sourceId: EntityId?)
+
+    private fun chosenTargetsSource(modification: CostModification): CostReductionSource.ChosenTargets? =
+        (sourceFromModification(modification) ?: when (modification) {
+            is CostModification.IncreaseGenericBy -> modification.source
+            is CostModification.IncreaseManaPerUnit -> modification.countSource
+            else -> null
+        }) as? CostReductionSource.ChosenTargets
+
+    /**
+     * The objects that count as matching targets when [cardDef]'s `manaCostByTargetCount` table is
+     * keyed by [targetPriceKey] ([perTargetCountKey]) — every object in play matching the filter,
+     * so the client can count the chosen targets among them. Null when the table is keyed by
+     * different targets alone.
+     */
+    fun targetPriceCountedIds(state: GameState, cardDef: CardDefinition, casterId: EntityId): List<EntityId>? {
+        val key = perTargetCountKey(state, cardDef, scanModifySpellCost(state)) ?: return null
+        val candidates = buildList {
+            addAll(state.getBattlefield())
+            addAll(state.stack)
+            for (playerId in state.turnOrder) {
+                addAll(state.getZone(playerId, Zone.GRAVEYARD))
+                addAll(state.getZone(playerId, Zone.EXILE))
+            }
+        }
+        val projected = state.projectedState
+        val context = PredicateContext(controllerId = casterId, sourceId = key.sourceId)
+        return candidates.filter { predicateEvaluator.matches(state, projected, it, key.filter, context) }
     }
 
     /**
@@ -1307,6 +1387,25 @@ class CostCalculator(
 
         /** Priced with [count] different targets, the discount-earning ones first. */
         fun pricedAt(count: Int): ManaCost = priced((optimisticTargets + legalTargets).distinct().take(count))
+
+        /**
+         * Every reachable pair of different-target count ([countRange]) and how many of those
+         * match [key]'s filter, priced and keyed by [targetPriceKey] — the discount-earning
+         * targets first within each side.
+         */
+        fun pricedByDistinctAndMatching(key: PerTargetKey): Map<Int, ManaCost> {
+            val projected = state.projectedState
+            val context = PredicateContext(controllerId = casterId, sourceId = key.sourceId)
+            val (matching, others) = (optimisticTargets + legalTargets).distinct()
+                .partition { predicateEvaluator.matches(state, projected, it, key.filter, context) }
+            return buildMap {
+                for (distinct in countRange()) {
+                    for (matched in maxOf(0, distinct - others.size)..minOf(distinct, matching.size)) {
+                        put(targetPriceKey(distinct, matched), priced(matching.take(matched) + others.take(distinct - matched)))
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -1471,7 +1570,7 @@ class CostCalculator(
     private fun targetCountDirection(modification: CostModification): Boolean? {
         val source = sourceFromModification(modification) ?: when (modification) {
             is CostModification.IncreaseGenericBy -> modification.source
-            is CostModification.IncreaseColoredPerUnit -> modification.countSource
+            is CostModification.IncreaseManaPerUnit -> modification.countSource
             else -> null
         }
         if (source !is CostReductionSource.ChosenTargets) return null
@@ -1520,6 +1619,19 @@ class CostCalculator(
         return targets.any { entityId ->
             predicateEvaluator.matches(state, projected, entityId, filter, context)
         }
+    }
+
+    /** How many of [targets] match the filter, read like [anyTargetMatchesFilter]. */
+    private fun countTargetsMatchingFilter(
+        state: GameState,
+        playerId: EntityId,
+        targets: List<EntityId>,
+        filter: GameObjectFilter,
+        sourceId: EntityId? = null,
+    ): Int {
+        val projected = state.projectedState
+        val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
+        return targets.count { predicateEvaluator.matches(state, projected, it, filter, context) }
     }
 
     /** The first of [candidates] matching the filter. */
@@ -1897,6 +2009,11 @@ class CostCalculator(
         )
     }
 
+    /** Printed subtype, or any creature type when the card has Changeling (CR 702.73a). */
+    private fun hasSubtypeOrChangeling(cardDef: CardDefinition, subtype: Subtype): Boolean =
+        cardDef.characteristicTypeLine.hasSubtype(subtype) ||
+            (Keyword.CHANGELING in cardDef.keywords && subtype.value in Subtype.ALL_CREATURE_TYPES)
+
     private fun matchesCardPredicate(
         cardDef: CardDefinition,
         predicate: CardPredicate,
@@ -1946,9 +2063,11 @@ class CostCalculator(
             CardPredicate.IsMonocolored -> spellColors.size == 1
             is CardPredicate.HasExactlyColors -> spellColors.size == predicate.count
 
-            is CardPredicate.HasSubtype -> typeLine.hasSubtype(predicate.subtype)
-            is CardPredicate.NotSubtype -> !typeLine.hasSubtype(predicate.subtype)
-            is CardPredicate.HasAnyOfSubtypes -> predicate.subtypes.any { typeLine.hasSubtype(it) }
+            // A Changeling spell is every creature type in every zone (CR 702.73a), so a Changeling
+            // spell counts for "Eldrazi spells cost {2} less" (Eye of Ugin) and is never "non-Goblin".
+            is CardPredicate.HasSubtype -> hasSubtypeOrChangeling(cardDef, predicate.subtype)
+            is CardPredicate.NotSubtype -> !hasSubtypeOrChangeling(cardDef, predicate.subtype)
+            is CardPredicate.HasAnyOfSubtypes -> predicate.subtypes.any { hasSubtypeOrChangeling(cardDef, it) }
             is CardPredicate.HasBasicLandType -> typeLine.hasSubtype(Subtype(predicate.landType))
             is CardPredicate.NameEquals -> cardDef.name == predicate.name
             // Room-name distinctness is a resolution-time search filter, not a cost concern.
@@ -1995,7 +2114,7 @@ class CostCalculator(
             CardPredicate.PowerGreaterThanBase -> false
             CardPredicate.ManaValueIsEven -> manaValue % 2 == 0
             CardPredicate.ManaValueIsOdd -> manaValue % 2 != 0
-            CardPredicate.HasXInManaCost -> cardDef.manaCost.hasX
+            is CardPredicate.HasManaSymbolInCost -> cardDef.manaCost.has(predicate.kind)
             CardPredicate.HasRepeatedManaSymbol -> cardDef.manaCost.hasRepeatedSymbol
             is CardPredicate.ManaCostIs -> cardDef.manaCost == predicate.manaCost
             is CardPredicate.ColoredManaSymbolsAtLeast ->
@@ -2064,23 +2183,30 @@ class CostCalculator(
             }
             is CardPredicate.SharesCreatureTypeWith -> true
             is CardPredicate.SharesCardTypeWith -> true
-            CardPredicate.SharesCardTypeWithLinkedExile -> true
+            // "spells that share a card type with the exiled card" (Semblance Anvil). The pile
+            // hangs off the cost source, so it can be judged here rather than failing open; no
+            // source or state in hand (a rider with no owning permanent) fails closed.
+            CardPredicate.SharesCardTypeWithLinkedExile -> {
+                if (sourceEntityId == null || state == null) false
+                else {
+                    val exiledTypes = linkedExileCardTypes(state, sourceEntityId)
+                    typeLine.cardTypes.any { it in exiledTypes }
+                }
+            }
             CardPredicate.SharesNameWithLinkedExile -> true
             is CardPredicate.SharesColorWith -> true
             is CardPredicate.SharesManaValueWith -> true
             is CardPredicate.SharesNameWith -> true
             is CardPredicate.SharesColorWithPermanentYouControl -> true
             is CardPredicate.SharesNameWithYourCard -> true
+            is CardPredicate.SharesNameWithAttachment -> true
             is CardPredicate.DoesNotShareCreatureTypeWithPermanentYouControl -> true
             is CardPredicate.DoesNotShareLandTypeWithPermanentYouControl -> true
             CardPredicate.SharesColorWithRecipient -> false
             CardPredicate.SharesColorWithTriggeringMana -> false
             CardPredicate.SharesChosenColorWithSource -> {
                 if (sourceEntityId == null || state == null) return false
-                val chosenColor = state.getEntity(sourceEntityId)
-                    ?.chosenColor()
-                    ?: return false
-                spellColors.contains(chosenColor)
+                state.getEntity(sourceEntityId)?.chosenColors().orEmpty().any { it in spellColors }
             }
 
             is CardPredicate.HasSubtypeFromVariable -> true
@@ -2575,6 +2701,16 @@ class CostCalculator(
     }
 
     companion object {
+        /**
+         * How a `manaCostByTargetCount` key packs two counts when the action carries
+         * `targetPriceCountedIds`: `distinct + TARGET_PRICE_MATCHED_STRIDE * matched`, where
+         * `distinct` is the spell's different targets and `matched` how many are counted ids. No
+         * spell reaches a thousand targets.
+         */
+        const val TARGET_PRICE_MATCHED_STRIDE = 1000
+
+        fun targetPriceKey(distinct: Int, matched: Int): Int = distinct + TARGET_PRICE_MATCHED_STRIDE * matched
+
         /** The X [minPossibleXCredit] prices at — far above any reduction a board can supply. */
         private const val X_CREDIT_PROBE = 1000
 

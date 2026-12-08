@@ -10,6 +10,7 @@ import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.effects.permanent.attachments.AttachmentMover
 import com.wingedsheep.engine.handlers.effects.library.CascadeExecutor
 import com.wingedsheep.engine.handlers.effects.library.ChooseOnePerCategoryExecutor
+import com.wingedsheep.engine.handlers.effects.library.ChoosePileRouting
 import com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils
 import com.wingedsheep.engine.handlers.effects.library.CastAnyNumberFromCollectionWithoutPayingCostExecutor
 import com.wingedsheep.engine.handlers.effects.library.CastFromCollectionWithoutPayingCostExecutor
@@ -421,23 +422,13 @@ class LibraryAndZoneContinuationResumer(
                 ?: return ExecutionResult.error(state, "Expected a spell face choice")
             faces.getOrNull(index) ?: return ExecutionResult.error(state, "Invalid spell face")
         } else if (faces.size == 1) faces.single() else {
-            val card = state.getEntity(selected)?.get<com.wingedsheep.engine.state.components.identity.CardComponent>()
-                ?: return ExecutionResult.error(state, "Selected card is missing")
-            val definition = services.cardRegistry.getCard(card.cardDefinitionId)
+            if (state.getEntity(selected)?.get<com.wingedsheep.engine.state.components.identity.CardComponent>() == null)
+                return ExecutionResult.error(state, "Selected card is missing")
             return state.suspendForDecision(
-                { id -> ChooseOptionDecision(
-                    id = id, playerId = continuation.playerId, prompt = "Choose which spell to cast",
-                    context = DecisionContext(sourceId = continuation.sourceId, sourceName = continuation.sourceName, phase = DecisionPhase.RESOLUTION),
-                    options = faces.map {
-                        when (it) {
-                            -1 -> card.name
-                            -2 -> definition!!.backFace!!.name
-                            com.wingedsheep.engine.mechanics.SplitSpellCasts.FUSED_FACE -> "${card.name} (fused)"
-                            else -> definition!!.cardFaces[it].name
-                        }
-                    },
-                    optionCardIds = faces.indices.associateWith { listOf(selected) }
-                ) },
+                com.wingedsheep.engine.handlers.effects.library.SelectFromCollectionExecutor.spellFaceQuestion(
+                    state, services.cardRegistry, continuation.playerId, continuation.sourceId,
+                    continuation.sourceName, selected, faces,
+                ),
                 continuation.copy(selectedSpellCard = selected)
             )
         }
@@ -675,10 +666,10 @@ class LibraryAndZoneContinuationResumer(
     }
 
     /**
-     * Resume after the chooser picked one of two pre-existing piles via
-     * [com.wingedsheep.sdk.scripting.effects.ChoosePileEffect]. Routes pile A
-     * or pile B (per [OptionChosenResponse.optionIndex]) to [storeChosenAs],
-     * and the other to [storeOtherAs], on the next [EffectProgram].
+     * Resume after the chooser picked one of the pre-existing piles via
+     * [com.wingedsheep.sdk.scripting.effects.ChoosePileEffect]. Routes the pile at
+     * [OptionChosenResponse.optionIndex] to [storeChosenAs], and every other pile,
+     * merged, to [storeOtherAs], on the next [EffectProgram].
      */
     fun resumeChoosePile(
         state: GameState,
@@ -689,18 +680,16 @@ class LibraryAndZoneContinuationResumer(
         if (response !is OptionChosenResponse) {
             return ExecutionResult.error(state, "Expected option choice response for ChoosePile")
         }
-        val (chosen, other) = when (response.optionIndex) {
-            0 -> continuation.pileAIds to continuation.pileBIds
-            1 -> continuation.pileBIds to continuation.pileAIds
-            else -> return ExecutionResult.error(
+        if (response.optionIndex !in continuation.pileIds.indices) {
+            return ExecutionResult.error(
                 state,
                 "Invalid pile index for ChoosePile: ${response.optionIndex}"
             )
         }
 
-        val updatedCollections = continuation.storedCollections.toMutableMap()
-        updatedCollections[continuation.storeChosenAs] = chosen
-        updatedCollections[continuation.storeOtherAs] = other
+        val updatedCollections = continuation.storedCollections + ChoosePileRouting.route(
+            continuation.pileIds, response.optionIndex, continuation.storeChosenAs, continuation.storeOtherAs
+        )
 
         val newState = exposeCollectionsToNextFrame(state, updatedCollections)
 
@@ -825,7 +814,7 @@ class LibraryAndZoneContinuationResumer(
             ?: return ExecutionResult.error(state, "Invalid option index: ${response.optionIndex}")
         if (continuation.spellId !in state.stack) return checkForMore(state, emptyList())
         val result = services.spellCounterer.counterSpellToLibrary(
-            state, continuation.spellId, position, continuation.countererId
+            state, continuation.spellId, position, continuation.countererId, continuation.sourceId
         )
         val published = continuation.storeCounteredAs?.let { key ->
             exposeCollectionsToNextFrame(

@@ -16260,7 +16260,10 @@
                             },
                             "filter": {
                                 "cardPredicates": [
-                                    "HasXInManaCost"
+                                    {
+                                        "type": "HasManaSymbolInCost",
+                                        "kind": "X"
+                                    }
                                 ]
                             },
                             "storeSelected": "selected2",
@@ -16296,7 +16299,10 @@
                                 "zone": "Hand",
                                 "filter": {
                                     "cardPredicates": [
-                                        "HasXInManaCost"
+                                        {
+                                            "type": "HasManaSymbolInCost",
+                                            "kind": "X"
+                                        }
                                     ]
                                 }
                             },
@@ -17316,7 +17322,7 @@
                     },
                     "duration": "EndOfTurn",
                     "affected": "Self",
-                    "sourceFromAnyZone": true
+                    "sourceRead": "ANY_ZONE"
                 },
                 "targetRequirements": [
                     {
@@ -20557,15 +20563,9 @@
                             "storeAs": "gathered0"
                         },
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Collection",
-                                "collection": "gathered0"
-                            },
-                            "body": {
-                                "type": "TurnFaceUp",
-                                "target": "IterationEntity"
-                            }
+                            "type": "RevealCollection",
+                            "from": "gathered0",
+                            "turnFaceUp": true
                         },
                         {
                             "type": "ConditionalOnCollection",

@@ -259,11 +259,13 @@ data class CompositeStaticAbility(
  *   If the source has no chosen color, no mana is added (per Oracle ruling). Ignored when
  *   [anyColor] is true.
  * @property amount How much additional mana to produce (evaluated dynamically)
- * @property anyColor When true, the bonus is mana of any color the controller chooses
- *   (a real choice made each time the land is tapped) rather than a fixed/aura-chosen color.
- *   Used by Fertile Ground ("adds an additional one mana of any color"). On a manual tap the
- *   controller is prompted for the color; when auto-tapping for a cost the solver treats the
- *   bonus as flexible and supplies whatever color the cost needs.
+ * @property anyColor When true, each unit of the bonus is mana of any color the controller
+ *   chooses (a real choice made each time the land is tapped, unit by unit) rather than a
+ *   fixed/aura-chosen color — so an [amount] above one is "in any combination of colors".
+ *   Used by Fertile Ground ("adds an additional one mana of any color") and Market Festival
+ *   ("an additional two mana in any combination of colors"). On a manual tap the controller is
+ *   prompted for each unit's color; when auto-tapping for a cost the solver treats every unit
+ *   as flexible and supplies whatever colors the cost needs.
  *
  * The aura is the source of the bonus mana (CR 106.3): a snow aura's bonus is snow mana and pays
  * `{S}` (Glittering Frost), whatever the land is.
@@ -276,7 +278,13 @@ data class AdditionalManaOnTap(
     val anyColor: Boolean = false
 ) : StaticAbility {
     override val description: String =
-        if (anyColor) "Whenever enchanted land is tapped for mana, its controller adds an additional one mana of any color"
+        if (anyColor) {
+            val fixed = (amount as? DynamicAmount.Fixed)?.amount
+            val words = listOf("zero", "one", "two", "three", "four", "five")
+            if (fixed == 1) "Whenever enchanted land is tapped for mana, its controller adds an additional one mana of any color"
+            else if (fixed != null && fixed in words.indices) "Whenever enchanted land is tapped for mana, its controller adds an additional ${words[fixed]} mana in any combination of colors"
+            else "Whenever enchanted land is tapped for mana, its controller adds additional mana in any combination of colors"
+        }
         else "Whenever enchanted land is tapped for mana, its controller adds additional mana"
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newAmount = amount.applyTextReplacement(replacer)
@@ -377,12 +385,15 @@ data class AdditionalManaOnSourceTap(
                 TappedForManaType.ANY -> "mana"
                 TappedForManaType.COLORLESS -> "{C}"
                 TappedForManaType.COLORED -> "colored mana"
+                TappedForManaType.CHOSEN_COLOR -> "mana of the chosen color"
             }
         )
         append(", ")
         when {
             color == null && whenProducing == TappedForManaType.COLORLESS ->
                 append("add an additional {C}.")
+            color == null && whenProducing == TappedForManaType.CHOSEN_COLOR ->
+                append("add an additional one mana of that color.")
             color == null ->
                 append("that player adds one mana of any type that source produced.")
             else ->
@@ -418,6 +429,17 @@ enum class TappedForManaType {
 
     /** Only a tap that produced colored mana fires the bonus. */
     COLORED,
+
+    /**
+     * Only a tap that produced mana of the color **this static's source chose as it entered**
+     * (`EntersWithChoice(ChoiceType.COLOR)`) fires the bonus; with `color = null` the bonus is one
+     * mana of that chosen color (Caged Sun: "Whenever a land's ability causes you to add one or
+     * more mana of the chosen color, add an additional one mana of that color"). A source with no
+     * chosen color never fires. Auto-pay predicts the bonus only for sources that produce the
+     * chosen color alone (basics); a multi-color source gets it when tapped manually, where the
+     * produced color is known.
+     */
+    CHOSEN_COLOR,
 }
 
 /**
@@ -898,6 +920,22 @@ data object LookAtFaceDownCreatures : StaticAbility {
 }
 
 /**
+ * "You may look at cards exiled with this creature." — whoever controls the source may look at the
+ * face-down cards in its linked-exile pile (`LinkedExileComponent`), and once a player has been
+ * allowed to look at such a card they keep the look for as long as it stays exiled, even after they
+ * lose control of the source or it leaves the battlefield (Bane Alley Broker ruling, 2013-01-24).
+ *
+ * Distinct from `MoveCollectionEffect.lookableInExile`, a one-shot stamp for the player who exiled
+ * the card at move time: this is a static of the permanent, so a player who gains control of it
+ * starts looking at its whole pile. Used for Bane Alley Broker.
+ */
+@SerialName("MayLookAtLinkedExile")
+@Serializable
+data object MayLookAtLinkedExile : StaticAbility {
+    override val description: String = "You may look at cards exiled with this permanent."
+}
+
+/**
  * Your opponents play with their hands revealed.
  * Used for Seer's Vision and similar "opponents reveal hands" enchantments.
  *
@@ -927,6 +965,49 @@ data object OpponentsPlayWithHandsRevealed : StaticAbility {
 @Serializable
 data object PlayersPlayWithHandsRevealed : StaticAbility {
     override val description: String = "Players play with their hands revealed."
+}
+
+/**
+ * The **holder** plays with their hand revealed (to all players) — "that player plays with their
+ * hand revealed this turn" (Sen Triplets). Visibility-only; it grants no other game effect.
+ *
+ * The self-scoped sibling of [OpponentsPlayWithHandsRevealed] (opens every opponent's hand to its
+ * controller) and [PlayersPlayWithHandsRevealed] (opens every hand to everyone): neither can name
+ * one player's hand, and a resolved effect that reveals a target player's hand for a duration has
+ * nothing else to grant. It is granted onto that player — `Effects.GrantStaticAbility(
+ * PlayWithHandRevealed, target = thatPlayer)` — whose grant then lasts the effect's duration.
+ */
+@SerialName("PlayWithHandRevealed")
+@Serializable
+data object PlayWithHandRevealed : StaticAbility {
+    override val description: String = "You play with your hand revealed."
+}
+
+/**
+ * The holder may play lands and cast spells from [handOwner]'s hand — "You may play lands and
+ * cast spells from that player's hand this turn" (Sen Triplets). The hand sibling of
+ * [PlayFromTopWithAlternativeCost], whose `libraryOwner` names the library it opens the same way.
+ *
+ * Only *where* the card may be played from changes: normal timing and the land-play allowance
+ * still apply (CR 305.2 / 307.1 — the card's ruling: "doesn't allow you to play more than one land
+ * during your turn or change when you may cast spells"), the holder pays every cost and controls
+ * the spell and the permanent it becomes. Abilities of the cards in that hand (cycling, channel)
+ * are not opened to the holder.
+ *
+ * Neither [MayPlayCardsFromExile] (its zones mean the holder's own graveyard/sideboard, or any
+ * exile — a hand is always its owner's) nor [PlayFromTopWithAlternativeCost] (one top card, an
+ * alternative cost) takes another player's whole hand.
+ *
+ * @property handOwner Whose hand opens, read relative to the holder. A granted copy names a target
+ *   player and is pinned to a concrete [EffectTarget.SpecificEntity] when the grant resolves.
+ */
+@SerialName("PlayFromHandOf")
+@Serializable
+data class PlayFromHandOf(
+    val handOwner: EffectTarget,
+) : StaticAbility {
+    override val description: String =
+        "You may play lands and cast spells from ${handOwner.description}'s hand."
 }
 
 /**
@@ -966,6 +1047,8 @@ data object PlayersPlayWithHandsRevealed : StaticAbility {
  * a non-mana half ("and exiling four other cards from your graveyard", Squee, Dubious Monarch) is
  * [additionalCost]. Unlike escape (CR 702.138) the cast confers no "escaped" designation and the
  * card isn't exiled on resolution. Exclusive with [castUsing], whose ability names its own price.
+ * A cast through it is recorded as the `SELF_ZONE` alternative cost, so the printed "If you do, …"
+ * rider reads [com.wingedsheep.sdk.dsl.Conditions.SelfZoneCostWasPaid] (Worldheart Phoenix).
  *
  * [exileCastThisWay] is the instant/sorcery exile rider [MayCastFromGraveyard] carries, scoped to
  * this permission: "If you cast this card this way and it would be put into your graveyard, exile
@@ -1062,7 +1145,7 @@ data class MayCastSelfFromZones(
         is CostModification.IncreaseGeneric -> "{${m.amount}} more"
         is CostModification.IncreaseGenericBy -> "{X} more, where X is ${m.source.description},"
         is CostModification.IncreaseColored -> "${m.symbols} more"
-        is CostModification.IncreaseColoredPerUnit -> "${m.symbols} more for each ${m.countSource.description}"
+        is CostModification.IncreaseManaPerUnit -> "${m.symbols} more for each ${m.countSource.description}"
         is CostModification.IncreaseGenericPerOtherSpellThisTurn ->
             "{${m.amountPerSpell}} more for each other spell you've cast this turn"
         is CostModification.IncreaseGenericIfAnyTargetMatches ->
@@ -2050,10 +2133,16 @@ data class UntapFilteredDuringOtherUntapSteps(
  * The engine checks for this static ability during the untap step. When the active player is not
  * the controller of a permanent with this ability, only that single permanent untaps — unlike
  * [UntapDuringOtherUntapSteps], which untaps every permanent its controller controls.
+ *
+ * A [ProjectedStaticAbility]: the untap step reads it off each permanent's projected statics, so a
+ * permanent that is *granted* it untaps just like one printed with it — Urban Burgeoning's
+ * "Enchanted land has 'Untap this land during each other player's untap step'" is
+ * `GrantStaticAbility(UntapSelfDuringOtherUntapSteps, Filters.EnchantedCreature)` — and a
+ * permanent that loses all its abilities stops untapping.
  */
 @SerialName("UntapSelfDuringOtherUntapSteps")
 @Serializable
-data object UntapSelfDuringOtherUntapSteps : StaticAbility {
+data object UntapSelfDuringOtherUntapSteps : ProjectedStaticAbility {
     override val description: String = "Untap this permanent during each other player's untap step"
 }
 

@@ -131,10 +131,13 @@ class DeathAndLeaveTriggerDetector(
      * leaving. The main battlefield loop misses these because the sources are already gone.
      *
      * Checks departed permanents' non-self triggers (OTHER/ANY binding) against the batch's other
-     * battlefield departures. Death-to-death pairs match any trigger, as they always have; a pair
-     * where either side left for a zone other than the graveyard only fires abilities that are
-     * themselves leaves-the-battlefield abilities ([TriggerMatcher.battlefieldExitAtoms]), the
-     * class CR 603.10a names — Slagstone Refinery exiled alongside another artifact still sees it.
+     * battlefield departures. Only abilities that are themselves leaves-the-battlefield abilities
+     * ([TriggerMatcher.battlefieldExitAtoms]) look back — the class CR 603.10a names — whichever
+     * zone either side went to: Slagstone Refinery exiled alongside another artifact still sees it.
+     * A "put into a graveyard from anywhere" ability is never a leaves-the-battlefield ability
+     * (CR 603.6c), so it doesn't see cards that left together with its source, even when both
+     * died: Profane Memento or Bloodchief Ascension destroyed alongside an opponent's creature
+     * doesn't trigger.
      */
     fun detectSimultaneousDepartureTriggers(
         state: GameState,
@@ -162,11 +165,9 @@ class DeathAndLeaveTriggerDetector(
             val controllerId = departedEvent.lastKnown?.controllerId ?: departedEvent.ownerId
 
             for (ability in abilities) {
-                val isLeaveAbility = matcher.battlefieldExitAtoms(ability.trigger).isNotEmpty()
+                if (matcher.battlefieldExitAtoms(ability.trigger).isEmpty()) continue
                 for (otherEvent in departures) {
                     if (otherEvent.entityId == departedId) continue // Skip self
-                    val bothDied = departedEvent.toZone == Zone.GRAVEYARD && otherEvent.toZone == Zone.GRAVEYARD
-                    if (!bothDied && !isLeaveAbility) continue
 
                     if (matcher.matchesTrigger(ability.trigger, ability.binding, otherEvent, departedId, controllerId, state)) {
                         triggers.add(
@@ -317,6 +318,13 @@ class DeathAndLeaveTriggerDetector(
         val info = resolveDyingEntity(state, event) ?: return
         val abilities = abilityResolver.getDepartedTriggeredAbilities(event, info.cardDefinitionId, state, statics)
         val controllerId = event.lastKnown.controllerId ?: event.ownerId
+        // The player tied to "enchanted creature dies" is the host's last-known controller (CR
+        // 608.2h) — the same player an Equipment's dies trigger reads off the host's own zone
+        // change — so Player.TriggeringPlayer / TargetChooser.TriggeringPlayer name a player, not
+        // the dead creature. When the host's snapshot is missing (it left alongside the Aura) this
+        // falls back to the host's owner — an approximation that is wrong only for a stolen host.
+        val hostControllerId = event.lastKnown.attachedHost?.controllerId
+            ?: state.getEntity(attachedEntityId)?.get<CardComponent>()?.ownerId
 
         for (ability in abilities) {
             if (ability.binding != TriggerBinding.ATTACHED) continue
@@ -336,7 +344,10 @@ class DeathAndLeaveTriggerDetector(
                     sourceId = auraEntityId,
                     sourceName = info.name,
                     controllerId = controllerId,
-                    triggerContext = TriggerContext(triggeringEntityId = attachedEntityId)
+                    triggerContext = TriggerContext(
+                        triggeringEntityId = attachedEntityId,
+                        triggeringPlayerId = hostControllerId,
+                    )
                 )
             )
         }

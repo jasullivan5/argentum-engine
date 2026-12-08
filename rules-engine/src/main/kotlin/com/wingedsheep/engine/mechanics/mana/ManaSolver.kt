@@ -14,6 +14,7 @@ import com.wingedsheep.engine.mechanics.mana.withSpendingColors
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.legalactions.utils.CastPermissionUtils
 import com.wingedsheep.engine.legalactions.utils.donorCardsActivatedAbilities
 import com.wingedsheep.engine.legalactions.utils.donorGrantReaches
 import com.wingedsheep.engine.registry.CardRegistry
@@ -456,6 +457,23 @@ class ManaSolver private constructor(
     // Auto-tap asks the same kernel the enumerators and ActivateAbilityHandler do, so it never taps
     // a mana ability they would refuse (or skips one they would allow).
     private val legality = LegalityKernel(cardRegistry, conditionEvaluator)
+
+    // The activation locks and taxes a mana ability obeys (Phyrexian Revoker, Oppressive Rays) are
+    // read by the same CastPermissionUtils the enumerators and ActivateAbilityHandler use.
+    private val castPermissions by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        CastPermissionUtils(cardRegistry, predicateEvaluator, conditionEvaluator)
+    }
+
+    // One payment check runs several source walks over the same state; they share one gate so its
+    // battlefield scan and per-source verdicts are paid once per (state, player), not once per walk.
+    @Volatile private var lastActivationGate: ManaAbilityActivationGate? = null
+
+    /** The "may auto-pay tap this source" check — see [ManaAbilityActivationGate]. */
+    private fun manaActivationGate(state: GameState, playerId: EntityId): ManaAbilityActivationGate {
+        lastActivationGate?.takeIf { it.isFor(state, playerId) }?.let { return it }
+        return ManaAbilityActivationGate(state, playerId, cardRegistry, predicateEvaluator) { castPermissions }
+            .also { lastActivationGate = it }
+    }
 
     /** The five subtypes that grant a land its intrinsic `{T}: Add …` mana ability (CR 305.6). */
     private val basicLandSubtypeNames = setOf("Plains", "Island", "Swamp", "Mountain", "Forest")
@@ -1618,12 +1636,13 @@ class ManaSolver private constructor(
         // (accounts for control-changing effects like Annex)
         val battlefieldCards = projected.getBattlefieldControlledBy(playerId) + borrowed.keys
 
+        val gate = manaActivationGate(state, playerId)
         return battlefieldCards.mapNotNull { entityId ->
-            if (!state.manaAbilitySourceAllowed(playerId, entityId, predicateEvaluator)) return@mapNotNull null
             val container = state.getEntity(entityId) ?: return@mapNotNull null
 
             // Must be untapped
             if (container.has<TappedComponent>()) return@mapNotNull null
+            if (!gate.allows(entityId)) return@mapNotNull null
 
             val card = container.get<CardComponent>() ?: return@mapNotNull null
 
@@ -2641,7 +2660,16 @@ class ManaSolver private constructor(
                 TappedForManaType.ANY -> {}
                 TappedForManaType.COLORLESS -> if (!source.producesColorless) continue
                 TappedForManaType.COLORED -> if (source.producesColors.isEmpty()) continue
+                // Predicted only for a source producing the chosen color alone (a basic): which
+                // color a multi-color source will be tapped for isn't known at solve time, and a
+                // bonus credited for a tap of another color would be mana the card never gives.
+                TappedForManaType.CHOSEN_COLOR -> {}
             }
+            val chosenColor: Color? = if (onSourceTap.whenProducing == TappedForManaType.CHOSEN_COLOR) {
+                val chosen = state.getEntity(entry.sourceId)?.chosenColor() ?: continue
+                if (source.producesColorless || source.producesColors != setOf(chosen)) continue
+                chosen
+            } else null
 
             // Filter from the static-ability controller's perspective — see
             // AdditionalManaOnSourceTap kdoc.
@@ -2672,7 +2700,7 @@ class ManaSolver private constructor(
             }
 
             // Resolve the bonus color: explicit color wins; null means mirror the source's produced color.
-            val resolvedColor = onSourceTap.color ?: source.producesColors.firstOrNull() ?: continue
+            val resolvedColor = onSourceTap.color ?: chosenColor ?: source.producesColors.firstOrNull() ?: continue
             totalBonus += amount
             bonusColor = bonusColor ?: resolvedColor
         }
@@ -2963,14 +2991,19 @@ class ManaSolver private constructor(
         xValue: Int = 0,
         excludeSources: Set<EntityId> = emptySet(),
         spellContext: SpellPaymentContext? = null,
-        xManaRestriction: Set<Color> = emptySet()
+        xManaRestriction: Set<Color> = emptySet(),
+        /**
+         * What the life pays for. A Phyrexian pip mostly appears in a spell's or a non-mana
+         * ability's cost, and every cost-scoped prohibition (Karn's Sylex) covers both alike; an
+         * attack tax (Norn's Annex) is neither, so it passes [LifePaymentPurpose.OTHER].
+         */
+        purpose: LifePaymentPurpose = LifePaymentPurpose.ACTIVATE_ABILITY,
     ): List<Color>? {
         val pipColors = cost.phyrexianSymbols.mapNotNull { it.phyrexianLifeColor }
         if (pipColors.isEmpty()) return emptyList()
         // CR 119.8 — a player who can't lose life pays no Phyrexian pip with life; nor does one
-        // forbidden to pay life for costs (Karn's Sylex). A Phyrexian pip only appears in a spell's
-        // or a non-mana ability's cost, and every such prohibition covers both alike.
-        val life = if (state.isLifePaymentBlocked(playerId, LifePaymentPurpose.ACTIVATE_ABILITY)) 0 else (state.lifeTotal(playerId) - reservedLife).coerceAtLeast(0)
+        // forbidden to pay life for [purpose] (Karn's Sylex).
+        val life = if (state.isLifePaymentBlocked(playerId, purpose)) 0 else (state.lifeTotal(playerId) - reservedLife).coerceAtLeast(0)
         for (lifePips in 0..pipColors.size) {
             // A player can't pay more life than they have (CR 119.4).
             if (lifePips * 2 > life) return null
@@ -3206,6 +3239,20 @@ class ManaSolver private constructor(
     }
 
     /**
+     * The least mana [playerId] can owe for [cost]'s fixed part — everything but its {X}, which
+     * adds nothing to [ManaCost.cmc]: one less for each Phyrexian pip their life can pay instead
+     * (CR 107.4f, two life each, never more life than they have by CR 119.4). What an {X} ceiling
+     * subtracts from [getAvailableManaCount], so "{X}{B/P}" offers every land to X. Only costs
+     * whose payment takes Phyrexian life ([choosePhyrexianLifePayments]) may ask.
+     */
+    fun leastManaOwed(state: GameState, playerId: EntityId, cost: ManaCost): Int {
+        val pips = cost.phyrexianSymbols.size
+        if (pips == 0 || state.isLifePaymentBlocked(playerId, LifePaymentPurpose.ACTIVATE_ABILITY)) return cost.cmc
+        val life = (state.lifeTotal(playerId) - reservedLife).coerceAtLeast(0)
+        return cost.cmc - minOf(pips, life / 2)
+    }
+
+    /**
      * Gets the total available mana for a player (floating mana + untapped sources).
      *
      * When [spellContext] is provided, floating restricted mana whose restriction the context
@@ -3282,7 +3329,9 @@ class ManaSolver private constructor(
      * This is affordability only: auto-pay never spends life without the player's explicit action.
      */
     private fun playerActionMana(state: GameState, playerId: EntityId, committedLife: Int = 0): TapPermanentsBonusMana {
-        if (state.isLifeLossLocked(playerId)) return TapPermanentsBonusMana()
+        if (state.playerActionPermissions.none { it.playerId == playerId } ||
+            state.isLifeLossLocked(playerId)
+        ) return TapPermanentsBonusMana()
         var bestProduction = 0L
         val life = (state.lifeTotal(playerId) - committedLife - reservedLife).coerceAtLeast(0)
         for (permission in state.playerActionPermissions) {
@@ -3345,11 +3394,12 @@ class ManaSolver private constructor(
         // Track which non-source permanents have already been "consumed" by a TapPermanents activation
         val consumedIds = mutableSetOf<EntityId>()
 
+        val gate = manaActivationGate(state, playerId)
         for (entityId in battlefieldCards) {
-            if (!state.manaAbilitySourceAllowed(playerId, entityId, predicateEvaluator)) continue
             val container = state.getEntity(entityId) ?: continue
             val card = container.get<CardComponent>() ?: continue
             val cardDef = cardRegistry.getCard(card.cardDefinitionId) ?: continue
+            if (!gate.allows(entityId)) continue
 
             // Skip own abilities that have been stripped by a continuous effect (Humility, Noggle the Mind, etc.)
             if (projected.hasLostManaAbilities(entityId)) continue
@@ -3442,11 +3492,12 @@ class ManaSolver private constructor(
         val runtimeGrants = runtimeGrantedManaAbilities(state)
         var total = TapPermanentsBonusMana()
 
+        val gate = manaActivationGate(state, playerId)
         for (entityId in projected.getBattlefieldControlledBy(playerId)) {
-            if (!state.manaAbilitySourceAllowed(playerId, entityId, predicateEvaluator)) continue
             val container = state.getEntity(entityId) ?: continue
             // Face-down permanents have no abilities (CR 708.2).
             if (container.has<FaceDownComponent>()) continue
+            if (!gate.allows(entityId)) continue
             val card = container.get<CardComponent>() ?: continue
 
             val ownAbilities = if (projected.hasLostManaAbilities(entityId)) emptyList()
@@ -3659,12 +3710,13 @@ class ManaSolver private constructor(
         val bySource = mutableMapOf<EntityId, TapPermanentsBonusMana>()
         val runtimeGrants = runtimeGrantedManaAbilities(state)
 
+        val gate = manaActivationGate(state, playerId)
         for (entityId in battlefieldCards) {
-            if (!state.manaAbilitySourceAllowed(playerId, entityId, predicateEvaluator)) continue
             val container = state.getEntity(entityId) ?: continue
 
             // Already tapped → can't pay the {T} sub-cost.
             if (container.has<TappedComponent>()) continue
+            if (!gate.allows(entityId)) continue
 
             val card = container.get<CardComponent>() ?: continue
             // Own abilities stripped by Humility / similar — skip the printed mana ability; an
@@ -3787,10 +3839,11 @@ class ManaSolver private constructor(
 
         val consumedIds = mutableSetOf<EntityId>()
 
+        val gate = manaActivationGate(state, playerId)
         for (entityId in battlefieldCards) {
-            if (!state.manaAbilitySourceAllowed(playerId, entityId, predicateEvaluator)) continue
             val container = state.getEntity(entityId) ?: continue
             if (container.has<TappedComponent>()) continue
+            if (!gate.allows(entityId)) continue
             val card = container.get<CardComponent>() ?: continue
             val cardDef = cardRegistry.getCard(card.cardDefinitionId) ?: continue
             if (projected.hasLostManaAbilities(entityId)) continue

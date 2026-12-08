@@ -180,6 +180,22 @@ data class PreventDamageFromChosenSourceContinuation(
      */
     val combatOnly: Boolean = false,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
+    /**
+     * With an [amount], the pool is shared by this recipient group rather than [targetId] — "you
+     * and/or permanents you control" (Refraction Trap); [groupIncludesController] covers the player.
+     */
+    val recipientGroup: com.wingedsheep.sdk.scripting.GameObjectFilter? = null,
+    val groupIncludesController: Boolean = false,
+    /** With an [amount]: the shield's controller gains life equal to what it prevents. */
+    val controllerGainsLife: Boolean = false,
+    /**
+     * With an [amount]: the reaction run for what the pool prevents ("~ deals that much damage to
+     * any target"), with the targets chosen as the spell was cast.
+     */
+    val onPrevented: Effect? = null,
+    val onPreventedTargets: List<com.wingedsheep.engine.state.components.stack.ChosenTarget> = emptyList(),
+    val onPreventedNamedTargets: Map<String, com.wingedsheep.engine.state.components.stack.ChosenTarget> = emptyMap(),
+    val onPreventedBound: List<com.wingedsheep.engine.handlers.CapturedObjectBinding> = emptyList(),
 ) : AnswerContinuation
 
 /**
@@ -227,7 +243,11 @@ data class RedirectDamageSourceContinuation(
     val redirectToRef: com.wingedsheep.engine.state.ObjectRef?,
     val duration: com.wingedsheep.sdk.scripting.Duration,
     val choices: List<com.wingedsheep.engine.handlers.effects.combat.ChosenDamageSource>,
-    val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment()
+    val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
+    /** "The next N damage": the shield's capacity; null redirects the source's next instance. */
+    val amount: Int? = null,
+    /** Permanents covered alongside [protectedId] ("you and/or permanents you control"). */
+    val protectedFilter: com.wingedsheep.sdk.scripting.GameObjectFilter? = null,
 ) : AnswerContinuation
 
 @Serializable

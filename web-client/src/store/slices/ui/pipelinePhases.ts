@@ -15,6 +15,7 @@ import type {
 import type { AdditionalCostInfo } from '@/types/messages'
 import { TAP_FOR_GENERIC_LABEL_IMPROVISE, TAP_FOR_GENERIC_LABEL_WATERBEND } from '@/types'
 import { materializeX, parseManaCost } from '@/utils/manaCost'
+import { announcedX, describeWithX, reachableUnderX } from './xTargetCount'
 import type {
   PipelinePhase,
   PhaseResult,
@@ -104,10 +105,12 @@ const SELECTION_COST_TYPES: readonly string[] = [
   'SacrificeVariable',
   'TapPermanents',
   'TapForCostReduction',
+  'TapVariable',
   'BouncePermanent',
   'DiscardCard',
   'ExileFromGraveyard',
   'ExileFromHand',
+  'ExileFromStack',
   'CollectEvidence',
   'ExileForTotal',
   'ExileFromZone',
@@ -567,9 +570,14 @@ export function mergeResult(
         if (costType === 'Conspire') {
           return { ...action, conspiredCreatures: selectedTargets }
         }
-        // Teamwork (CR 702.194a) and "sacrifice any number of Spirits" (Devouring Greed) pay
-        // through the shared variable-count permanent channel.
-        if (costType === 'TapForTotalPower' || costType === 'SacrificeVariable') {
+        // Teamwork (CR 702.194a), "sacrifice any number of Spirits" (Devouring Greed) and "tap any
+        // number of untapped creatures you control" (Burn at the Stake) pay through the shared
+        // variable-count permanent channel.
+        if (
+          costType === 'TapForTotalPower' ||
+          costType === 'SacrificeVariable' ||
+          costType === 'TapVariable'
+        ) {
           return {
             ...action,
             additionalCostPayment: {
@@ -591,6 +599,7 @@ export function mergeResult(
               : costType === 'BouncePermanent'
                 ? { bouncedPermanents: selectedTargets }
                 : costType === 'ExileFromGraveyard' || costType === 'ExileFromHand' ||
+                    costType === 'ExileFromStack' ||
                     costType === 'CollectEvidence' ||
                     costType === 'ExileForTotal'
                   ? { exiledCards: selectedTargets }
@@ -633,6 +642,7 @@ export function mergeResult(
               : costType === 'BouncePermanent'
                 ? { bouncedPermanents: selectedTargets }
                 : costType === 'ExileFromGraveyard' || costType === 'ExileFromHand' ||
+                    costType === 'ExileFromStack' ||
                     costType === 'Craft' ||
                     costType === 'CollectEvidence' || costType === 'ExileForTotal'
                   ? { exiledCards: selectedTargets }
@@ -1003,6 +1013,16 @@ export function enterPhase(
           flags.isTapPermanentSelection = true
           flags.targetDescription = costInfo.description
           break
+        // "Tap any number of untapped creatures you control" (Burn at the Stake): from the floor
+        // (usually none) up to every candidate.
+        case 'TapVariable':
+          validTargets = [...(costInfo.validTapTargets ?? [])]
+          minTargets = costInfo.tapCount ?? 0
+          maxTargets = validTargets.length
+          flags.isSacrificeSelection = true
+          flags.isTapPermanentSelection = true
+          flags.targetDescription = costInfo.description
+          break
         case 'SacrificeVariable': {
           validTargets = [...(costInfo.validSacrificeTargets ?? [])]
           // "Sacrifice X creatures": exactly the X the xSelection phase put on the action.
@@ -1111,6 +1131,11 @@ export function enterPhase(
           flags.isDiscardSelection = true
           // An exact X reads "Select card to discard (0/2)"; only a range names the cost.
           if (xCount == null && costInfo.discardMaxCount != null) flags.targetDescription = costInfo.description
+          // Same-name discard: once a card is picked, only cards of its name stay selectable.
+          if (costInfo.discardSelectionGroups) {
+            flags.selectionGroups = costInfo.discardSelectionGroups
+            flags.targetDescription = costInfo.description
+          }
           break
         }
         case 'ExileFromGraveyard':
@@ -1123,6 +1148,15 @@ export function enterPhase(
           flags.sourceCardName = actionInfo.description
             .replace(/^Cast /, '')
             .replace(/^Activate /, '')
+          break
+        // "Exile an instant or sorcery spell you control" (Nivmagus Elemental): the spells are
+        // clicked where they sit, on the stack, so no zone picker is named.
+        case 'ExileFromStack':
+          validTargets = [...(costInfo.validExileTargets ?? [])]
+          minTargets = costInfo.exileMinCount ?? 1
+          maxTargets = costInfo.exileMaxCount ?? costInfo.validExileTargets?.length ?? 1
+          flags.isSacrificeSelection = true
+          flags.targetDescription = costInfo.description
           break
         case 'ExileFromHand':
           validTargets = [...(costInfo.validExileTargets ?? [])]
@@ -1243,13 +1277,7 @@ export function enterPhase(
       // enumerates targets permissively because X is unbound at enumeration time.
       // Once X has been chosen (cast-time or activation-time), narrow the candidate
       // list to creatures whose mana value the chosen X actually covers.
-      const chosenX: number | null = (() => {
-        if (gameState == null) return null
-        if (action.type === 'CastSpell' || action.type === 'ActivateAbility' || action.type === 'TurnFaceUp') {
-          return typeof action.xValue === 'number' ? action.xValue : null
-        }
-        return null
-      })()
+      const chosenX: number | null = gameState == null ? null : announcedX(action)
       const filterByX = (
         ids: readonly EntityId[],
         constrained: boolean | undefined,
@@ -1316,9 +1344,7 @@ export function enterPhase(
         exact && chosenX != null ? chosenX : Math.min(staticMin, max)
       // "Select up to X target creatures" reads "up to 2" once X is announced.
       const withChosenX = (description: string, constrained: boolean | undefined): string =>
-        constrained && chosenX != null
-          ? description.replace(/\bX\b/, String(chosenX))
-          : description
+        describeWithX(description, constrained, chosenX)
       // Name the spell the targets are for — "for Catlike Curiosity (Disturb)". The banner is all
       // the player sees once the menu closes, and the server's description is the one place that
       // names the face actually being cast (a disturb or modal-DFC back, CR 712.8c) and how.
@@ -1335,7 +1361,10 @@ export function enterPhase(
         )
         store.startTargeting({
           action,
-          validTargets: applyXFilters(firstReq.validTargets, firstReq.xConstrainsManaValue, firstReq.xConstrainsPower, firstReq.xConstrainsManaValueExactly),
+          validTargets: reachableUnderX(
+            applyXFilters(firstReq.validTargets, firstReq.xConstrainsManaValue, firstReq.xConstrainsPower, firstReq.xConstrainsManaValueExactly),
+            actionInfo.targetRequirements, 0, [], chosenX,
+          ),
           selectedTargets: [],
           selectionGroups: firstReq.selectionGroups ?? null,
           exclusiveGroups: firstReq.exclusiveGroups ?? null,

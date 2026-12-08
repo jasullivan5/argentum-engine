@@ -2,6 +2,7 @@ package com.wingedsheep.engine.handlers.effects.library
 
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.PipelineState
 import com.wingedsheep.engine.handlers.TargetFinder
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.EntersWithReplacements
@@ -207,7 +208,9 @@ class MoveCollectionExecutor(
             // "If this would enter, you may [pay] instead" (EntersOnlyIfPaid) — asked once each entry
             // copy is settled (CR 614.12), since it decides whether each card enters at all.
             com.wingedsheep.engine.handlers.effects.EffectEntryPayments.prepare(
-                state, effect, context, entrants, cardRegistry, predicateEvaluator
+                state, effect, context, entrants, cardRegistry, predicateEvaluator,
+                entersTapped = (destination as? CardDestination.ToZone)?.placement
+                    .let { it == ZonePlacement.Tapped || it == ZonePlacement.TappedAndAttacking },
             )?.let { return it }
             if (targetFinder != null) {
                 val prepared = com.wingedsheep.engine.handlers.effects.copy.CopyAuraEntry.prepare(
@@ -288,8 +291,23 @@ class MoveCollectionExecutor(
             }
             result = result.copy(state = newState, events = result.events + counterEvents)
         }
-        if (effect.lookableInExile && result.outcome is Outcome.Done) {
-            result = grantLookAtInExile(result, context, arrivedCards)
+        if (effect.faceDown != null && result.outcome is Outcome.Done) {
+            var exiled = arrivedCards
+            if (effect.order == CardOrder.Random) {
+                // "In a face-down pile, and shuffle that pile" (Parallel Thoughts).
+                val moved = result
+                val pile = arrivedCards.filter { FaceDownPileShuffle.isHiddenFaceDown(moved.state, it) }
+                if (pile.size > 1) {
+                    val stored = context.pipeline.storedCollections + moved.updatedCollections
+                    val shuffled = FaceDownPileShuffle.shuffle(moved.state, pile, stored)
+                    result = moved.copy(
+                        state = shuffled.state,
+                        updatedCollections = moved.updatedCollections + shuffled.rewritten,
+                    )
+                    exiled = shuffled.pile
+                }
+            }
+            result = grantLooksAtInExile(result, context, exiled, effect)
         }
         val marksBattlefieldEntries = when (destination) {
             is CardDestination.ToZone -> destination.zone == Zone.BATTLEFIELD
@@ -393,7 +411,8 @@ class MoveCollectionExecutor(
     /**
      * [MoveCollectionEffect.attachTo]: every Aura, Equipment and Fortification card in [cards]
      * enters the battlefield attached to the named host — no enchant choice, the effect specifies
-     * it (CR 303.4f). Legality is [AttachmentMover.couldAttachCard]'s. An Aura the host can't
+     * it (CR 303.4f). The host may be a player, for an "Enchant player" Aura. Legality is
+     * [AttachmentMover.couldAttachCard]'s. An Aura the host can't
      * legally carry, or every Aura when the host has left the battlefield, stays where it is
      * (CR 303.4i); an Equipment or Fortification that can't be attached instead enters unattached
      * (CR 301.5e), with the rest of the collection, which moves through the ordinary path.
@@ -406,7 +425,11 @@ class MoveCollectionExecutor(
         attachTo: com.wingedsheep.sdk.scripting.targets.EffectTarget,
         effect: MoveCollectionEffect
     ): EffectResult {
-        val hostId = context.resolveTarget(attachTo, state)?.takeIf { it in state.getBattlefield() }
+        // The host is a permanent, or a player for an "Enchant player" Aura (a Curse put onto the
+        // battlefield attached to a player, Curse of Misfortunes). A player who has left the game is
+        // no host, just as a permanent that left the battlefield isn't.
+        fun hostPresent(s: GameState, id: EntityId) = id in s.getBattlefield() || id in s.activePlayers
+        val hostId = context.resolveTarget(attachTo, state)?.takeIf { hostPresent(state, it) }
         val defaultControllerId = resolvePlayer(destination.player, context, state) ?: context.controllerId
         fun controllerOf(cardId: EntityId, card: CardComponent): EntityId = if (effect.underOwnersControl) {
             state.getEntity(cardId)?.get<OwnerComponent>()?.playerId ?: card.ownerId ?: defaultControllerId
@@ -435,7 +458,7 @@ class MoveCollectionExecutor(
                 val controllerId = controllerOf(cardId, card)
                 // The host can leave mid-loop (an earlier entrant's replacement effect); the rest
                 // then behave as if it were already gone.
-                if (hostId !in newState.getBattlefield()) {
+                if (!hostPresent(newState, hostId)) {
                     if (!card.typeLine.isAura) others.add(cardId)
                     continue
                 }
@@ -463,34 +486,45 @@ class MoveCollectionExecutor(
     }
 
     /**
-     * Stamp the "you may look at that card for as long as it remains exiled" grant
-     * ([MoveCollectionEffect.lookableInExile]) on every card this move actually landed face down
-     * in exile.
+     * Stamp the look grants ([MayLookAtInExileComponent]) on every card this move actually landed
+     * face down in exile. Two ways a player gets one:
      *
-     * Both halves of that guard matter. A card that never reached exile — a move that was
+     * - "You may look at that card for as long as it remains exiled"
+     *   ([MoveCollectionEffect.lookableInExile]) — the effect's controller.
+     * - The effect instructed a player to look at the card and then exiled it face down — that
+     *   player may keep looking (CR 406.3). A pile shuffled on the way has new ids, which nobody
+     *   looked at.
+     *
+     * Both halves of the zone guard matter. A card that never reached exile — a move that was
      * replaced, or a collection holding a card already gone — must not carry a grant keyed to a
      * zone it isn't in. And a card that reached exile *face up* needs no grant: it is public
      * information already, so stamping one would only make the component lie about why the card
      * is visible.
      */
-    private fun grantLookAtInExile(
+    private fun grantLooksAtInExile(
         result: EffectResult,
         context: EffectContext,
         cards: List<EntityId>,
+        effect: MoveCollectionEffect,
     ): EffectResult {
-        val viewerId = context.controllerId
+        val stored = context.pipeline.storedCollections
         var newState = result.state
         for (cardId in cards) {
             val container = newState.getEntity(cardId) ?: continue
             if (!container.has<FaceDownComponent>()) continue
             val inExile = newState.turnOrder.any { pid -> cardId in newState.getZone(ZoneKey(pid, Zone.EXILE)) }
             if (!inExile) continue
+            val lookers = newState.turnOrder.filter { playerId ->
+                (effect.lookableInExile && playerId == context.controllerId) ||
+                    cardId in stored[PipelineState.lookedAtKey(playerId)].orEmpty()
+            }
+            if (lookers.isEmpty()) continue
             newState = newState.updateEntity(cardId) { c ->
-                val existing = c.get<MayLookAtInExileComponent>()
-                c.with(existing?.withPlayer(viewerId) ?: MayLookAtInExileComponent.to(viewerId))
+                val existing = c.get<MayLookAtInExileComponent>()?.playerIds.orEmpty()
+                c.with(MayLookAtInExileComponent(existing + lookers))
             }
         }
-        return EffectResult.success(newState, result.events).copy(updatedCollections = result.updatedCollections)
+        return result.copy(state = newState)
     }
 
     /**
@@ -690,7 +724,9 @@ class MoveCollectionExecutor(
             // One card has no order to choose. The prompt still runs where it is the player's only
             // *look* at the card ("look at the top card of your library", lookAtTopAndReorder), and
             // is skipped only when a selection in this same pipeline just displayed it to the
-            // chooser (scry 1 / surveil 1 keeping it on top). Skipping therefore never hides
+            // chooser (scry 1 / surveil 1 keeping it on top), or when it is a permanent still on
+            // the battlefield — public until it lands (Aetherspouts putting one attacker on
+            // top). Skipping therefore never hides
             // anything the chooser wouldn't otherwise see. Two or more cards are always asked
             // about, even copies of one card: every seat sees whether a question is pending but
             // not which cards are going back, so skipping for copies would tell the other players
@@ -703,7 +739,8 @@ class MoveCollectionExecutor(
                 ]
             }.orEmpty()
             val noOrderToChoose = cards.size == 1
-            val alreadySeen = cards.isNotEmpty() && cards.all { it in shown }
+            val alreadySeen = cards.isNotEmpty() &&
+                cards.all { it in shown || it in state.getBattlefield() }
             if (countHidden || ((!isBottom || cards.size > 1) && !(alreadySeen && noOrderToChoose))) {
                 return pauseForOrderDecision(state, context, cards, destZone, destPlayerId, destination.placement, chooserId, revealed, storeMovedAs)
             }
@@ -767,10 +804,18 @@ class MoveCollectionExecutor(
 
         val isOwnLibrary = destPlayerId == playerId
         val libraryOwner = if (isOwnLibrary) "your" else "their"
-        val promptText = when (placement) {
-            ZonePlacement.Bottom -> "Put the revealed cards on the bottom of $libraryOwner library in any order."
-            else -> if (cards.size == 1) "Look at the top card of $libraryOwner library."
-                else "Look at the top ${cards.size} cards of $libraryOwner library. Put them back in any order."
+        // Permanents headed for a library (Aetherspouts) aren't "the top cards" yet.
+        val fromBattlefield = cards.isNotEmpty() && cards.all { it in state.getBattlefield() }
+        val promptText = when {
+            fromBattlefield -> {
+                val end = if (placement == ZonePlacement.Bottom) "bottom" else "top"
+                "Put these permanents on the $end of $libraryOwner library in any order."
+            }
+            else -> when (placement) {
+                ZonePlacement.Bottom -> "Put the revealed cards on the bottom of $libraryOwner library in any order."
+                else -> if (cards.size == 1) "Look at the top card of $libraryOwner library."
+                    else "Look at the top ${cards.size} cards of $libraryOwner library. Put them back in any order."
+            }
         }
 
         val decision = { decisionId: String -> ReorderLibraryDecision(
@@ -1087,6 +1132,8 @@ class MoveCollectionExecutor(
             state, cards, cardRegistry, predicateEvaluator.conditions
         )
 
+        val preBatchProjection by lazy { state.projectedState }
+
         val movedIds = mutableListOf<EntityId>()
         // Track every library that received at least one card so per-card owner routing
         // (e.g., a permanent owned by another player going to its owner's library) shuffles
@@ -1142,7 +1189,11 @@ class MoveCollectionExecutor(
             if (moveType == MoveType.Destroy) {
                 // Already gone this batch — spent as another permanent's umbra armor Aura.
                 if (cardId !in newState.getBattlefield()) continue
-                if (newState.projectedState.hasKeyword(cardId, Keyword.INDESTRUCTIBLE)) {
+                // "Destroy all" destroys every permanent at once (CR 701.7), so indestructibility
+                // is read off the pre-batch projection: a lord granting indestructible (Knight
+                // Exemplar) still protects the rest even when the same wipe destroys the lord.
+                // Re-projecting the mutated `newState` would let iteration order decide it.
+                if (preBatchProjection.hasKeyword(cardId, Keyword.INDESTRUCTIBLE)) {
                     continue
                 }
                 // CR 122.1c — a shield counter replaces destruction by an effect, one counter per
@@ -1235,6 +1286,7 @@ class MoveCollectionExecutor(
             val entryOptions = com.wingedsheep.engine.handlers.effects.ZoneEntryOptions(
                 controllerId = actualDestPlayerId,
                 exiledBy = context.controllerId,
+                destroyedBy = context.controllerId.takeIf { moveType == MoveType.Destroy },
                 simultaneousEntryGroup = entryGroup,
                 entryCounters = listOfNotNull(entryCounterType?.takeIf { destZone == Zone.BATTLEFIELD }
                     ?.let { com.wingedsheep.engine.handlers.effects.SuppliedEntryCounter(it) }),

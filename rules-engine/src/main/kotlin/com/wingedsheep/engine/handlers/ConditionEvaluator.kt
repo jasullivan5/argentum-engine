@@ -89,6 +89,7 @@ import com.wingedsheep.sdk.scripting.conditions.Exists
 import com.wingedsheep.sdk.scripting.conditions.IsInPhase
 import com.wingedsheep.sdk.scripting.conditions.IsInStep
 import com.wingedsheep.sdk.scripting.conditions.IsFirstCombatPhaseOfTurn
+import com.wingedsheep.sdk.scripting.conditions.IsExtraTurn
 import com.wingedsheep.sdk.scripting.conditions.IsFirstEndStepOfTurn
 import com.wingedsheep.sdk.scripting.conditions.IsFirstUpkeepStepOfTurn
 import com.wingedsheep.sdk.scripting.conditions.IsNotYourTurn
@@ -215,6 +216,7 @@ internal fun compareAmounts(left: Int, operator: ComparisonOperator, right: Int)
 private val ALTERNATIVE_COST_SLOTS: Map<ChoiceSlot, AlternativeCostType> = mapOf(
     ChoiceSlot.SELF_ALTERNATIVE_COST_PAID to AlternativeCostType.SELF_ALTERNATIVE,
     ChoiceSlot.SURGE_CAST to AlternativeCostType.SURGE,
+    ChoiceSlot.SELF_ZONE_COST_PAID to AlternativeCostType.SELF_ZONE,
 )
 
 /**
@@ -320,6 +322,7 @@ class ConditionEvaluator(
             is com.wingedsheep.sdk.scripting.conditions.BeforeFirstCombatStepThisTurn,
             com.wingedsheep.sdk.scripting.conditions.AfterCombatThisTurn,
             IsFirstCombatPhaseOfTurn,
+            IsExtraTurn,
             IsFirstEndStepOfTurn,
             IsFirstUpkeepStepOfTurn,
             IsFirstSpellPaidWithTreasureManaCastThisTurn,
@@ -343,6 +346,8 @@ class ConditionEvaluator(
             is PermanentLeftBattlefieldThisTurn,
             is PermanentTypeEnteredBattlefieldThisTurn,
             is PermanentPutIntoZoneFromBattlefieldThisTurn,
+            is com.wingedsheep.sdk.scripting.conditions.PermanentDestroyedThisTurn,
+            is com.wingedsheep.sdk.scripting.conditions.SpellCounteredThisTurn,
             is PlayerActivatedExhaustAbilitiesThisTurn,
             is PlayerAttackedPlayerThisTurn,
             is PlayerCommittedCrimeThisTurn,
@@ -476,6 +481,10 @@ class ConditionEvaluator(
                 if (condition.yoursOnly && notYourTurn) false
                 else state.step in condition.steps
             }
+
+            // The turn began as an extra turn (CR 500.7). Board-derived — a turn-scoped game flag —
+            // so it reads the same at resolution and under projection.
+            is IsExtraTurn -> state.isExtraTurn
 
             // True while we're in the turn's *natural* end step — i.e. an end step the active player
             // hasn't yet marked as an inserted extra (AddAdditionalEndStepsEffect). Board-derived, so
@@ -833,6 +842,10 @@ class ConditionEvaluator(
             // had the subtype; present=false: some dead creature lacked it ("a non-Zombie died").
             // Player.Each reads every player's records; a single player reads only theirs, so one
             // death must meet both the subtype test and the controller scope.
+            is com.wingedsheep.sdk.scripting.conditions.PermanentDestroyedThisTurn ->
+                evaluatePermanentDestroyedThisTurnCtx(state, condition, ctx)
+            is com.wingedsheep.sdk.scripting.conditions.SpellCounteredThisTurn ->
+                evaluateSpellCounteredThisTurnCtx(state, condition, ctx)
             is CreatureDiedThisTurnMatching -> {
                 val players = when (condition.player) {
                     Player.Each, Player.Any -> state.turnOrder
@@ -1221,6 +1234,7 @@ class ConditionEvaluator(
         EffectTarget.AttachedToTriggeringPermanent,
         is EffectTarget.AttackedBy,
         EffectTarget.ChosenCreature,
+        EffectTarget.TokenCreator,
         EffectTarget.Controller,
         EffectTarget.ControllerOfDamageSource,
         EffectTarget.DamageSource,
@@ -1608,6 +1622,77 @@ class ConditionEvaluator(
             }
         }
     }
+
+    /**
+     * "If a [filter] permanent under [player]'s control was destroyed this turn by a spell or
+     * ability [destroyedBy] controlled" — one destruction record must satisfy the filter and both
+     * player scopes at once.
+     */
+    private fun evaluatePermanentDestroyedThisTurnCtx(
+        state: GameState,
+        condition: com.wingedsheep.sdk.scripting.conditions.PermanentDestroyedThisTurn,
+        ctx: ConditionEvaluationContext
+    ): Boolean {
+        val owners = playersInScope(state, condition.player, ctx)
+        val records = owners.flatMap { playerId ->
+            state.getEntity(playerId)
+                ?.get<com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent>()
+                ?.destructions.orEmpty()
+        }
+        if (records.isEmpty()) return false
+        val destroyers = playersInScope(state, condition.destroyedBy, ctx).toSet()
+        val predicateContext = when (ctx) {
+            is Resolution -> PredicateContext.fromEffectContext(ctx.effectContext)
+            is Projection -> PredicateContext(controllerId = ctx.controllerId ?: ctx.sourceId, sourceId = ctx.sourceId)
+        }
+        return records.any { record ->
+            record.destroyedBy in destroyers &&
+                predicates.matchesSnapshot(state, record.permanent, condition.filter, predicateContext)
+        }
+    }
+
+    /**
+     * "If a [filter] spell [player] cast this turn was countered by a spell or ability
+     * [counteredBy] controlled" — one counter record must satisfy the filter and both player
+     * scopes at once.
+     */
+    private fun evaluateSpellCounteredThisTurnCtx(
+        state: GameState,
+        condition: com.wingedsheep.sdk.scripting.conditions.SpellCounteredThisTurn,
+        ctx: ConditionEvaluationContext
+    ): Boolean {
+        val records = playersInScope(state, condition.player, ctx).flatMap { playerId ->
+            state.getEntity(playerId)
+                ?.get<com.wingedsheep.engine.state.components.player.SpellsCounteredThisTurnComponent>()
+                ?.counters.orEmpty()
+        }
+        if (records.isEmpty()) return false
+        val counterers = playersInScope(state, condition.counteredBy, ctx).toSet()
+        val predicateContext = when (ctx) {
+            is Resolution -> PredicateContext.fromEffectContext(ctx.effectContext)
+            is Projection -> PredicateContext(controllerId = ctx.controllerId ?: ctx.sourceId, sourceId = ctx.sourceId)
+        }
+        return records.any { record ->
+            record.counteredBy in counterers &&
+                predicates.matchesSnapshot(state, record.spell, condition.filter, predicateContext)
+        }
+    }
+
+    /**
+     * The players a per-player turn-history scope names, relative to the source's controller:
+     * every player for [Player.Each] / [Player.Any], the controller's opponents for
+     * [Player.EachOpponent] / [Player.AnOpponent] ("an opponent" is existential over a record),
+     * else the single player [resolvePlayer] names.
+     */
+    private fun playersInScope(state: GameState, player: Player, ctx: ConditionEvaluationContext): List<EntityId> =
+        when (player) {
+            is Player.Each, is Player.Any -> state.turnOrder
+            is Player.EachOpponent, is Player.AnOpponent ->
+                resolvePlayer(state, Player.You, ctx)?.let { state.getOpponents(it) }.orEmpty()
+            is Player.EachOtherPlayer ->
+                resolvePlayer(state, Player.You, ctx)?.let { state.getOtherPlayers(it) }.orEmpty()
+            else -> listOfNotNull(resolvePlayer(state, player, ctx))
+        }
 
     private fun evaluateAttackedWithCreaturesCtx(
         state: GameState,
@@ -2051,6 +2136,7 @@ class ConditionEvaluator(
         val cv = entity?.get<CastChoicesComponent>()?.chosen?.get(slot) ?: return false
         val actual = when (cv) {
             is ChoiceValue.ColorChoice -> cv.color.name
+            is ChoiceValue.ColorsChoice -> cv.colors.joinToString(",") { it.name }
             is ChoiceValue.TextChoice -> cv.text
             is ChoiceValue.NumberChoice -> cv.amount.toString()
             is ChoiceValue.EntityChoice -> cv.entityId.toString()
@@ -2489,7 +2575,7 @@ class ConditionEvaluator(
             isFaceDown = entity.has<com.wingedsheep.engine.state.components.identity.FaceDownComponent>(),
             name = card.name
         )
-        return predicates.matchesFilter(triggeringRecord, filter)
+        return predicates.matchesFilter(triggeringRecord, filter, PredicateContext.fromEffectContext(context), state)
     }
 
     private fun evaluateFirstSpellPaidWithTreasureMana(
