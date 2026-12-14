@@ -134,7 +134,7 @@ class TargetEnumerationUtils(
                     val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
                     state.getBattlefield().filter { entityId ->
                         val container = state.getEntity(entityId) ?: return@filter false
-                        val entityController = container.get<ControllerComponent>()?.playerId
+                        val entityController = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
                         if (projected.hasKeyword(entityId, Keyword.HEXPROOF) &&
                             entityController != playerId &&
                             !HexproofSuppression.isSuppressedForCaster(state, projected, entityId, playerId, predicateEvaluator = predicateEvaluator)
@@ -192,7 +192,8 @@ class TargetEnumerationUtils(
         val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
         return battlefield.filter { entityId ->
             if (filter.excludeSelf && entityId == sourceId) return@filter false
-            val entityController = state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
+            val entityController = projected.getController(entityId)
+                ?: state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
             if (projected.hasKeyword(entityId, Keyword.HEXPROOF) && entityController != playerId &&
                 !HexproofSuppression.isSuppressedForCaster(state, projected, entityId, playerId, predicateEvaluator = predicateEvaluator)
             ) return@filter false

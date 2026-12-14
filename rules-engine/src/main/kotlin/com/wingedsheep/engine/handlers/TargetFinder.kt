@@ -264,7 +264,7 @@ class TargetFinder(
         for (entityId in battlefield) {
             val container = state.getEntity(entityId) ?: continue
             if (!container.has<CardComponent>()) continue
-            val entityController = container.get<ControllerComponent>()?.playerId
+            val entityController = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
 
             // Read the PROJECTED type line, not the printed one, so a permanent that
             // becomes a planeswalker via a continuous effect is offered (CR 115.4 /
@@ -304,7 +304,7 @@ class TargetFinder(
         for (entityId in battlefield) {
             val container = state.getEntity(entityId) ?: continue
             if (!container.has<CardComponent>()) continue
-            val entityController = container.get<ControllerComponent>()?.playerId
+            val entityController = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
 
             // Read the PROJECTED type line, not the printed one, so a permanent that
             // becomes a planeswalker via a continuous effect is offered (CR 115.4 /
@@ -353,7 +353,7 @@ class TargetFinder(
 
             val container = state.getEntity(entityId) ?: return@filter false
             container.get<CardComponent>() ?: return@filter false
-            val entityController = container.get<ControllerComponent>()?.playerId
+            val entityController = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
 
             if (sourceId != null &&
                 (ignoreTargetingRestrictions || targetingSourceType == TargetingSourceType.SPELL ||
@@ -405,7 +405,7 @@ class TargetFinder(
         for (entityId in battlefield) {
             val container = state.getEntity(entityId) ?: continue
             if (!container.has<CardComponent>()) continue
-            val entityController = container.get<ControllerComponent>()?.playerId
+            val entityController = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
 
             // CR 115.4 — "any target" means a creature, player, planeswalker, or battle, and
             // nothing else. Read the PROJECTED type line, not the printed one, so animated lands
@@ -506,7 +506,7 @@ class TargetFinder(
         return battlefield.filter { entityId ->
             val container = state.getEntity(entityId) ?: return@filter false
             if (!container.has<CardComponent>()) return@filter false
-            val entityController = container.get<ControllerComponent>()?.playerId
+            val entityController = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
 
             // Must be creature or planeswalker. Read the PROJECTED type line, not the
             // printed one, so animated lands (Earthbend) and face-down 2/2 creatures
@@ -639,7 +639,7 @@ class TargetFinder(
         for (entityId in state.getBattlefield()) {
             val container = state.getEntity(entityId) ?: continue
             container.get<CardComponent>() ?: continue
-            val entityController = container.get<ControllerComponent>()?.playerId
+            val entityController = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
 
             if (projected.hasKeyword(entityId, Keyword.HEXPROOF) && entityController != controllerId &&
                 !HexproofSuppression.isSuppressedForCaster(state, projected, entityId, controllerId, predicateEvaluator)) continue

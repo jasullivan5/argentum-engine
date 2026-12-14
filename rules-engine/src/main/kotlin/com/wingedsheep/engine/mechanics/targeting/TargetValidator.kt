@@ -690,7 +690,8 @@ class TargetValidator(
         if (entityId !in state.getBattlefield()) return null
 
         val projected = state.projectedState
-        val entityController = state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
+        val entityController = projected.getController(entityId)
+            ?: state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
 
         if (projected.hasKeyword(entityId, Keyword.SHROUD)) {
             val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "target"
@@ -747,10 +748,11 @@ class TargetValidator(
         val entityId = (target as? ChosenTarget.Permanent)?.entityId ?: return null
         if (entityId !in state.getBattlefield()) return null
 
-        val entityController = state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
+        val projected = state.projectedState
+        val entityController = projected.getController(entityId)
+            ?: state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
         if (entityController == casterId) return null
 
-        val projected = state.projectedState
         if (HexproofSuppression.isSuppressedForCaster(state, projected, entityId, casterId, predicateEvaluator = predicateEvaluator)) return null
 
         val quality = HexproofFromRules.blockingQuality(
