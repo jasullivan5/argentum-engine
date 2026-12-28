@@ -6309,11 +6309,14 @@
             }
         }
     },
+    "oracleId": "f7b70077-5518-45f9-9833-01a4f8afac71",
     "metadata": {
         "collectorNumber": "113",
         "artist": "Kev Walker",
         "flavorText": "\"Their tears spill over Jamuraa. Mixed with blood, they wash everything red.\"\n—\"Love Song of Night and Day\"",
-        "imageUri": "https://cards.scryfall.io/normal/front/8/0/808830ff-496a-41dc-8b64-334ddaca9435.jpg?1783946982"
+        "imageUri": "https://cards.scryfall.io/normal/front/8/0/808830ff-496a-41dc-8b64-334ddaca9435.jpg?1783946982",
+        "scryfallId": "808830ff-496a-41dc-8b64-334ddaca9435",
+        "releaseDate": "1997-02-03"
     },
     "colorIdentityOverride": [
         "GREEN"

@@ -987,11 +987,14 @@
             }
         ]
     },
+    "oracleId": "67a10da3-76f2-4f4a-90d1-e77abb5842fe",
     "metadata": {
         "collectorNumber": "37",
         "rarity": "RARE",
         "artist": "Michele Giorgi",
         "imageUri": "https://cards.scryfall.io/normal/front/7/d/7d76089e-b21a-4d89-9562-957c18474967.jpg?1783913042",
+        "scryfallId": "7d76089e-b21a-4d89-9562-957c18474967",
+        "releaseDate": "2024-02-09",
         "rulings": [
             {
                 "date": "2024-02-02",

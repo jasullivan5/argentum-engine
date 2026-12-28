@@ -55,7 +55,7 @@ private const val SLUG_TOKEN_IMAGE =
  */
 val ToxrillTheCorrosive = card("Toxrill, the Corrosive") {
     manaCost = "{5}{B}{B}"
-    colorIdentity = "B"
+    colorIdentity = "BU"
     typeLine = "Legendary Creature — Slug Horror"
     power = 7
     toughness = 7

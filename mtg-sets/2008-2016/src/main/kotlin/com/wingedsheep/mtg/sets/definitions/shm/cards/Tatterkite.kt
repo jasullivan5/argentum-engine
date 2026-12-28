@@ -20,6 +20,7 @@ import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
  */
 val Tatterkite = card("Tatterkite") {
     manaCost = "{3}"
+    colorIdentity = ""
     typeLine = "Artifact Creature — Scarecrow"
     power = 2
     toughness = 1

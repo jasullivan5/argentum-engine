@@ -13038,24 +13038,47 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "SelectTarget",
-                            "requirement": {
-                                "type": "TargetObject",
-                                "filter": {
+                            "type": "GatherCards",
+                            "source": {
+                                "type": "BattlefieldMatching",
+                                "group": {
                                     "baseFilter": "creature ctrl:you"
                                 }
                             },
-                            "storeAs": "target0",
-                            "nonTargeting": true,
-                            "prompt": "Choose a creature you control to get a +1/+1 counter"
+                            "storeAs": "gathered0"
                         },
                         {
-                            "type": "AddCounters",
-                            "counterType": "PLUS_ONE_PLUS_ONE",
-                            "count": 1,
-                            "target": {
-                                "type": "PipelineTarget",
-                                "collectionName": "target0"
+                            "type": "ConditionalOnCollection",
+                            "collection": "gathered0",
+                            "ifNotEmpty": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered0",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2"
+                                    },
+                                    {
+                                        "type": "ForEach",
+                                        "space": {
+                                            "type": "IterationSpace.Collection",
+                                            "collection": "selected2"
+                                        },
+                                        "body": {
+                                            "type": "AddCounters",
+                                            "counterType": "PLUS_ONE_PLUS_ONE",
+                                            "count": 1,
+                                            "target": "IterationEntity"
+                                        }
+                                    }
+                                ]
                             }
                         },
                         "Proliferate"
@@ -13110,11 +13133,14 @@
         ]
     },
     "equipCost": "{2}",
+    "oracleId": "7a8baaf9-e21f-41a0-9f15-80764f6e5e68",
     "metadata": {
         "collectorNumber": "229",
         "rarity": "MYTHIC",
         "artist": "Chris Rahn",
         "imageUri": "https://cards.scryfall.io/normal/front/2/b/2be8d24e-1370-4e85-90f2-66b6d6e9c4a4.jpg?1783933072",
+        "scryfallId": "2be8d24e-1370-4e85-90f2-66b6d6e9c4a4",
+        "releaseDate": "2019-06-14",
         "rulings": [
             {
                 "date": "2019-06-14",
