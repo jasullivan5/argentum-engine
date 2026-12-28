@@ -4,7 +4,6 @@ import com.wingedsheep.sdk.scripting.StaticAbility
 import com.wingedsheep.sdk.scripting.SpendManaAsColor
 import com.wingedsheep.sdk.scripting.ConditionalStaticAbility
 import com.wingedsheep.sdk.scripting.CompositeStaticAbility
-import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
@@ -25,9 +24,13 @@ object ManaSpendingRules {
      * Includes chained permissions (CR 609.4a). A required color absent from the map is paid only
      * by mana of that color, exactly as without any permission.
      */
-    fun colors(state: GameState, payerId: EntityId): Map<Color, Set<Color?>> {
+    fun colors(state: GameState, payerId: EntityId): Map<Color?, Set<Color?>> {
+        val onlyColorless = mutableSetOf<Color>()
         var result: MutableMap<Color, MutableSet<Color?>>? = null
         fun add(permission: SpendManaAsColor) {
+            if (permission.otherManaOnlyAsColorless) {
+                Color.entries.filterTo(onlyColorless) { it != permission.fromColor }
+            }
             val froms: List<Color?> = permission.fromColor?.let { listOf(it) } ?: ANY_MANA
             val tos = permission.toColor?.let { listOf(it) } ?: Color.entries
             val map = result ?: mutableMapOf<Color, MutableSet<Color?>>().also { result = it }
@@ -43,19 +46,19 @@ object ManaSpendingRules {
             val grants = entity.get<CardComponent>()?.manaSpendingGrants.orEmpty()
             if (grants.isEmpty()) continue
             val controllerId = projected.getController(id) ?: continue
-            if (grants.none { it.permission.players.reaches(payerId, controllerId) }) continue
+            if (grants.none { it.permission.players.reaches(state, payerId, controllerId) }) continue
             if (entity.has<FaceDownComponent>() || projected.hasLostAllAbilities(id)) continue
             val context = EffectContext(sourceId = id, controllerId = controllerId)
             val text = TextChanges.of(state, id)
             for (grant in grants) {
-                if (!grant.permission.players.reaches(payerId, controllerId)) continue
+                if (!grant.permission.players.reaches(state, payerId, controllerId)) continue
                 if (grant.conditions.any { !conditions.evaluate(state, if (text == null) it else it.applyTextReplacement(text), context) }) continue
                 add(if (text == null) grant.permission else grant.permission.applyTextReplacement(text) as SpendManaAsColor)
             }
         }
         fun collectGranted(ability: StaticAbility, holder: EntityId, controllerId: EntityId) {
             when (ability) {
-                is SpendManaAsColor -> if (ability.players.reaches(payerId, controllerId)) add(ability)
+                is SpendManaAsColor -> if (ability.players.reaches(state, payerId, controllerId)) add(ability)
                 is ConditionalStaticAbility -> {
                     if (conditions.evaluate(state, ability.condition, EffectContext(sourceId = holder, controllerId = controllerId)))
                         collectGranted(ability.ability, holder, controllerId)
@@ -64,13 +67,11 @@ object ManaSpendingRules {
                 else -> Unit
             }
         }
-        for (grant in state.grantedStaticAbilities) {
+        for (grant in projected.liveStaticGrants) {
             val holder = grant.entityId
             val isPlayer = state.turnOrder.contains(holder)
             val controllerId = if (isPlayer) holder else projected.getController(holder) ?: continue
             if (!isPlayer && holder !in state.getBattlefield()) continue
-            if (!isPlayer && (state.getEntity(holder)?.has<FaceDownComponent>() == true || projected.hasLostAllAbilities(holder))) continue
-            if (!GrantDurationGate.holds(state, holder, grant.sourceId, grant.duration)) continue
             // Text-changing effects never change externally granted abilities.
             collectGranted(grant.ability, holder, controllerId)
         }
@@ -81,16 +82,22 @@ object ManaSpendingRules {
                 allowed.addAll(allowed.toList().flatMap { actual -> actual?.let { map[it] }.orEmpty() })
             }
         }
-        return map.mapValues { it.value.toSet() }
+        if (onlyColorless.isEmpty()) return map.mapKeys { it.key }
+        // Restrictions win over permissions (CR 101.2). A null key represents an actual {C}
+        // requirement, not generic mana. Preserve the real colors in payment records.
+        val choices = mutableMapOf<Color?, Set<Color?>>()
+        for (color in Color.entries) choices[color] = map[color].orEmpty().plus(color) - onlyColorless
+        choices[null] = setOf<Color?>(null) + onlyColorless
+        return choices
     }
 
     /** Every kind of mana a `fromColor = null` permission speaks of: the five colors and colorless. */
     private val ANY_MANA: List<Color?> = Color.entries + null
 
     /** Whether a permission scoped to [this] reaches [payerId] when [controllerId] controls its source. */
-    private fun Player.reaches(payerId: EntityId, controllerId: EntityId): Boolean = when (this) {
+    private fun Player.reaches(state: GameState, payerId: EntityId, controllerId: EntityId): Boolean = when (this) {
         Player.Each -> true
-        Player.EachOpponent -> payerId != controllerId
+        Player.EachOpponent -> state.areOpponents(payerId, controllerId)
         Player.You -> payerId == controllerId
         // SpendManaAsColor's init admits only the three above; anything else reaches nobody.
         else -> false
@@ -99,3 +106,22 @@ object ManaSpendingRules {
 
 fun ManaPool.withSpendingColors(state: GameState, payerId: EntityId): ManaPool =
     copy(spendingColors = ManaSpendingRules.colors(state, payerId))
+
+/** Add a payment-local permission, including mana already spendable as the substitute. */
+internal fun Map<Color?, Set<Color?>>.withSubstitute(color: Color?): Map<Color?, Set<Color?>> {
+    if (color == null || color in this[null].orEmpty()) return this
+    val substitutes = this[color].orEmpty() + color
+    return toMutableMap().apply {
+        for (required in Color.entries) this[required] = this[required].orEmpty() + substitutes
+    }
+}
+
+/** Native colors are legal by default. A restriction can confine them to colorless payments. */
+internal fun Map<Color?, Set<Color?>>.payableColors(required: Collection<Color>): List<Color> =
+    required.flatMap { color ->
+        listOf(color) + this[color].orEmpty().filterNotNull()
+    }.distinct().filterNot { it in this[null].orEmpty() }
+
+/** A color restriction on X inspects the mana spent, independently of colored pip substitutions. */
+internal fun Map<Color?, Set<Color?>>.allowedForX(required: Set<Color>): Set<Color> =
+    if (null !in this) required else required.filterNotTo(mutableSetOf()) { it in this[null].orEmpty() }

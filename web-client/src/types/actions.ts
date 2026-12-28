@@ -25,7 +25,6 @@ export type GameAction =
   | DeclareAttackersAction
   | DeclareBlockersAction
   | OrderBlockersAction
-  | ChooseManaColorAction
   | SubmitDecisionAction
   | TakeMulliganAction
   | KeepHandAction
@@ -59,6 +58,8 @@ export type ChosenTarget =
   | { readonly type: 'Spell'; readonly spellEntityId: EntityId }
 
 export interface AdditionalCostPayment {
+  /** Independent counts for three or more replicate abilities, echoed with the offered cast. */
+  readonly replicatePayments?: readonly number[]
   readonly sacrificedPermanents?: readonly EntityId[]
   readonly discardedCards?: readonly EntityId[]
   readonly lifePaid?: number
@@ -140,10 +141,16 @@ export interface CastSpellAction {
    * "SELF_ALTERNATIVE", "MIRACLE"). Used by the action menu to identify the impending cast option.
    */
   readonly alternativeCostType?: string
+  /** The permanent granting the chosen "GRANTED" alternative cost; echoed unchanged. */
+  readonly alternativeCostSource?: EntityId | null
   /** Server-selected beam me up granter (null = the card's printed ability); echoed unchanged. */
   readonly beamMeUpSource?: EntityId | null
   /** Server-selected escape cost; echoed unchanged with the cast action. */
   readonly escapeAbility?: { readonly cost: unknown; readonly additionalCost?: unknown } | null
+  /** Server-selected flashback payment, echoed unchanged with the cast action. */
+  readonly flashbackAbility?: { readonly cost: unknown; readonly additionalCost?: unknown; readonly minimumXValue?: number } | null
+  /** Server-selected harmonize payment, echoed unchanged with the cast action. */
+  readonly harmonizeAbility?: { readonly cost: unknown } | null
   /**
    * Which optional additional cost this cast declares (the server's `ChoiceSlot` name — "KICKED"
    * for kicker/multikicker/offspring, "BARGAINED" for bargain), or absent when none. The server
@@ -155,12 +162,15 @@ export interface CastSpellAction {
    * (replicate). Server-stamped on each "Replicate ×N" variant; the client only echoes it back.
    */
   readonly declaredCostTimes?: number
+  /** Portion of declaredCostTimes paid at the second rate, echoed with the cast variant. */
+  readonly declaredSecondCostTimes?: number
   /**
    * Which of the card's costs under `declaredCostSlot` are paid, by printed position — set only for
    * "Kicker [A] and/or [B]" cards, where each variant ("Kicked {G}", "Kicked {1}{U}", both) is its
    * own server-offered cast. The client only echoes it back.
    */
   readonly declaredCostIndices?: readonly number[]
+  readonly useFlashSacrifice?: boolean | null
   readonly additionalCostChoices?: Readonly<Record<string, number>>
   /**
    * Whether the spell's optional waterbend additional cost was elected (Avatar: The Last
@@ -173,8 +183,8 @@ export interface CastSpellAction {
   readonly additionalManaForCounters?: number
   /**
    * The opponent promised this spell's gift additional cost (Bloomburrow gift — CR 702.174a), or
-   * absent when the gift wasn't promised. The server emits a `CastWithGift` variant of the normal
-   * cast per opponent; the client just plays the variant the player picked.
+   * absent when no recipient has been chosen. Permanents offer CastWithGift variants. Promised
+   * instant and sorcery modes prompt for a recipient during casting when needed.
    */
   readonly giftRecipient?: EntityId
   /**
@@ -230,6 +240,8 @@ export interface ActivateAbilityAction {
   readonly playerId: EntityId
   readonly sourceId: EntityId
   readonly abilityId: string
+  /** Decline an optional {0} power-up payment. */
+  readonly payPrintedCost?: boolean
   readonly targets?: readonly ChosenTarget[]
   /** Announcement-time modes. Absent/null asks the server to collect the choice before payment. */
   readonly chosenModes?: readonly number[] | null
@@ -264,6 +276,8 @@ export interface CycleCardAction {
   readonly type: 'CycleCard'
   readonly playerId: EntityId
   readonly cardId: EntityId
+  /** Decline an available {0} alternative and pay the ordinary cycling cost. */
+  readonly payPrintedCost?: boolean
   readonly paymentStrategy?: PaymentStrategy
   /**
    * Chosen X for an `{X}` cycling cost (Webstrike Elite's "Cycling {X}{G}{G}"), set by the
@@ -276,18 +290,24 @@ export interface CycleCardAction {
    * cycling to cards in hand (Rhet-Tomb Mystic). Echoed back from the server's legal action.
    */
   readonly grantedBy?: EntityId
+  /** The permanents chosen for a "Cycling—Sacrifice a land" cost (Edge of Autumn). */
+  readonly costPayment?: AdditionalCostPayment
 }
 
 export interface TypecycleCardAction {
   readonly type: 'TypecycleCard'
   readonly playerId: EntityId
   readonly cardId: EntityId
+  /** Decline an available {0} alternative and pay the ordinary cycling cost. */
+  readonly payPrintedCost?: boolean
   readonly paymentStrategy?: PaymentStrategy
   /**
    * Which of the card's typecycling abilities (0-based, printed order) — a card may print several
    * (swampcycling and mountaincycling). Echoed back from the server's legal action.
    */
   readonly variantIndex?: number
+  /** The permanent granting the typecycling ability (Homing Sliver); omitted for a printed one. */
+  readonly grantedBy?: EntityId
 }
 
 /**
@@ -335,6 +355,11 @@ export interface SuspendCardFromHandAction {
   readonly playerId: EntityId
   readonly cardId: EntityId
   readonly paymentStrategy?: PaymentStrategy
+  /**
+   * Chosen X for a "Suspend X—{X}…" cost (Aeon Chronicler), set by the xSelection pipeline phase.
+   * Omitted for a fixed suspend; if omitted on an X cost the engine raises its own ChooseNumber decision.
+   */
+  readonly xValue?: number
 }
 
 // =============================================================================
@@ -420,12 +445,6 @@ export interface OrderBlockersAction {
 // Decision Actions
 // =============================================================================
 
-export interface ChooseManaColorAction {
-  readonly type: 'ChooseManaColor'
-  readonly playerId: EntityId
-  readonly color: string
-}
-
 export interface DecisionResponse {
   readonly decisionId: string
   readonly type?: string
@@ -488,6 +507,8 @@ export interface IgnoreStaticEffectAction {
   readonly playerId: EntityId
   readonly sourceId: EntityId
   readonly paymentStrategy?: PaymentStrategy
+  readonly sacrificeId?: EntityId | null
+  readonly exiledCards?: readonly EntityId[]
 }
 
 /** Pay a waiting delayed trigger's stop cost so it never triggers (CR 116.2c, Quenchable Fire). */

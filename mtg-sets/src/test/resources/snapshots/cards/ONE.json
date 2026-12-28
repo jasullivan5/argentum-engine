@@ -326,11 +326,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -338,32 +339,6 @@
                         "baseFilter": "artifact|creature mv<=3 ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Annex Sentry:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -1492,7 +1467,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -1883,7 +1859,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -2121,7 +2098,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -2893,7 +2871,7 @@
                     "condition": {
                         "type": "Compare",
                         "left": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         },
@@ -3914,7 +3892,10 @@
                             "type": "ForEach",
                             "space": {
                                 "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
+                                "players": "EachOpponent",
+                                "readsCollections": [
+                                    "collected1"
+                                ]
                             },
                             "body": {
                                 "type": "Gated",
@@ -3929,53 +3910,63 @@
                                 },
                                 "then": {
                                     "type": "StorePlayer",
-                                    "storeAs": "players1"
+                                    "storeAs": "players2"
                                 }
                             },
                             "collectCollections": {
-                                "players1": "collected2"
+                                "players2": "collected1"
                             }
                         },
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "GatherCards",
-                                        "source": {
-                                            "type": "FromZone",
-                                            "zone": "Hand"
-                                        },
-                                        "storeAs": "hand"
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "ForEach",
+                                    "space": {
+                                        "type": "IterationSpace.Players",
+                                        "players": "EachOpponent"
                                     },
-                                    {
-                                        "type": "SelectFromCollection",
-                                        "from": "hand",
-                                        "selection": {
-                                            "type": "ChooseExactly",
-                                            "count": {
-                                                "type": "Fixed",
-                                                "amount": 1
+                                    "body": {
+                                        "type": "Composite",
+                                        "effects": [
+                                            {
+                                                "type": "GatherCards",
+                                                "source": {
+                                                    "type": "FromZone",
+                                                    "zone": "Hand"
+                                                },
+                                                "storeAs": "gathered1"
+                                            },
+                                            {
+                                                "type": "SelectFromCollection",
+                                                "from": "gathered1",
+                                                "selection": {
+                                                    "type": "ChooseExactly",
+                                                    "count": {
+                                                        "type": "Fixed",
+                                                        "amount": 1
+                                                    }
+                                                },
+                                                "storeSelected": "selected2",
+                                                "prompt": "Choose a card to discard"
                                             }
-                                        },
-                                        "storeSelected": "discarded"
+                                        ]
                                     },
-                                    {
-                                        "type": "MoveCollection",
-                                        "from": "discarded",
-                                        "destination": {
-                                            "type": "ToZone",
-                                            "zone": "Graveyard"
-                                        },
-                                        "moveType": "Discard"
+                                    "collectCollections": {
+                                        "selected2": "collected3"
                                     }
-                                ]
-                            }
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "collected3",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard"
+                                    },
+                                    "moveType": "Discard"
+                                }
+                            ],
+                            "descriptionOverride": "Each opponent discards a card"
                         },
                         {
                             "type": "GainLife",
@@ -3983,7 +3974,7 @@
                                 "type": "Multiply",
                                 "amount": {
                                     "type": "VariableReference",
-                                    "variableName": "collected2_count"
+                                    "variableName": "collected1_count"
                                 },
                                 "multiplier": 4
                             }
@@ -4141,7 +4132,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -6431,7 +6423,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -6993,7 +6986,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -7097,7 +7091,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -7686,9 +7681,11 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "permanent",
-                                "player": "You",
-                                "excludeSelf": true
+                                "group": {
+                                    "baseFilter": "permanent",
+                                    "excludeSelf": true
+                                },
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -7803,7 +7800,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -8040,7 +8045,7 @@
                                         "condition": {
                                             "type": "Compare",
                                             "left": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "You",
                                                 "zone": "Graveyard"
                                             },
@@ -8910,9 +8915,11 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature",
-                                "player": "You",
-                                "excludeSelf": true
+                                "group": {
+                                    "baseFilter": "creature",
+                                    "excludeSelf": true
+                                },
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -9317,9 +9324,8 @@
                 "effect": {
                     "type": "ModifyStats",
                     "powerModifier": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": {
                             "cardPredicates": [
                                 "IsPermanent"
@@ -10694,7 +10700,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -11589,7 +11596,8 @@
                         "type": "BoundVariable",
                         "name": "t0"
                     },
-                    "duration": "UntilYourNextTurn"
+                    "duration": "UntilYourNextTurn",
+                    "gainsAbility": false
                 },
                 "targetRequirements": [
                     {
@@ -15971,7 +15979,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -16716,7 +16725,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "creature",
+                                            "group": {
+                                                "baseFilter": "creature"
+                                            },
                                             "player": "You"
                                         },
                                         "storeAs": "gathered1"
@@ -16746,7 +16757,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "gathered4"
                         },
@@ -16921,18 +16934,20 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsNonland",
-                                        "IsPermanent",
-                                        {
-                                            "type": "ManaValueEqualsDynamic",
-                                            "amount": {
-                                                "type": "LastKnownSourceCounters",
-                                                "counterType": "OIL"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsNonland",
+                                            "IsPermanent",
+                                            {
+                                                "type": "ManaValueEqualsDynamic",
+                                                "amount": {
+                                                    "type": "LastKnownSourceCounters",
+                                                    "counterType": "OIL"
+                                                }
                                             }
-                                        }
-                                    ]
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -19443,7 +19458,8 @@
                             ],
                             "creatureTypes": [
                                 "Rebel"
-                            ]
+                            ],
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -19649,7 +19665,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "creature"
+                                    "group": {
+                                        "baseFilter": "creature"
+                                    }
                                 },
                                 "storeAs": "gathered0"
                             },

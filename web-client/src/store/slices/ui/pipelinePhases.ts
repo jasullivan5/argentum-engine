@@ -12,9 +12,10 @@ import type {
   GameAction,
   ClientGameState,
 } from '@/types'
-import type { AdditionalCostInfo } from '@/types/messages'
+import type { AdditionalCostInfo, LegalActionTargetInfo } from '@/types/messages'
 import { TAP_FOR_GENERIC_LABEL_IMPROVISE, TAP_FOR_GENERIC_LABEL_WATERBEND } from '@/types'
 import { materializeX, parseManaCost } from '@/utils/manaCost'
+import { castOfferFace } from '@/utils/castFace'
 import { announcedX, describeWithX, reachableUnderX } from './xTargetCount'
 import type {
   PipelinePhase,
@@ -391,6 +392,52 @@ export function dropXCountPickerAtZero(
   return phases.filter((p) => !(p.type === 'costPayment' && (p.costIndex ?? 0) === 0))
 }
 
+/**
+ * The `additionalCostPayment` list a cast's cost picker of [costType] fills. Every picker of the cast
+ * that fills the same list appends to it (see `mergeResult`), and a later one doesn't offer what an
+ * earlier one took.
+ */
+type CastCostListField =
+  | 'tappedPermanents'
+  | 'discardedCards'
+  | 'bouncedPermanents'
+  | 'exiledCards'
+  | 'revealedCards'
+  | 'beheldCards'
+  | 'blightTargets'
+  | 'counterPlacementTargets'
+  | 'sacrificedPermanents'
+
+export function castCostPaymentField(costType: string): CastCostListField {
+  switch (costType) {
+    case 'TapPermanents':
+    case 'TapForCostReduction':
+      return 'tappedPermanents'
+    case 'DiscardCard':
+      return 'discardedCards'
+    case 'BouncePermanent':
+      return 'bouncedPermanents'
+    case 'ExileFromGraveyard':
+    case 'ExileFromHand':
+    case 'ExileFromStack':
+    case 'CollectEvidence':
+    case 'ExileForTotal':
+      return 'exiledCards'
+    case 'RevealCard':
+      return 'revealedCards'
+    case 'Behold':
+    case 'ChooseEntity':
+      return 'beheldCards'
+    case 'Blight':
+    case 'BlightVariable':
+      return 'blightTargets'
+    case 'PutCounters':
+      return 'counterPlacementTargets'
+    default:
+      return 'sacrificedPermanents'
+  }
+}
+
 export function mergeResult(
   action: GameAction,
   actionInfo: LegalActionInfo,
@@ -456,7 +503,8 @@ export function mergeResult(
         action.type === 'CastSpell' ||
         action.type === 'ActivateAbility' ||
         action.type === 'TurnFaceUp' ||
-        action.type === 'CycleCard'
+        action.type === 'CycleCard' ||
+        action.type === 'SuspendCardFromHand'
       ) {
         return { ...action, xValue: result.xValue }
       }
@@ -523,6 +571,7 @@ export function mergeResult(
         action.type === 'ActivateAbility' ||
         action.type === 'CycleCard' ||
         action.type === 'TypecycleCard' ||
+        action.type === 'SuspendCardFromHand' ||
         action.type === 'TurnFaceUp'
       ) {
         return {
@@ -591,32 +640,14 @@ export function mergeResult(
           const casualtyCreature = selectedTargets[0]
           return casualtyCreature ? { ...action, casualtyCreature } : action
         }
-        const fieldUpdate =
-          costType === 'TapPermanents' || costType === 'TapForCostReduction'
-            ? { tappedPermanents: selectedTargets }
-            : costType === 'DiscardCard'
-              ? { discardedCards: selectedTargets }
-              : costType === 'BouncePermanent'
-                ? { bouncedPermanents: selectedTargets }
-                : costType === 'ExileFromGraveyard' || costType === 'ExileFromHand' ||
-                    costType === 'ExileFromStack' ||
-                    costType === 'CollectEvidence' ||
-                    costType === 'ExileForTotal'
-                  ? { exiledCards: selectedTargets }
-                  : costType === 'RevealCard'
-                    ? { revealedCards: selectedTargets }
-                    : costType === 'Behold' || costType === 'ChooseEntity'
-                      ? { beheldCards: selectedTargets }
-                      : costType === 'Blight' || costType === 'BlightVariable'
-                        ? { blightTargets: selectedTargets }
-                        : costType === 'PutCounters'
-                          ? { counterPlacementTargets: selectedTargets }
-                          : { sacrificedPermanents: selectedTargets }
-        // Spread the existing additionalCostPayment so prior phases' fields
-        // (e.g. `blightAmount` from a preceding BlightVariable phase) survive.
+        // Two pickers of one cast can fill the same list — escape's "exile three other cards"
+        // beside a printed "exile two cards from your graveyard" — so each appends its picks; the
+        // engine splits the list among the costs. Spread the existing additionalCostPayment so
+        // prior phases' fields (e.g. `blightAmount` from a preceding BlightVariable phase) survive.
+        const field = castCostPaymentField(costType)
         const additionalCostPayment = {
           ...action.additionalCostPayment,
-          ...fieldUpdate,
+          [field]: [...(action.additionalCostPayment?.[field] ?? []), ...selectedTargets],
         }
         return { ...action, additionalCostPayment }
       }
@@ -651,8 +682,16 @@ export function mergeResult(
                     : { sacrificedPermanents: selectedTargets }
         return { ...action, costPayment }
       }
+      if (action.type === 'CycleCard') {
+        return { ...action, costPayment: { sacrificedPermanents: selectedTargets } }
+      }
       if (action.type === 'TurnFaceUp') {
         return { ...action, costTargetIds: selectedTargets }
+      }
+      if (action.type === 'IgnoreStaticEffect') {
+        return costType === 'ExileFromGraveyard'
+          ? { ...action, exiledCards: selectedTargets }
+          : { ...action, sacrificeId: selectedTargets[0] ?? null }
       }
       return action
     }
@@ -798,7 +837,8 @@ export function enterPhase(
               : actionInfo.description,
           minX: actionInfo.minX ?? 0,
           maxX: actionInfo.maxAffordableX ?? 0,
-          selectedX: actionInfo.maxAffordableX ?? 0,
+          // Never propose a life payment the player didn't ask for: the maximum may be all they have.
+          selectedX: actionInfo.xAlsoPaidInLife ? (actionInfo.minX ?? 0) : (actionInfo.maxAffordableX ?? 0),
         })
       }
       break
@@ -1111,14 +1151,14 @@ export function enterPhase(
         }
         case 'BouncePermanent':
           validTargets = [...(costInfo.validBounceTargets ?? [])]
-          minTargets = costInfo.bounceCount ?? 1
-          maxTargets = costInfo.bounceCount ?? 1
+          minTargets = announcedCostX(costInfo, action) ?? costInfo.bounceCount ?? 1
+          maxTargets = minTargets
           // isSacrificeSelection drives the on-battlefield "click a permanent you control"
           // selection behavior; isBounceSelection + targetDescription give the correct
           // "return to hand" wording (Sneak, CR 702.190 — it's a return, not a sacrifice).
           flags.isSacrificeSelection = true
           flags.isBounceSelection = true
-          flags.targetDescription = costInfo.description
+          flags.targetDescription = costInfo.countIsX ? describeCostX(costInfo.description, minTargets) : costInfo.description
           break
         case 'DiscardCard': {
           validTargets = [...(costInfo.validDiscardTargets ?? [])]
@@ -1129,26 +1169,29 @@ export function enterPhase(
           maxTargets = xCount ?? costInfo.discardMaxCount ?? costInfo.discardCount ?? 1
           flags.isSacrificeSelection = true
           flags.isDiscardSelection = true
-          // An exact X reads "Select card to discard (0/2)"; only a range names the cost.
+          // An exact X reads "Select cards to discard (0/2)"; only a range names the cost.
           if (xCount == null && costInfo.discardMaxCount != null) flags.targetDescription = costInfo.description
-          // Same-name discard: once a card is picked, only cards of its name stay selectable.
+          // The group rule is either "stay in this name" or "pick each name only once".
           if (costInfo.discardSelectionGroups) {
-            flags.selectionGroups = costInfo.discardSelectionGroups
+            if (costInfo.discardDistinctNames) flags.exclusiveGroups = costInfo.discardSelectionGroups
+            else flags.selectionGroups = costInfo.discardSelectionGroups
             flags.targetDescription = costInfo.description
           }
           break
         }
-        case 'ExileFromGraveyard':
+        case 'ExileFromGraveyard': {
           validTargets = [...(costInfo.validExileTargets ?? [])]
-          minTargets = costInfo.exileMinCount ?? 1
-          maxTargets = costInfo.exileMaxCount ?? costInfo.validExileTargets?.length ?? 1
+          minTargets = announcedCostX(costInfo, action) ?? costInfo.exileMinCount ?? 1
+          maxTargets = announcedCostX(costInfo, action) ?? costInfo.exileMaxCount ?? costInfo.validExileTargets?.length ?? 1
           flags.isSacrificeSelection = true
           flags.targetZone = 'Graveyard'
           flags.targetDescription = costInfo.description
-          flags.sourceCardName = actionInfo.description
-            .replace(/^Cast /, '')
-            .replace(/^Activate /, '')
+          // A special action's description can be the entire instruction, including the cost.
+          const sourceId = 'sourceId' in action ? action.sourceId : 'cardId' in action ? action.cardId : undefined
+          const source = sourceId && gameState?.cards[sourceId]
+          if (source) flags.sourceCardName = castOfferFace(source, [actionInfo]).name
           break
+        }
         // "Exile an instant or sorcery spell you control" (Nivmagus Elemental): the spells are
         // clicked where they sit, on the stack, so no zone picker is named.
         case 'ExileFromStack':
@@ -1261,6 +1304,12 @@ export function enterPhase(
           return
       }
 
+      // An earlier picker of this cast that fills the same list already took these.
+      if (action.type === 'CastSpell') {
+        const taken = new Set(action.additionalCostPayment?.[castCostPaymentField(costType)] ?? [])
+        if (taken.size > 0) validTargets = validTargets.filter((id) => !taken.has(id))
+      }
+
       store.startTargeting({
         action,
         validTargets,
@@ -1273,55 +1322,34 @@ export function enterPhase(
     }
 
     case 'targeting': {
-      // X-cost spells with "mana value X or less" target restrictions: the engine
-      // enumerates targets permissively because X is unbound at enumeration time.
-      // Once X has been chosen (cast-time or activation-time), narrow the candidate
-      // list to creatures whose mana value the chosen X actually covers.
+      // The server enumerates before X is chosen. Apply the announced value to the projected
+      // characteristics in every requirement, including later options keyed by earlier picks.
       const chosenX: number | null = gameState == null ? null : announcedX(action)
-      const filterByX = (
-        ids: readonly EntityId[],
-        constrained: boolean | undefined,
-      ): EntityId[] => {
-        if (!constrained || chosenX == null || gameState == null) return [...ids]
+      type XFilters = Pick<LegalActionTargetInfo,
+        'xConstrainsManaValue' | 'xConstrainsManaValueExactly' | 'xConstrainsPower' | 'xConstrainsPowerAtMost'>
+      const applyXFilters = (ids: readonly EntityId[], filters: XFilters): EntityId[] => {
+        if (chosenX == null || gameState == null) return [...ids]
         return ids.filter((id) => {
           const mv = gameState.cards[id]?.manaValue
-          return typeof mv === 'number' && mv <= chosenX
-        })
-      }
-      // Ent-Draught Basin: "target creature with power X" — keep only creatures whose
-      // (projected) power equals the chosen X. The server enumerates permissively before X
-      // is bound, so the client narrows the list once X is known.
-      const filterByPowerX = (
-        ids: readonly EntityId[],
-        constrained: boolean | undefined,
-      ): EntityId[] => {
-        if (!constrained || chosenX == null || gameState == null) return [...ids]
-        return ids.filter((id) => {
           const power = gameState.cards[id]?.power
-          return typeof power === 'number' && power === chosenX
+          return (!filters.xConstrainsManaValue || (typeof mv === 'number' && mv <= chosenX)) &&
+            (!filters.xConstrainsManaValueExactly || mv === chosenX) &&
+            (!filters.xConstrainsPower || power === chosenX) &&
+            (!filters.xConstrainsPowerAtMost || (typeof power === 'number' && power <= chosenX))
         })
       }
-      // Likeness Looter / Rydia: "with mana value X" is an *equality* filter, not "X or less".
-      const filterByExactManaValueX = (
-        ids: readonly EntityId[],
-        constrained: boolean | undefined,
-      ): EntityId[] => {
-        if (!constrained || chosenX == null || gameState == null) return [...ids]
-        return ids.filter((id) => {
-          const mv = gameState.cards[id]?.manaValue
-          return typeof mv === 'number' && mv === chosenX
-        })
+      const narrowRequirement = (req: LegalActionTargetInfo): LegalActionTargetInfo => {
+        if (chosenX == null || !(req.xConstrainsManaValue || req.xConstrainsManaValueExactly ||
+          req.xConstrainsPower || req.xConstrainsPowerAtMost)) return req
+        return {
+          ...req,
+          validTargets: applyXFilters(req.validTargets, req),
+          ...(req.validTargetsByPrefix ? {
+            validTargetsByPrefix: Object.fromEntries(Object.entries(req.validTargetsByPrefix)
+              .map(([prefix, ids]) => [prefix, applyXFilters(ids, req)])),
+          } : {}),
+        }
       }
-      const applyXFilters = (
-        ids: readonly EntityId[],
-        mvConstrained: boolean | undefined,
-        powerConstrained: boolean | undefined,
-        exactMvConstrained?: boolean | undefined,
-      ): EntityId[] =>
-        filterByExactManaValueX(
-          filterByPowerX(filterByX(ids, mvConstrained), powerConstrained),
-          exactMvConstrained,
-        )
 
       // When a requirement's max-count is X-driven (TargetObject.dynamicMaxCount =
       // XValue server-side), the static `count` field is just a placeholder (often
@@ -1353,7 +1381,8 @@ export function enterPhase(
         : {}
 
       if (actionInfo.targetRequirements && actionInfo.targetRequirements.length > 0) {
-        const firstReq = actionInfo.targetRequirements[0]!
+        const requirements = actionInfo.targetRequirements.map(narrowRequirement)
+        const firstReq = requirements[0]!
         const maxTargets = resolveMaxByX(
           firstReq.maxTargets,
           firstReq.xConstrainsCount,
@@ -1361,10 +1390,7 @@ export function enterPhase(
         )
         store.startTargeting({
           action,
-          validTargets: reachableUnderX(
-            applyXFilters(firstReq.validTargets, firstReq.xConstrainsManaValue, firstReq.xConstrainsPower, firstReq.xConstrainsManaValueExactly),
-            actionInfo.targetRequirements, 0, [], chosenX,
-          ),
+          validTargets: reachableUnderX([...firstReq.validTargets], requirements, 0, [], chosenX),
           selectedTargets: [],
           selectionGroups: firstReq.selectionGroups ?? null,
           exclusiveGroups: firstReq.exclusiveGroups ?? null,
@@ -1373,7 +1399,7 @@ export function enterPhase(
           maxTargets,
           currentRequirementIndex: 0,
           allSelectedTargets: [],
-          targetRequirements: actionInfo.targetRequirements,
+          targetRequirements: requirements,
           ...(firstReq.targetZone ? { targetZone: firstReq.targetZone } : {}),
           targetDescription: withChosenX(firstReq.description, firstReq.xConstrainsCount),
           totalRequirements: actionInfo.targetRequirements.length,
@@ -1386,7 +1412,12 @@ export function enterPhase(
         const rawMin = actionInfo.minTargets ?? rawMax
         store.startTargeting({
           action,
-          validTargets: applyXFilters(actionInfo.validTargets ?? [], actionInfo.xConstrainsTargetManaValue, actionInfo.xConstrainsTargetPower, actionInfo.xConstrainsTargetManaValueExactly),
+          validTargets: applyXFilters(actionInfo.validTargets ?? [], {
+            xConstrainsManaValue: actionInfo.xConstrainsTargetManaValue ?? false,
+            xConstrainsManaValueExactly: actionInfo.xConstrainsTargetManaValueExactly ?? false,
+            xConstrainsPower: actionInfo.xConstrainsTargetPower ?? false,
+            xConstrainsPowerAtMost: actionInfo.xConstrainsTargetPowerAtMost ?? false,
+          }),
           selectedTargets: [],
           minTargets: resolveMinByX(rawMin, maxTargets, actionInfo.xConstrainsTargetCountExactly),
           maxTargets,

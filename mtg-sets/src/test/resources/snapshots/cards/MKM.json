@@ -409,7 +409,15 @@
                     "type": "Gated",
                     "gate": {
                         "type": "Gate.WhenCondition",
-                        "condition": "SacrificedPermanentWasSuspected"
+                        "condition": {
+                            "type": "EntityMatches",
+                            "entity": "SacrificedAsCost",
+                            "filter": {
+                                "statePredicates": [
+                                    "IsSuspected"
+                                ]
+                            }
+                        }
                     },
                     "then": {
                         "type": "DrawCards",
@@ -1140,7 +1148,17 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "artifact ctrl:opponent"
+                        "group": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsArtifact"
+                                ],
+                                "controllerPredicate": {
+                                    "type": "ControllerNot",
+                                    "predicate": "ControlledByYou"
+                                }
+                            }
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -1426,7 +1444,15 @@
                         {
                             "type": "TargetObject",
                             "filter": {
-                                "baseFilter": "creature ctrl:opponent"
+                                "baseFilter": {
+                                    "cardPredicates": [
+                                        "IsCreature"
+                                    ],
+                                    "controllerPredicate": {
+                                        "type": "ControllerNot",
+                                        "predicate": "ControlledByYou"
+                                    }
+                                }
                             },
                             "id": "t1"
                         }
@@ -2312,7 +2338,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -2904,46 +2938,30 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
                     "filter": {
-                        "baseFilter": "nonland permanent ctrl:opponent"
+                        "baseFilter": {
+                            "cardPredicates": [
+                                "IsNonland",
+                                "IsPermanent"
+                            ],
+                            "controllerPredicate": {
+                                "type": "ControllerNot",
+                                "predicate": "ControlledByYou"
+                            }
+                        }
                     },
                     "id": "t0"
                 },
                 "descriptionOverride": "When this Aura enters, exile target nonland permanent you don't control until this Aura leaves the battlefield."
-            },
-            {
-                "id": "Buried in the Garden:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
             }
         ],
         "staticAbilities": [
@@ -3005,7 +3023,13 @@
                         "type": "BoundVariable",
                         "name": "t0"
                     },
-                    "destination": "Battlefield"
+                    "destination": "Battlefield",
+                    "fromZone": "Graveyard",
+                    "entersWith": {
+                        "addedSubtypes": [
+                            "Spirit"
+                        ]
+                    }
                 },
                 {
                     "type": "AddCounters",
@@ -3015,15 +3039,6 @@
                         "type": "BoundVariable",
                         "name": "t0"
                     }
-                },
-                {
-                    "type": "AddSubtype",
-                    "subtype": "Spirit",
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "t0"
-                    },
-                    "duration": "Permanent"
                 }
             ]
         },
@@ -3543,7 +3558,7 @@
                         {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
@@ -3846,7 +3861,15 @@
                 "targetRequirement": {
                     "type": "TargetObject",
                     "filter": {
-                        "baseFilter": "creature ctrl:opponent"
+                        "baseFilter": {
+                            "cardPredicates": [
+                                "IsCreature"
+                            ],
+                            "controllerPredicate": {
+                                "type": "ControllerNot",
+                                "predicate": "ControlledByYou"
+                            }
+                        }
                     },
                     "id": "t0"
                 }
@@ -5125,8 +5148,8 @@
 // Cease // Desist
 {
     "name": "Cease // Desist",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{1}{B/G}{4}{G/W}{G/W}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Exile up to two target cards from a single graveyard. Target player gains 2 life and draws a card.\n//\nDestroy all artifacts and enchantments.",
     "metadata": {
         "collectorNumber": "246",
@@ -5219,7 +5242,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "artifact|enchantment"
+                                "group": {
+                                    "baseFilter": "artifact|enchantment"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -5236,8 +5261,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Cerebral Confiscation
@@ -6976,7 +7000,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -8537,15 +8563,17 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            "IsCreature"
-                                        ],
-                                        "statePredicates": [
-                                            "IsFaceUp",
-                                            "HasDisguiseAbility"
-                                        ],
-                                        "controllerPredicate": "ControlledByYou"
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                "IsCreature"
+                                            ],
+                                            "statePredicates": [
+                                                "IsFaceUp",
+                                                "HasDisguiseAbility"
+                                            ],
+                                            "controllerPredicate": "ControlledByYou"
+                                        }
                                     }
                                 },
                                 "storeAs": "gathered0"
@@ -9199,8 +9227,8 @@
 // Flotsam // Jetsam
 {
     "name": "Flotsam // Jetsam",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{1}{G/U}{4}{U/B}{U/B}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Mill three cards. Investigate. (Create a Clue token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")\n//\nEach opponent mills three cards, then you may cast a spell from each opponent's graveyard without paying its mana cost. If a spell cast this way would be put into a graveyard, exile it instead.",
     "metadata": {
         "collectorNumber": "247",
@@ -9343,8 +9371,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Flourishing Bloom-Kin
@@ -9613,7 +9640,15 @@
                     {
                         "type": "TargetObject",
                         "filter": {
-                            "baseFilter": "creature ctrl:opponent"
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsCreature"
+                                ],
+                                "controllerPredicate": {
+                                    "type": "ControllerNot",
+                                    "predicate": "ControlledByYou"
+                                }
+                            }
                         },
                         "id": "t1"
                     }
@@ -10065,8 +10100,8 @@
 // Fuss // Bother
 {
     "name": "Fuss // Bother",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{2}{R/W}{4}{W/U}{W/U}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Put a +1/+1 counter on each attacking creature you control.\n//\nCreate three 1/1 colorless Thopter artifact creature tokens with flying. Surveil 2.",
     "metadata": {
         "collectorNumber": "248",
@@ -10139,8 +10174,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Gadget Technician
@@ -11000,7 +11034,21 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature|planeswalker ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            {
+                                "type": "Or",
+                                "predicates": [
+                                    "IsCreature",
+                                    "IsPlaneswalker"
+                                ]
+                            }
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -11501,8 +11549,8 @@
 // Hustle // Bustle
 {
     "name": "Hustle // Bustle",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{U/R}{4}{R/G}{R/G}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Target creature attacks or blocks this turn if able.\n//\nCreatures you control get +2/+2 and gain trample until end of turn. You may turn a creature you control face up.",
     "metadata": {
         "collectorNumber": "249",
@@ -11603,7 +11651,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature facedown",
+                                "group": {
+                                    "baseFilter": "creature facedown"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered1"
@@ -11633,8 +11683,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Ill-Timed Explosion
@@ -14211,74 +14260,30 @@
     "script": {
         "staticAbilities": [
             {
-                "type": "GrantColor",
-                "color": "WHITE",
+                "type": "SetColors",
+                "colors": [
+                    "WHITE",
+                    "BLUE",
+                    "BLACK",
+                    "RED",
+                    "GREEN"
+                ],
                 "filter": {
                     "baseFilter": "nonland permanent ctrl:you"
                 }
             },
             {
-                "type": "GrantColor",
-                "color": "BLUE",
-                "filter": {
-                    "baseFilter": "nonland permanent ctrl:you"
-                }
-            },
-            {
-                "type": "GrantColor",
-                "color": "BLACK",
-                "filter": {
-                    "baseFilter": "nonland permanent ctrl:you"
-                }
-            },
-            {
-                "type": "GrantColor",
-                "color": "RED",
-                "filter": {
-                    "baseFilter": "nonland permanent ctrl:you"
-                }
-            },
-            {
-                "type": "GrantColor",
-                "color": "GREEN",
-                "filter": {
-                    "baseFilter": "nonland permanent ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Plains",
+                "type": "GrantAdditionalTypesToGroup",
                 "filter": {
                     "baseFilter": "land ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Island",
-                "filter": {
-                    "baseFilter": "land ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Swamp",
-                "filter": {
-                    "baseFilter": "land ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Mountain",
-                "filter": {
-                    "baseFilter": "land ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Forest",
-                "filter": {
-                    "baseFilter": "land ctrl:you"
-                }
+                },
+                "addSubtypes": [
+                    "Plains",
+                    "Island",
+                    "Swamp",
+                    "Mountain",
+                    "Forest"
+                ]
             }
         ],
         "beginOnBattlefield": {}
@@ -14491,7 +14496,15 @@
                                             "type": "ContextTarget",
                                             "index": 0
                                         },
-                                        "filter": "creature ctrl:opponent"
+                                        "filter": {
+                                            "cardPredicates": [
+                                                "IsCreature"
+                                            ],
+                                            "controllerPredicate": {
+                                                "type": "ControllerNot",
+                                                "predicate": "ControlledByYou"
+                                            }
+                                        }
                                     }
                                 },
                                 "then": {
@@ -14650,7 +14663,8 @@
                 "effect": {
                     "type": "GrantStaticAbility",
                     "ability": "LookAtFaceDownCreatures",
-                    "target": "Self"
+                    "target": "Self",
+                    "gainsAbility": false
                 },
                 "descriptionOverride": "Until end of turn, you may look at face-down creatures you don't control any time."
             }
@@ -14933,11 +14947,12 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "ExileUntilLeaves",
+                            "type": "MoveUntilSourceLeaves",
                             "target": {
                                 "type": "BoundVariable",
                                 "name": "t0"
-                            }
+                            },
+                            "destination": "Exile"
                         },
                         {
                             "type": "GainLife",
@@ -14954,32 +14969,6 @@
                         "baseFilter": "creature ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Makeshift Binding:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -15152,7 +15141,7 @@
             "source": {
                 "type": "Multiply",
                 "amount": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "instant|sorcery"
@@ -15165,7 +15154,7 @@
             "source": {
                 "type": "Multiply",
                 "amount": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "instant|sorcery"
@@ -15482,13 +15471,28 @@
                                     "cardPredicates": [
                                         "IsLand",
                                         {
-                                            "type": "HasAnyOfSubtypes",
-                                            "subtypes": [
-                                                "Plains",
-                                                "Island",
-                                                "Swamp",
-                                                "Mountain",
-                                                "Forest"
+                                            "type": "Or",
+                                            "predicates": [
+                                                {
+                                                    "type": "HasBasicLandType",
+                                                    "landType": "Plains"
+                                                },
+                                                {
+                                                    "type": "HasBasicLandType",
+                                                    "landType": "Island"
+                                                },
+                                                {
+                                                    "type": "HasBasicLandType",
+                                                    "landType": "Swamp"
+                                                },
+                                                {
+                                                    "type": "HasBasicLandType",
+                                                    "landType": "Mountain"
+                                                },
+                                                {
+                                                    "type": "HasBasicLandType",
+                                                    "landType": "Forest"
+                                                }
                                             ]
                                         }
                                     ]
@@ -15508,7 +15512,7 @@
                                 }
                             },
                             "storeSelected": "found",
-                            "prompt": "Search your library for a Plains, Island, Swamp, Mountain, or Forest land card to put into your hand",
+                            "prompt": "Search your library for a land Plains or Island or Swamp or Mountain or Forest card to put into your hand",
                             "selectedLabel": "Put into your hand"
                         },
                         {
@@ -15778,9 +15782,8 @@
                                 "type": "PlayerHasMost",
                                 "player": "You",
                                 "amount": {
-                                    "type": "Count",
+                                    "type": "AggregateBattlefield",
                                     "player": "You",
-                                    "zone": "Battlefield",
                                     "filter": "creature"
                                 }
                             }
@@ -15798,7 +15801,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -15988,9 +15993,8 @@
         "spellEffect": {
             "type": "Investigate",
             "count": {
-                "type": "Count",
+                "type": "AggregateBattlefield",
                 "player": "EachTargetedPlayer",
-                "zone": "Battlefield",
                 "filter": "creature"
             }
         },
@@ -17218,7 +17222,7 @@
 // Push // Pull
 {
     "name": "Push // Pull",
-    "manaCost": "",
+    "manaCost": "{1}{W/B}{4}{B/R}{B/R}",
     "typeLine": "Sorcery",
     "oracleText": "Destroy target tapped creature.\n//\nPut up to two target creature cards from a single graveyard onto the battlefield under your control. They gain haste until end of turn. Sacrifice them at the beginning of the next end step.",
     "metadata": {
@@ -17325,8 +17329,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Pyrotechnic Performer
@@ -22508,13 +22511,13 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
                             "operator": "GT",
                             "right": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "ControllerOfSource",
                                 "zone": "Hand"
                             }

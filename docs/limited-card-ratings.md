@@ -71,8 +71,8 @@ For a card no table rates, a structural estimate from its `CardDefinition`:
   3.0, other spells by type (instant 2.2, sorcery 2.0, …).
 - **Keywords** — evasion and combat keywords add value.
 - **Effects** — `EffectWalker` walks the script and sums what each effect is worth: removal (exile
-  above destroy above bounce), damage by amount, card draw, scry and surveil, tokens, pumps, control
-  magic, counters. A composite is capped, a "may" is discounted; a modal spell is worth its best
+  above destroy above bounce), damage by amount, card draw, scry and surveil, tokens, pumps (a
+  +1/-1 trade by the side it raises), untapping itself, control magic, counters. A composite is capped, a "may" is discounted; a modal spell is worth its best
   mode(s) plus 0.2 for the choice, and a `ForEach` its body. A punisher — a gate an opponent
   decides between two payoffs of ours (Risk Factor) — is worth its weaker branch, the one they
   take; a tax they can pay off is worth nothing. Damage to a slot only a player fills ("target
@@ -98,6 +98,8 @@ For a card no table rates, a structural estimate from its `CardDefinition`:
   `4 / mana value` share of their usual value. Self-only blocking restrictions and requirements
   to attack or block alongside another creature reduce the static score, as does a tax on its
   controller's own spells (Geist-Fueled Scarecrow's "creature spells you cast cost {1} more").
+  A creature that always sacrifices itself at the end step (Ball Lightning) loses a point: its
+  body attacks once and never blocks.
 - **Rarity and curve** — small nudges (mythic +0.8, a 2-drop +0.3, a 6-drop −0.2).
 
 It reads what a card *does*, so it tells removal from a vanilla body, but it can't see synergy or
@@ -180,6 +182,12 @@ three. The reader skips:
 A card that also rewards something every deck has (Shalai's "other creatures you control") is never
 short of fuel.
 
+**Lands** count only toward an ask that names a kind of land (`PrintedFilter.namesLandKind`): Guild
+Summit's Gates, Cloudpost's Loci. Every deck holds lands, so counting them toward anything broader
+would call it fed everywhere, and what else a land's abilities feed or reward is left out of a deck's
+count (`SynergyAxes.inDeck`). An Urza's Tower asks for a Mine *and* a Power Plant: each fills half of
+the ask.
+
 A payoff that is also an answer (removal, a Pacifism, a counterspell, a fight) **stands alone**.
 Caught in the Brights exiles its creature when a Vehicle attacks, but it is a Pacifism first. Fuel
 still makes such a card better, but leaving it unfed costs nothing. `just ai-card` lists a card's
@@ -198,6 +206,11 @@ asks and whether it stands alone.
   worth rises: the cards' ratings less 0.75 per payoff-share left unfed, weighed by strength, and per
   tribe-share a punisher shrinks. Feeding swaps go first; only
   then is a payoff that still lacks fuel cut for a better body.
+- **Lands that want each other** (`LandSets`: the Urza lands, Loci) make no colour, so both builders
+  play them only in the land slots no colour's source floor needs, only without a splash, and only
+  when each has two thirds of *every* kind it asks for: two of each other Urza land, two more Loci.
+  A two-colour deck has about three such slots, so it plays three Cloudposts and leaves a stray
+  Tower in the sideboard.
 
 `just arena-synergy-decks GAMES SET` measures whether it makes stronger decks: the AI's build of
 each seeded pool with synergy against the same pool's build without, played live AI vs live AI.

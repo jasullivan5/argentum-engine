@@ -1,5 +1,8 @@
 package com.wingedsheep.engine.handlers.continuations
 
+import com.wingedsheep.engine.state.components.identity.entryChoices
+import com.wingedsheep.engine.core.playerChoice
+import com.wingedsheep.engine.core.playerPairs
 import com.wingedsheep.engine.mechanics.targeting.withTargetConstraints
 import com.wingedsheep.engine.mechanics.targeting.withTotalCap
 import com.wingedsheep.engine.state.components.identity.copiableCardComponent
@@ -9,6 +12,7 @@ import com.wingedsheep.engine.handlers.PipelineState
 import com.wingedsheep.engine.handlers.effects.EntersWithReplacements
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.effects.copy.CopyExceptionApplier
+import com.wingedsheep.engine.handlers.effects.permanent.types.withIntrinsicComponentsOf
 import com.wingedsheep.engine.handlers.effects.copy.EffectCopyEntry
 import com.wingedsheep.engine.handlers.effects.life.LifePaymentService
 import com.wingedsheep.engine.mechanics.modal.ChosenModeMemory
@@ -33,6 +37,22 @@ class ModalAndCloneContinuationResumer(
 ) : ContinuationResumerModule {
     private val dynamicAmountEvaluator = services.dynamicAmountEvaluator
 
+    private fun resumeLandEntryPayment(
+        state: GameState,
+        continuation: LandEntryPaymentContinuation,
+        response: DecisionResponse,
+        checkForMore: CheckForMore,
+    ): ExecutionResult {
+        val action = continuation.action
+        val settled = com.wingedsheep.engine.handlers.effects.EntryPayment.settle(
+            state, response, action.playerId, action.cardId, continuation.cost, services.costPaymentService
+        ) ?: return ExecutionResult.error(state, "Unexpected response to land entry payment")
+        val result = services.playLandHandler.afterEntryPayment(settled.state, action, settled.paid)
+        val events = settled.events + result.events
+        if (result.outcome !is Outcome.Done) return result.copy(events = events)
+        return checkForMore(result.state, events)
+    }
+
     override fun resumers(): List<ContinuationResumer<*>> = listOf(
         resumer(ModalContinuation::class, ::resumeModal),
         resumer(ModalTargetContinuation::class, ::resumeModalTarget),
@@ -40,6 +60,8 @@ class ModalAndCloneContinuationResumer(
         resumer(GrantedEntryCopyOrderContinuation::class, ::resumeGrantedEntryCopyOrder),
         resumer(EffectEntryChoiceContinuation::class, ::resumeEffectEntryChoice),
         resumer(EffectEntryPaymentContinuation::class, ::resumeEffectEntryPayment),
+        resumer(EffectEntryDevourContinuation::class, ::resumeEffectEntryDevour),
+        resumer(LandEntryPaymentContinuation::class, ::resumeLandEntryPayment),
         resumer(EntersOnlyIfPaidSpellContinuation::class, ::resumeEntersOnlyIfPaidSpell),
         resumer(EffectDiscardDestinationContinuation::class, ::resumeEffectDiscardDestination),
         resumer(EffectDiscardOrderContinuation::class, ::resumeEffectDiscardOrder),
@@ -48,6 +70,8 @@ class ModalAndCloneContinuationResumer(
         resumer(EnteringAttackDefenderContinuation::class, ::resumeEnteringAttackDefender),
         resumer(com.wingedsheep.engine.core.DevourEnteringTokenContinuation::class, ::resumeDevourEnteringToken),
         resumer(com.wingedsheep.engine.core.EnteringAttackChoiceContinuation::class, ::resumeEnteringAttackChoice),
+        resumer(com.wingedsheep.engine.core.TurnedFaceUpChoiceContinuation::class, ::resumeTurnedFaceUpChoice),
+        resumer(com.wingedsheep.engine.core.TurnedFaceUpCopyContinuation::class, ::resumeTurnedFaceUpCopy),
         resumer(CloneAuraEntryContinuation::class, ::resumeCloneAuraEntry),
         resumer(CloneEntersContinuation::class, ::resumeCloneEnters),
         resumer(MutateMergeContinuation::class, ::resumeMutateMerge),
@@ -60,7 +84,6 @@ class ModalAndCloneContinuationResumer(
         resumer(ExileCountersContinuation::class, ::resumeExileCounters),
         resumer(DevourEntersContinuation::class, ::resumeDevourEnters),
         resumer(DevourMintedTokenContinuation::class, ::resumeDevourMintedToken),
-        resumer(CastWithCreatureTypeContinuation::class, ::resumeCastWithCreatureType),
         resumer(BudgetModalContinuation::class, ::resumeBudgetModal),
         resumer(CreateTokenCopyOfChosenContinuation::class, ::resumeCreateTokenCopyOfChosen),
         resumer(CreateTokenCopyAuraHostContinuation::class, ::resumeCreateTokenCopyAuraHost),
@@ -135,6 +158,41 @@ class ModalAndCloneContinuationResumer(
         )
     }
 
+    /**
+     * Apply the choice a permanent made as it was turned face up —
+     * [com.wingedsheep.engine.handlers.effects.TurnedFaceUpChoice].
+     */
+    private fun resumeTurnedFaceUpChoice(
+        state: GameState, continuation: com.wingedsheep.engine.core.TurnedFaceUpChoiceContinuation,
+        response: DecisionResponse, checkForMore: CheckForMore,
+    ): ExecutionResult {
+        val modeId = (response as? OptionChosenResponse)?.let { continuation.modeOptionIds.getOrNull(it.optionIndex) }
+            ?: return ExecutionResult.error(state, "Expected one of the offered options")
+        return checkForMore(
+            com.wingedsheep.engine.handlers.effects.TurnedFaceUpChoice.answer(
+                state, continuation.entityId, modeId, services.cardRegistry),
+            emptyList(),
+        )
+    }
+
+    /**
+     * Make the permanent the copy its controller chose as it was turned face up, or leave it its
+     * own card on a decline — [com.wingedsheep.engine.handlers.effects.TurnedFaceUpChoice.answerCopy].
+     */
+    private fun resumeTurnedFaceUpCopy(
+        state: GameState, continuation: com.wingedsheep.engine.core.TurnedFaceUpCopyContinuation,
+        response: DecisionResponse, checkForMore: CheckForMore,
+    ): ExecutionResult {
+        if (response !is CardsSelectedResponse) return ExecutionResult.error(state, "Expected a creature to copy")
+        val turnUp = listOfNotNull(continuation.heldTurnUp)
+        val copiedId = response.selectedCards.firstOrNull() ?: return checkForMore(state, turnUp)
+        val (next, events) = com.wingedsheep.engine.handlers.effects.TurnedFaceUpChoice.answerCopy(
+            state, continuation.entityId, continuation.controllerId, copiedId, continuation.replacement,
+            services.cardRegistry,
+        ) ?: return checkForMore(state, turnUp)
+        return checkForMore(next, events + turnUp)
+    }
+
     private fun resumeCloneAuraEntry(
         state: GameState, continuation: CloneAuraEntryContinuation,
         response: DecisionResponse, checkForMore: CheckForMore,
@@ -151,6 +209,15 @@ class ModalAndCloneContinuationResumer(
         checkForMore: CheckForMore,
     ): ExecutionResult {
         if (response !is CardsSelectedResponse) return ExecutionResult.error(state, "Expected copy selection")
+        continuation.exilePair?.advance(services, state, response, { continuation.copy(exilePair = it) }) {
+            exiled, copied, counters ->
+            val replacement = continuation.replacement.copy(
+                additionalExileCounters = null, exileCopiedCard = false,
+                entersWithCounters = continuation.replacement.entersWithCounters + counters,
+            )
+            resumeEffectCopyEntry(exiled, continuation.copy(exilePair = null, replacement = replacement),
+                copied, checkForMore)
+        }?.let { return it }
         val selected = response.selectedCards.firstOrNull()
         val choice = com.wingedsheep.engine.handlers.effects.copy.EntryCopyChoice(
             continuation.replacement, selected?.let { state.getEntity(it)?.copiableCardComponent() }, selected)
@@ -207,6 +274,9 @@ class ModalAndCloneContinuationResumer(
         response: DecisionResponse,
         checkForMore: CheckForMore,
     ): ExecutionResult {
+        continuation.question.playerModes?.askNext(state, response) {
+            continuation.copy(question = continuation.question.copy(playerModes = it))
+        }?.let { return it }
         val decoded = com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
             .decodeEntersChoice(state, continuation.question, response)
         if (decoded == null && !com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
@@ -235,6 +305,25 @@ class ModalAndCloneContinuationResumer(
         val result = services.effectExecutorRegistry.execute(state, continuation.effect, context)
         if (result.outcome !is Outcome.Done) return result.toExecutionResult()
         return checkForMore(result.stateWithOutputsHandedOn(), result.events)
+    }
+
+    /** Sacrifice what an effect's entrant devours, record it and replay the move that puts it there. */
+    private fun resumeEffectEntryDevour(
+        state: GameState,
+        continuation: EffectEntryDevourContinuation,
+        response: DecisionResponse,
+        checkForMore: CheckForMore,
+    ): ExecutionResult {
+        if (response !is CardsSelectedResponse) return ExecutionResult.error(state, "Expected card selection response for devour")
+        val sacrifice = com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
+            .sacrificeForDevour(state, services.zones, continuation.controllerId, response.selectedCards)
+        val context = com.wingedsheep.engine.handlers.effects.EffectEntryChoices.devoured(
+            continuation.context, continuation.entityId, sacrifice.devoured)
+        val result = services.effectExecutorRegistry.execute(sacrifice.state, continuation.effect, context)
+        if (result.outcome !is Outcome.Done) {
+            return result.toExecutionResult().let { it.copy(events = sacrifice.events + it.events) }
+        }
+        return checkForMore(result.stateWithOutputsHandedOn(), sacrifice.events + result.events)
     }
 
     /**
@@ -571,6 +660,7 @@ class ModalAndCloneContinuationResumer(
         )
         return state.updateEntity(entityId) { c ->
             c.with(copiedCardComponent)
+                .withIntrinsicComponentsOf(copiedCardComponent, services.cardRegistry)
                 .with(com.wingedsheep.engine.state.components.identity.CopyOfComponent(
                     originalCardDefinitionId = originalCardComponent.cardDefinitionId,
                     copiedCardDefinitionId = targetCardComponent.cardDefinitionId,
@@ -646,6 +736,13 @@ class ModalAndCloneContinuationResumer(
         if (response !is CardsSelectedResponse) {
             return ExecutionResult.error(state, "Expected card selection response for clone")
         }
+        continuation.exilePair?.advance(services, state, response, { continuation.copy(exilePair = it) }) {
+            exiled, copied, counters ->
+            resumeCloneEnters(exiled, continuation.copy(
+                exilePair = null, exileCopiedCard = false,
+                entersWithCounters = continuation.entersWithCounters + counters,
+            ), copied, checkForMore)
+        }?.let { return it }
 
         return finishCloneEnters(state, continuation, response.selectedCards, checkForMore)
     }
@@ -752,6 +849,13 @@ class ModalAndCloneContinuationResumer(
         // amplify / devour / pay-life-or-tapped, then the move itself and any OnEnterRun. Each
         // of those resumers completes entry — and emits the resolved event — if it pauses.
         val entry = services.stackResolver.resolvePermanentSpellAfterEntryCopy(newState, spellId)
+        if (copyApplied && selectedCreatureId != null) {
+            continuation.whenCopied?.let { effect ->
+                events += com.wingedsheep.engine.handlers.effects.copy.copyChosenEvent(
+                    entry.state, spellId, finalCardComponent.name, controllerId, selectedCreatureId, effect
+                )
+            }
+        }
         if (entry.outcome is Outcome.Paused) return ExecutionResult.propagatePause(entry.state, events + entry.events)
         if (entry.outcome !is Outcome.Done) return entry
         events.addAll(entry.events)
@@ -776,6 +880,13 @@ class ModalAndCloneContinuationResumer(
         if (response !is CardsSelectedResponse) {
             return ExecutionResult.error(state, "Expected card selection response for clone-enters-on-battlefield")
         }
+        continuation.exilePair?.advance(services, state, response, { continuation.copy(exilePair = it) }) {
+            exiled, copied, counters ->
+            resumeCloneEntersOnBattlefield(exiled, continuation.copy(
+                exilePair = null, exileCopiedCard = false,
+                entersWithCounters = continuation.entersWithCounters + counters,
+            ), copied, checkForMore)
+        }?.let { return it }
 
         val entityId = continuation.entityId
         val entityContainer = state.getEntity(entityId)
@@ -839,6 +950,13 @@ class ModalAndCloneContinuationResumer(
         }
 
         val finalCardComponent = newState.getEntity(entityId)?.get<CardComponent>() ?: originalCardComponent
+        if (copyApplied && selectedId != null) {
+            continuation.whenCopied?.let { effect ->
+                outEvents += com.wingedsheep.engine.handlers.effects.copy.copyChosenEvent(
+                    newState, entityId, finalCardComponent.name, continuation.controllerId, selectedId, effect
+                )
+            }
+        }
         val copyOfOriginalName = if (copyApplied && finalCardComponent.name != originalCardComponent.name) {
             originalCardComponent.name
         } else null
@@ -849,22 +967,27 @@ class ModalAndCloneContinuationResumer(
         // can't be presented is skipped for the next one.
         if (copyApplied) {
             val choices = services.cardRegistry.getCard(finalCardComponent.cardDefinitionId)
-                ?.script?.replacementEffects
-                ?.filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithChoice>()
-                ?.sortedBy { it.choiceType.ordinal }
-                .orEmpty()
+                .entryChoices(newState, entityId, continuation.controllerId, services.predicateEvaluator.conditions)
+                .sortedBy { it.choiceType.ordinal }
             for (choice in choices) {
                 com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements.pauseForEntersWithChoice(
                     newState, entityId, continuation.controllerId, finalCardComponent, choice,
                     continuation.fromZone,
                     carryEvents = outEvents,
-                    cardNameOptions = if (choice.choiceType == com.wingedsheep.sdk.scripting.ChoiceType.CARD_NAME) {
+                    cardNameOptions = if (choice.choiceType.isCardName) {
                         com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements.cardNameOptions(newState, services.cardRegistry, continuation.controllerId, choice)
                     } else emptyList(),
                     entryOldObject = continuation.entryOldObject, entryNewObject = continuation.entryNewObject,
                     copyOfOriginalName = copyOfOriginalName,
                 )?.let { return it }
             }
+        }
+
+        // Likewise the copied land's own "as this enters, …": a Vesuva copying a reveal land asks for
+        // the reveal.
+        if (copyApplied) {
+            newState = com.wingedsheep.engine.handlers.effects.EntryRiderReplacements
+                .queueOnEnterRun(newState, entityId, services.cardRegistry, services.predicateEvaluator)
         }
 
         // Emit the entry event now that the final (copied) identity is in place — this is the
@@ -934,9 +1057,10 @@ class ModalAndCloneContinuationResumer(
                 }
                 // An empty pick is an optional choice declined ("you may choose", Scheming Fence) —
                 // the minimum the decision allowed — so the permanent enters with nothing chosen.
-                val chosenCreatureId = response.selectedCards.firstOrNull()
-                if (chosenCreatureId == null) state else state.updateEntity(spellId) { c ->
-                    c.withCastChoice(ChoiceSlot.CREATURE, ChoiceValue.EntityChoice(chosenCreatureId, state.objectRef(chosenCreatureId)?.generation))
+                if (response.selectedCards.isEmpty()) state else state.updateEntity(spellId) { c ->
+                    c.withCastChoice(ChoiceSlot.CREATURE,
+                        com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
+                            .permanentChoice(state, response.selectedCards))
                 }
             }
             com.wingedsheep.sdk.scripting.ChoiceType.MODE -> {
@@ -947,13 +1071,18 @@ class ModalAndCloneContinuationResumer(
                     ?: return ExecutionResult.error(state, "Invalid mode option index: ${response.optionIndex}")
                 // A granted-riot answer is applied directly below; recording it would overwrite the
                 // printed MODE choice (printed riot's counter/haste) that the card's statics read.
-                if (continuation.syntheticRiot) state else state.updateEntity(spellId) { c ->
+                val playerModes = continuation.playerModes
+                if (playerModes != null) {
+                    playerModes.askNext(state, response) { continuation.copy(playerModes = it) }?.let { return it }
+                    state.updateEntity(spellId) { it.withCastChoice(ChoiceSlot.MODE, playerModes.finish(modeId)) }
+                } else if (continuation.syntheticRiot) state else state.updateEntity(spellId) { c ->
                     com.wingedsheep.engine.state.components.identity.EntryCharacteristicsBaking.bake(
                         c.withCastChoice(ChoiceSlot.MODE, ChoiceValue.TextChoice(modeId)), modeId, services.cardRegistry
                     )
                 }
             }
-            com.wingedsheep.sdk.scripting.ChoiceType.BASIC_LAND_TYPE -> {
+            com.wingedsheep.sdk.scripting.ChoiceType.BASIC_LAND_TYPE,
+            com.wingedsheep.sdk.scripting.ChoiceType.LAND_TYPE -> {
                 if (response !is OptionChosenResponse) {
                     return ExecutionResult.error(state, "Expected option chosen response for land type choice")
                 }
@@ -977,13 +1106,15 @@ class ModalAndCloneContinuationResumer(
                 if (response !is OptionChosenResponse) {
                     return ExecutionResult.error(state, "Expected option chosen response for player choice")
                 }
-                val chosenPlayer = continuation.playerIds.getOrNull(response.optionIndex)
-                    ?: return ExecutionResult.error(state, "Invalid player index: ${response.optionIndex}")
-                state.updateEntity(spellId) { c ->
-                    c.withCastChoice(ChoiceSlot.PLAYER, ChoiceValue.EntityChoice(chosenPlayer))
-                }
+                val answer = if (continuation.playerPairs.isNotEmpty()) {
+                    continuation.playerPairs.getOrNull(response.optionIndex)?.playerChoice()
+                } else {
+                    continuation.playerIds.getOrNull(response.optionIndex)?.let { ChoiceValue.EntityChoice(it) }
+                } ?: return ExecutionResult.error(state, "Invalid player index: ${response.optionIndex}")
+                state.updateEntity(spellId) { c -> c.withCastChoice(ChoiceSlot.PLAYER, answer) }
             }
-            com.wingedsheep.sdk.scripting.ChoiceType.CARD_NAME -> {
+            com.wingedsheep.sdk.scripting.ChoiceType.CARD_NAME,
+            com.wingedsheep.sdk.scripting.ChoiceType.SECOND_CARD_NAME -> {
                 if (response !is OptionChosenResponse) {
                     return ExecutionResult.error(state, "Expected option chosen response for card name choice")
                 }
@@ -997,7 +1128,7 @@ class ModalAndCloneContinuationResumer(
                     val chosenName = continuation.cardNames.getOrNull(response.optionIndex)
                         ?: return ExecutionResult.error(state, "Invalid card name index: ${response.optionIndex}")
                     state.updateEntity(spellId) { c ->
-                        c.withCastChoice(ChoiceSlot.CARD_NAME, ChoiceValue.TextChoice(chosenName))
+                        c.withCastChoice(continuation.choiceType.cardNameSlot, ChoiceValue.TextChoice(chosenName))
                     }
                 }
             }
@@ -1030,7 +1161,9 @@ class ModalAndCloneContinuationResumer(
                 if (cc != null) {
                     val repause = services.stackResolver.pauseForEntersWithChoice(
                         newState, spellId, controllerId, ownerId, cc,
-                        com.wingedsheep.engine.mechanics.RiotSynthesis.RIOT_CHOICE,
+                        com.wingedsheep.engine.mechanics.RiotSynthesis.grantedChoice(
+                            newState, spellId, services.cardRegistry, services.predicateEvaluator, continuation.syntheticRiotRemaining
+                        ),
                         syntheticRiot = true,
                         syntheticRiotRemaining = continuation.syntheticRiotRemaining - 1
                     )
@@ -1056,8 +1189,7 @@ class ModalAndCloneContinuationResumer(
 
         // A granted read-ahead choice isn't printed, so it is synthesized here too in case an
         // earlier choice (a printed one, or granted riot) paused first.
-        val nextChoice = (cardDef?.script?.replacementEffects
-            ?.filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithChoice>().orEmpty() +
+        val nextChoice = (cardDef.entryChoices(newState, spellId, continuation.controllerId, services.predicateEvaluator.conditions) +
             listOfNotNull(com.wingedsheep.engine.mechanics.ReadAheadSynthesis.grantedChoice(
                 newState, spellId, cardDef, services.cardRegistry, services.predicateEvaluator
             )))
@@ -1079,7 +1211,9 @@ class ModalAndCloneContinuationResumer(
             if (grantedRiot > 0) {
                 val pause = services.stackResolver.pauseForEntersWithChoice(
                     newState, spellId, controllerId, ownerId, cardComponent,
-                    com.wingedsheep.engine.mechanics.RiotSynthesis.RIOT_CHOICE,
+                    com.wingedsheep.engine.mechanics.RiotSynthesis.grantedChoice(
+                            newState, spellId, services.cardRegistry, services.predicateEvaluator, grantedRiot
+                        ),
                     syntheticRiot = true,
                     syntheticRiotRemaining = grantedRiot - 1
                 )
@@ -1153,6 +1287,7 @@ class ModalAndCloneContinuationResumer(
         checkForMore: CheckForMore
     ): ExecutionResult {
         val entityId = continuation.entityId
+        continuation.playerModes?.askNext(state, response) { continuation.copy(playerModes = it) }?.let { return it }
         // Store the chosen value into the unified cast-choices bag.
         val decoded = com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
             .decodeEntersChoice(state, continuation, response)
@@ -1171,6 +1306,12 @@ class ModalAndCloneContinuationResumer(
             } else recorded
         }
 
+        // A token of a "for each …" loop enters with the others: only what stood before any of them
+        // changes how (CR 614.12).
+        val beforeEntry = continuation.simultaneousEntryGroup?.let { group ->
+            com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups.boardBefore(newState, group)
+        }
+
         // Granted-Riot synthesis: apply the chosen +1/+1-counter / haste branch to the (already
         // on-battlefield) permanent — it has no printed EntersWithCounters/haste static — before ETB
         // triggers fire.
@@ -1180,7 +1321,7 @@ class ModalAndCloneContinuationResumer(
             if (modeId != null) {
                 val nm = newState.getEntity(entityId)?.get<CardComponent>()?.name ?: "Unknown"
                 val (rs, re) = com.wingedsheep.engine.handlers.effects.EntersWithReplacements
-                    .applyGrantedRiotBranch(newState, entityId, continuation.controllerId, modeId, nm, predicateEvaluator = services.predicateEvaluator)
+                    .applyGrantedRiotBranch(newState, entityId, continuation.controllerId, modeId, nm, predicateEvaluator = services.predicateEvaluator, replacementSourceState = beforeEntry)
                 newState = rs
                 syntheticRiotEvents.addAll(re)
             }
@@ -1192,7 +1333,9 @@ class ModalAndCloneContinuationResumer(
                     val repause = com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
                         .pauseForEntersWithChoice(
                             newState, entityId, continuation.controllerId, cc,
-                            com.wingedsheep.engine.mechanics.RiotSynthesis.RIOT_CHOICE,
+                            com.wingedsheep.engine.mechanics.RiotSynthesis.grantedChoice(
+                            newState, entityId, services.cardRegistry, services.predicateEvaluator, continuation.syntheticRiotRemaining
+                        ),
                             continuation.fromZone,
                             carryEvents = syntheticRiotEvents,
                             syntheticRiot = true,
@@ -1211,8 +1354,7 @@ class ModalAndCloneContinuationResumer(
         val cardComponent = entityContainer?.get<CardComponent>()
         val cardDef = cardComponent?.let { services.cardRegistry.getCard(it.cardDefinitionId) }
 
-        val nextChoices = (cardDef?.script?.replacementEffects
-            ?.filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithChoice>().orEmpty() +
+        val nextChoices = (cardDef.entryChoices(newState, entityId, continuation.controllerId, services.predicateEvaluator.conditions) +
             listOfNotNull(com.wingedsheep.engine.mechanics.ReadAheadSynthesis.grantedChoice(
                 newState, entityId, cardDef, services.cardRegistry, services.predicateEvaluator
             )))
@@ -1224,7 +1366,7 @@ class ModalAndCloneContinuationResumer(
         for (nextChoice in nextChoices) {
             com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements.pauseForEntersWithChoice(
                 newState, entityId, continuation.controllerId, cardComponent!!, nextChoice, continuation.fromZone,
-                cardNameOptions = if (nextChoice.choiceType == com.wingedsheep.sdk.scripting.ChoiceType.CARD_NAME) {
+                cardNameOptions = if (nextChoice.choiceType.isCardName) {
                     com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements.cardNameOptions(newState, services.cardRegistry, continuation.controllerId, nextChoice)
                 } else emptyList(),
                 entryOldObject = continuation.entryOldObject, entryNewObject = continuation.entryNewObject,
@@ -1233,12 +1375,21 @@ class ModalAndCloneContinuationResumer(
             )?.let { return it }
         }
 
+        // Counters that hang on what was just chosen (riot's, tribute's): a token was given its other
+        // counters as it was placed, before the question could be asked.
+        val chosenCounterEvents = if (continuation.fromZone != null || cardDef == null) emptyList() else {
+            val (countered, counterEvents) = com.wingedsheep.engine.handlers.effects.EntersWithReplacements
+                .applyChosenCounters(newState, entityId, cardDef, continuation.controllerId, services.predicateEvaluator, beforeEntry)
+            newState = countered
+            counterEvents
+        }
+
         // Final choice resolved — the Saga's entry lore counters (CR 714.3a / 714.3b). A token that
         // paused for an as-enters choice left them to us: a read-ahead Saga's count *is* the number
         // just chosen (CR 702.155b), so they can only be placed now. No-op for a non-Saga, and for a
         // Saga whose entry already placed them (a land played or moved through the zone pipeline).
         val (sagaState, sagaEvents) = com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
-            .applySagaEntryIfNeeded(newState, entityId, services.predicateEvaluator)
+            .applySagaEntryIfNeeded(newState, entityId, services.predicateEvaluator, replacementSourceState = beforeEntry)
         newState = sagaState
 
         // "Enters under the control of an opponent of your choice": it was placed before the
@@ -1249,6 +1400,15 @@ class ModalAndCloneContinuationResumer(
         )?.let { chosen ->
             newState = com.wingedsheep.engine.handlers.effects.ChosenEntryController
                 .enterUnder(newState, entityId, chosen)
+        }
+
+        // Its own "as this enters, …" clause, which can read the choice (a token copy of Grifter's
+        // Blade attaches to the creature just chosen). Only for an entry this resumer finishes: a
+        // token, or a played land that became a copy. A land played as itself and a card the zone
+        // pipeline moved have dealt with theirs already.
+        if (continuation.fromZone == null || continuation.copyOfOriginalName != null) {
+            newState = com.wingedsheep.engine.handlers.effects.EntryRiderReplacements
+                .queueOnEnterRun(newState, entityId, services.cardRegistry, services.predicateEvaluator)
         }
 
         // Emit the entry event, so the permanent's enters triggers (landfall, "when ~ enters") fire
@@ -1264,7 +1424,7 @@ class ModalAndCloneContinuationResumer(
             simultaneousEntryGroup = continuation.simultaneousEntryGroup,
             oldObject = continuation.entryOldObject, newObject = continuation.entryNewObject,
         )
-        return checkForMore(newState, syntheticRiotEvents + zoneChangeEvent + sagaEvents)
+        return checkForMore(newState, syntheticRiotEvents + chosenCounterEvents + zoneChangeEvent + sagaEvents)
     }
 
     /**
@@ -1368,47 +1528,6 @@ class ModalAndCloneContinuationResumer(
         events.add(ResolvedEvent(continuation.spellId, cardComponent?.name ?: "Unknown"))
 
         return checkForMore(newState, events)
-    }
-
-    /**
-     * Resume casting a spell after the player chose a creature type during casting.
-     *
-     * Completes the casting by putting the spell on the stack with the chosen type,
-     * then detects and processes triggers (same as CastSpellHandler does).
-     */
-    fun resumeCastWithCreatureType(
-        state: GameState,
-        continuation: CastWithCreatureTypeContinuation,
-        response: DecisionResponse,
-        checkForMore: CheckForMore
-    ): ExecutionResult {
-        if (response !is OptionChosenResponse) {
-            return ExecutionResult.error(state, "Expected option choice response for creature type selection")
-        }
-
-        val chosenType = continuation.creatureTypes.getOrNull(response.optionIndex)
-            ?: return ExecutionResult.error(state, "Invalid creature type index: ${response.optionIndex}")
-
-        // Complete casting: put spell on stack with the chosen creature type
-        val castResult = services.stackResolver.castSpell(
-            state,
-            continuation.cardId,
-            continuation.casterId,
-            continuation.targets,
-            continuation.xValue,
-            continuation.sacrificedPermanents,
-            targetRequirements = continuation.targetRequirements,
-            chosenCreatureType = chosenType
-        )
-
-        if (castResult.outcome !is Outcome.Done) {
-            return castResult
-        }
-
-        return ExecutionResult.success(
-            castResult.newState.withPriority(continuation.casterId),
-            castResult.events
-        )
     }
 
     /**
@@ -1541,8 +1660,12 @@ class ModalAndCloneContinuationResumer(
         var newState = state
         val events = mutableListOf<GameEvent>()
         val moved = mutableListOf<EntityId>()
+        val lookBack = services.zones.freezeLookBack(newState, selected)
         for (cardId in selected) {
-            val transition = services.zones.moveToZone(newState, cardId, continuation.destination)
+            val transition = services.zones.moveToZone(
+                newState, cardId, continuation.destination,
+                com.wingedsheep.engine.handlers.effects.ZoneEntryOptions(lookBackGrants = lookBack[cardId])
+            )
             newState = transition.state
             events.addAll(transition.events)
             val owner = newState.getEntity(cardId)?.get<CardComponent>()?.ownerId ?: continuation.controllerId
@@ -1614,7 +1737,13 @@ class ModalAndCloneContinuationResumer(
         val spellId = continuation.spellId
         val controllerId = continuation.controllerId
         val ownerId = continuation.ownerId
-        val sacrificed = response.selectedCards
+        val name = state.getEntity(spellId)?.get<CardComponent>()?.name ?: ""
+        val choices = continuation.chosen + DevourChoice(continuation.instances.first(), response.selectedCards)
+        com.wingedsheep.engine.mechanics.stack.DevourChoices.askNext(
+            state, continuation.copy(instances = continuation.instances.drop(1), chosen = choices),
+            name, services.predicateEvaluator
+        )?.let { return it }
+        val sacrificed = choices.flatMap { it.permanents }
 
         var newState = state
         val events = mutableListOf<GameEvent>()
@@ -1628,12 +1757,12 @@ class ModalAndCloneContinuationResumer(
         // *as it enters* the battlefield (CR 702.82a), a placement under CR 122.6 — so the shared
         // entry-counter path applies the counter-placement replacements (Hardened Scales, Corpsejack
         // Menace) and CR 122.6a makes the entering permanent's controller the placer.
-        val counterCount = sacrificed.size * continuation.multiplier
-        if (counterCount > 0) {
+        for ((counterType, counted) in choices.groupBy { it.devour.counterType }) {
+            val counterCount = counted.sumOf { it.devour.counterCount(it.permanents.size) }
+            if (counterCount == 0) continue
             val (placedState, placedEvents) = com.wingedsheep.engine.handlers.effects.EntersWithReplacements
                 .placeEntryCounters(
-                    newState, spellId, continuation.counterType, counterCount, controllerId,
-                    newState.getEntity(spellId)?.get<CardComponent>()?.name ?: "",
+                    newState, spellId, counterType, counterCount, controllerId, name,
                     predicateEvaluator = services.predicateEvaluator
                 )
             newState = placedState
@@ -1694,7 +1823,8 @@ class ModalAndCloneContinuationResumer(
             state, services.zones, continuation.controllerId, response.selectedCards
         )
 
-        val minted = com.wingedsheep.engine.handlers.effects.token.TokenFromDefinition.mint(
+        val minted = com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups.finishEntries(
+            com.wingedsheep.engine.handlers.effects.token.TokenFromDefinition.mint(
             state = devour.state,
             cardDef = cardDef,
             controllerId = continuation.controllerId,
@@ -1703,8 +1833,9 @@ class ModalAndCloneContinuationResumer(
                 services.cardRegistry
             ),
             devoured = devour.devoured,
-            predicateEvaluator = services.predicateEvaluator
-        ).toExecutionResult()
+            predicateEvaluator = services.predicateEvaluator,
+            entryGroup = continuation.entryGroup
+        ), group = continuation.entryGroup, services.cardRegistry, services.predicateEvaluator).toExecutionResult()
 
         // The mint can pause again (a devour creature that also has an as-enters choice); carry the
         // sacrifice events across that pause so they are not lost.
@@ -1795,12 +1926,15 @@ class ModalAndCloneContinuationResumer(
 
         val chosenId = response.selectedCards.first()
         val staticAbilityHandler = com.wingedsheep.engine.mechanics.layers.StaticAbilityHandler(services.cardRegistry)
-        val result = com.wingedsheep.engine.handlers.effects.token.CreateTokenCopyOfChosenPermanentExecutor.createTokenCopy(
+        val created = com.wingedsheep.engine.handlers.effects.token.CreateTokenCopyOfChosenPermanentExecutor.createTokenCopy(
             state, chosenId, continuation.controllerId,
             staticAbilityHandler, services.cardRegistry,
             predicateEvaluator = services.predicateEvaluator,
             effect = continuation.effect, context = continuation.effectContext,
-        ).toExecutionResult()
+        )
+        val result = com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups.finishEntries(
+            created, com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups.group(continuation.effectContext),
+            services.cardRegistry, services.predicateEvaluator).toExecutionResult()
         if (result.outcome is Outcome.Paused) return result
         return checkForMore(result.state, result.events.toList())
     }
@@ -1823,8 +1957,9 @@ class ModalAndCloneContinuationResumer(
             return ExecutionResult.error(state, "Expected targets response for Aura token host selection")
         }
 
+        // The host is a permanent, or a player for a copy of a Curse (CR 303.4f).
         val hostId = response.selectedTargets[0]?.firstOrNull()
-        if (hostId == null || hostId !in state.getBattlefield()) {
+        if (hostId == null || (hostId !in state.getBattlefield() && hostId !in state.activePlayers)) {
             return checkForMore(state, emptyList())
         }
 
@@ -1834,14 +1969,15 @@ class ModalAndCloneContinuationResumer(
             amountEvaluator = dynamicAmountEvaluator,
             targetFinder = services.targetFinder
         )
-        val created = com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups.stamp(executor.createTokens(
+        val created = com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups.finishEntries(executor.createTokens(
             state = state,
             effect = continuation.effect,
             context = continuation.context,
             controllerId = continuation.controllerId,
             count = 1,
             auraHostId = hostId,
-        ), com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups.group(continuation.context))
+        ), com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups.group(continuation.context),
+            services.cardRegistry, services.predicateEvaluator)
 
         val remaining = continuation.remaining - 1
         if (remaining <= 0) {
@@ -1860,13 +1996,16 @@ class ModalAndCloneContinuationResumer(
             )
         }
 
-        // More Aura copies owed — each gets its own host choice.
+        // More Aura copies owed — each gets its own host choice, judged on the same copied values
+        // (the copied Aura may have left the battlefield, or ceased to exist, since).
+        val prospective = executor.prospectiveCopy(
+            created.state, continuation.effect, continuation.context, continuation.controllerId
+        ) ?: return checkForMore(created.state, created.events.toList())
         val next = com.wingedsheep.engine.handlers.effects.token.AuraTokenHostChooser.pause(
             state = created.state,
             effect = continuation.effect,
             context = continuation.context,
-            auraDefinitionId = continuation.auraDefinitionId,
-            auraName = continuation.auraName,
+            prospective = prospective,
             controllerId = continuation.controllerId,
             remaining = remaining,
             cardRegistry = services.cardRegistry,
@@ -1950,13 +2089,11 @@ class ModalAndCloneContinuationResumer(
             else it.copy(programOrigin = com.wingedsheep.engine.handlers.effects.composite.EffectProgramInterpreter.startedBy(com.wingedsheep.sdk.scripting.effects.ChooseActionEffect::class))
         }
 
-        val result = services.effectExecutorRegistry.execute(state, chosenEffect, context).toExecutionResult()
-
-        return if (result.outcome is Outcome.Paused) {
-            result
-        } else {
-            checkForMore(result.state, result.events.toList())
-        }
+        val result = services.effectExecutorRegistry.execute(state, chosenEffect, context)
+        // A chosen branch may produce a collection for an enclosing loop or later step.
+        // Hand it on just as the automatic single-option path does.
+        if (result.outcome is Outcome.Paused) return result.toExecutionResult()
+        return checkForMore(result.stateWithOutputsHandedOn(), result.events.toList())
     }
 
 }
@@ -2178,17 +2315,14 @@ private fun executeChosenModeWithTail(
         )
     } else state
 
-    val result = services.effectExecutorRegistry.execute(stateForExecution, effect, context).toExecutionResult()
+    val result = services.effectExecutorRegistry.execute(stateForExecution, effect, context).orNothing().toExecutionResult()
     val events = accumulatedEvents + result.events
 
     if (result.outcome is Outcome.Paused) {
         return ExecutionResult.propagatePause(result.state, events)
     }
-    if (result.error != null) {
-        return result.copy(events = events)
-    }
 
-    // Success — pop the pre-pushed tail frame and drain the rest synchronously.
+    // Done, as far as it could be — pop the pre-pushed tail frame and drain the rest synchronously.
     val nextState = if (tail.isNotEmpty()) result.state.popContinuation().second else result.state
     return processChosenModeQueue(
         services, nextState, tail, controllerId, sourceId, sourceName, xValue,

@@ -10,6 +10,8 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
 import com.wingedsheep.engine.state.components.identity.RoomFaceStatics
+import com.wingedsheep.engine.state.components.stack.EntitySnapshot
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AdditionalSourceTriggers
 
@@ -38,6 +40,8 @@ internal class SourceTriggerDoublers(
         val holderId: EntityId,
         val controllerId: EntityId,
         val ability: AdditionalSourceTriggers,
+        /** What the holder last was, once it has left: a type chosen for it is read there (CR 608.2h). */
+        val lastKnown: EntitySnapshot? = null,
     )
 
     fun collect(state: GameState): List<Doubler> {
@@ -49,20 +53,16 @@ internal class SourceTriggerDoublers(
             if (container.has<FaceDownComponent>() || projected.hasLostAllAbilities(permanentId)) continue
             val controllerId = projected.getController(permanentId) ?: continue
             val cardDef = cardRegistry.getCard(card.cardDefinitionId) ?: continue
-            for (ability in RoomFaceStatics.activeStaticAbilities(container, cardDef)) {
+            for (ability in RoomFaceStatics.activeStaticAbilities(state, permanentId, container, cardDef)) {
                 if (ability is AdditionalSourceTriggers) addIfActive(state, permanentId, controllerId, ability, doublers)
             }
         }
-        if (state.grantedStaticAbilities.isNotEmpty()) {
+        if (projected.liveStaticGrants.isNotEmpty()) {
             val battlefield = state.getBattlefield().toSet()
-            for (grant in state.grantedStaticAbilities) {
+            for (grant in projected.liveStaticGrants) {
                 val ability = grant.ability as? AdditionalSourceTriggers ?: continue
                 val holderId = grant.entityId
-                if (holderId !in battlefield || projected.hasLostAllAbilities(holderId)) continue
-                // A record mirroring a token's own statics (no layer timestamp) is a printed-style
-                // ability and is gone face down; an ability gained from an effect is not.
-                if (grant.layerTimestamp == null && state.getEntity(holderId)?.has<FaceDownComponent>() == true) continue
-                if (!GrantDurationGate.holds(state, holderId, grant.sourceId, grant.duration)) continue
+                if (holderId !in battlefield) continue
                 val controllerId = projected.getController(holderId) ?: continue
                 addIfActive(state, holderId, controllerId, ability, doublers)
             }
@@ -70,18 +70,34 @@ internal class SourceTriggerDoublers(
         return doublers
     }
 
-    /** True when [doubler] doubles a triggered ability of [triggerSourceId] controlled by [triggerControllerId]. */
-    fun doubles(state: GameState, doubler: Doubler, triggerSourceId: EntityId, triggerControllerId: EntityId): Boolean {
+    /** The doubler [ability] made its holder on [visit], which has ended since; null if its gate was closed. */
+    fun departed(state: GameState, visit: DepartedEntryObservers.Visit, ability: AdditionalSourceTriggers): Doubler? {
+        val doublers = mutableListOf<Doubler>()
+        addIfActive(state, visit.entityId, visit.controllerId, ability, doublers, visit.departure.lastKnown)
+        return doublers.singleOrNull()
+    }
+
+    /**
+     * True when [doubler] doubles a triggered ability of [triggerSourceId] controlled by [triggerControllerId].
+     * A source that left after its ability triggered is judged as [departedSource], what it last was.
+     */
+    fun doubles(state: GameState, doubler: Doubler, triggerSourceId: EntityId, triggerControllerId: EntityId,
+                cause: com.wingedsheep.sdk.scripting.AbilityTriggerCause? = null,
+                departedSource: EntitySnapshot? = null): Boolean {
         if (triggerControllerId != doubler.controllerId) return false
         val ability = doubler.ability
+        if (ability.cause != null && ability.cause != cause) return false
         // `alsoSource` doubles the doubler's own triggered abilities regardless of the filter — the
         // "or ~ itself" leg of "a triggered ability of ~ or an Equipment attached to it" (Cloud).
         if (ability.alsoSource && triggerSourceId == doubler.holderId) return true
         if (ability.excludeSelf && triggerSourceId == doubler.holderId) return false
-        return predicateEvaluator.matches(
-            state, state.projectedState, triggerSourceId, ability.sourceFilter,
-            PredicateContext(controllerId = doubler.controllerId, sourceId = doubler.holderId)
+        val context = PredicateContext(
+            controllerId = doubler.controllerId, sourceId = doubler.holderId, lastKnownSourceSnapshot = doubler.lastKnown,
         )
+        if (departedSource != null) {
+            return predicateEvaluator.matchesSnapshot(state, departedSource, ability.sourceFilter, context, Zone.BATTLEFIELD)
+        }
+        return predicateEvaluator.matches(state, state.projectedState, triggerSourceId, ability.sourceFilter, context)
     }
 
     private fun addIfActive(
@@ -90,13 +106,14 @@ internal class SourceTriggerDoublers(
         controllerId: EntityId,
         ability: AdditionalSourceTriggers,
         into: MutableList<Doubler>,
+        lastKnown: EntitySnapshot? = null,
     ) {
         // Optional gate ("As long as Cloud is equipped, …") — evaluated against the holder.
         val gate = ability.condition
         if (gate != null && !conditionEvaluator.evaluate(
-                state, gate, EffectContext(sourceId = holderId, controllerId = controllerId)
+                state, gate, EffectContext(sourceId = holderId, controllerId = controllerId, lastKnownSourceSnapshot = lastKnown)
             )
         ) return
-        into.add(Doubler(holderId, controllerId, ability))
+        into.add(Doubler(holderId, controllerId, ability, lastKnown))
     }
 }

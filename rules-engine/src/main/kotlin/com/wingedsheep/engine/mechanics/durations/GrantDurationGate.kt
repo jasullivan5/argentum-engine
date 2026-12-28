@@ -4,9 +4,13 @@ import com.wingedsheep.engine.core.untapCount
 import com.wingedsheep.engine.mechanics.layers.ActiveFloatingEffect
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
+import com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent
+import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.battlefield.EncodedOnComponent
+import com.wingedsheep.engine.event.GrantedActivatedAbility
 import com.wingedsheep.engine.event.GrantedTriggeredAbility
+import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.sdk.model.EntityId
@@ -47,15 +51,40 @@ object GrantDurationGate {
         !affectedGateFails(state, entityId, duration)
 
     /**
-     * Whether a granted triggered ability is live right now: its duration gate [holds], and — when
-     * the grant recorded its layer-6 timestamp — no later "loses all abilities" effect has stripped
-     * it (CR 613.7). Unlike the duration, the second half is not latched: the ability comes back
-     * when the removal ends, as an ability-adding effect does once a later removal stops applying.
+     * Whether a granted triggered ability is live right now: its duration gate [holds], and no
+     * "loses all abilities" effect has stripped it ([survivesAbilityLoss]). Unlike the duration, the
+     * second half is not latched: the ability comes back when the removal ends, as an ability-adding
+     * effect does once a later removal stops applying. A grant without a timestamp is the object's own
+     * ability (a token's, a copy exception), so it is gone while the object is face down (CR 708.2).
      */
-    fun triggeredGrantLive(state: GameState, grant: GrantedTriggeredAbility): Boolean =
+    fun triggeredGrantLive(
+        state: GameState,
+        grant: GrantedTriggeredAbility,
+        strippedAt: Long? = state.projectedState.abilitiesStrippedAt(grant.entityId),
+    ): Boolean =
         holds(state, grant.entityId, grant.sourceId, grant.duration) &&
-            (grant.timestamp == null ||
-                !state.projectedState.lostAllAbilitiesAfter(grant.entityId, grant.timestamp))
+            survivesAbilityLoss(grant.timestamp, strippedAt) &&
+            !(grant.timestamp == null && state.projectedState.isFaceDown(grant.entityId))
+
+    /**
+     * Whether an ability gained at layer-6 timestamp [gainedAt] outlives the object's latest "loses
+     * all abilities" effect at [strippedAt] (null: it has its abilities) — only one gained no
+     * earlier does (CR 613.7). A null [gainedAt] is an ability of the object itself, always lost.
+     */
+    fun survivesAbilityLoss(gainedAt: Long?, strippedAt: Long?): Boolean =
+        strippedAt == null || (gainedAt != null && gainedAt >= strippedAt)
+
+    /** [triggeredGrantLive] for an activated ability; one that is a mana ability outlives Blood Sun. */
+    fun activatedGrantLive(
+        state: GameState,
+        grant: GrantedActivatedAbility,
+        projected: ProjectedState = state.projectedState,
+    ): Boolean = holds(state, grant.entityId, grant.sourceId, grant.duration) && !activatedGrantLost(projected, grant)
+
+    /** The ability-removal half of [activatedGrantLive], for a reader that leaves durations to the latch. */
+    fun activatedGrantLost(projected: ProjectedState, grant: GrantedActivatedAbility): Boolean =
+        projected.abilityGrantLost(grant.entityId, grant.timestamp, grant.ability.isManaAbility) ||
+            (grant.restrictedActivatorId != null && projected.getController(grant.entityId) != grant.restrictedActivatorId)
 
     /**
      * Whether a *source-keyed* "for as long as …" gate still holds for the grant/effect made by
@@ -147,7 +176,22 @@ object GrantDurationGate {
             !state.getBattlefield().contains(entityId) ||
                 state.getEntity(entityId)?.has<TappedComponent>() != true
 
+        Duration.WhileAffectedEnchanted ->
+            !state.getBattlefield().contains(entityId) || !isEnchanted(state, entityId)
+
         else -> false
+    }
+
+    /**
+     * "Enchanted" (CR 303.4): at least one Aura is attached to [entityId]. Reads base data,
+     * so it is safe mid-projection: whatever stays attached without being an Equipment or a
+     * Fortification is an Aura (CR 704.5p), a creature that became one (the Licids) included.
+     */
+    fun isEnchanted(state: GameState, entityId: EntityId): Boolean {
+        val attached = state.getEntity(entityId)?.get<AttachmentsComponent>()?.attachedIds ?: return false
+        return attached.any { id ->
+            state.getEntity(id)?.get<CardComponent>()?.typeLine?.let { it.isAura || !(it.isEquipment || it.isFortification) } == true
+        }
     }
 
     /**

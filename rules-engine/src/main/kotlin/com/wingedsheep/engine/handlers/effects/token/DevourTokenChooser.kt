@@ -87,8 +87,11 @@ internal object DevourTokenChooser {
         )
     }
 
-    /** What the next token may devour: [controllerId]'s matching permanents not already picked. */
-    private fun candidates(
+    /**
+     * What the next token may devour: [controllerId]'s matching permanents not already picked, nor
+     * created alongside it (CR 614.13a).
+     */
+    fun candidates(
         state: GameState,
         context: EffectContext,
         controllerId: EntityId,
@@ -97,7 +100,7 @@ internal object DevourTokenChooser {
     ): List<EntityId> {
         val picked = context.entryDevourPicks.flatten().toSet()
         return PermanentEntryReplacements.devourSacrificeCandidates(
-            state, controllerId, devour, enteringId = null, predicateEvaluator = predicateEvaluator
+            TokenEntryGroups.choosable(state, context), controllerId, devour, enteringId = null, predicateEvaluator = predicateEvaluator
         ).filter { it !in picked }
     }
 }

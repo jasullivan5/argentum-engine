@@ -63,13 +63,10 @@ val GraveBetrayal = card("Grave Betrayal") {
                         deadCreature,
                         CardDestination.ToZone(Zone.BATTLEFIELD),
                         addCounterType = CounterType.PLUS_ONE_PLUS_ONE,
-                        entersWith = EntersWithCharacteristics(
-                            addedSubtypes = setOf(Subtype.ZOMBIE),
-                            addedColors = setOf(Color.BLACK),
-                        ),
+                        entersWith = EntersWithCharacteristics.adding(Subtype.ZOMBIE, Color.BLACK),
                     )
                 },
-                carryCollections = listOf(deadCreature.key)
+                carry = listOf(deadCreature)
             ))
         }
     }

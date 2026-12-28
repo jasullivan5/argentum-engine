@@ -705,7 +705,8 @@
                                         "amount": 3
                                     }
                                 },
-                                "storeSelected": "discarded"
+                                "storeSelected": "discarded",
+                                "randomDiscard": true
                             },
                             {
                                 "type": "MoveCollection",
@@ -2397,7 +2398,10 @@
                 "type": "BoundVariable",
                 "name": "t0"
             },
-            "amount": 2,
+            "amount": {
+                "type": "Fixed",
+                "amount": 2
+            },
             "protectedFilter": {
                 "cardPredicates": [
                     "IsPermanent"
@@ -3861,7 +3865,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "nonland permanent"
+                        "group": {
+                            "baseFilter": "nonland permanent"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -3902,7 +3908,7 @@
         "staticAbilities": [
             {
                 "type": "MustBeBlockedStatic",
-                "allCreatures": true
+                "quota": "EVERY"
             }
         ]
     },
@@ -4062,36 +4068,22 @@
     "oracleText": "Put target creature card from a graveyard onto the battlefield under your control. That creature is a black Zombie in addition to its other colors and types.",
     "script": {
         "spellEffect": {
-            "type": "Composite",
-            "effects": [
-                {
-                    "type": "MoveToZone",
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "t0"
-                    },
-                    "destination": "Battlefield",
-                    "controllerOverride": "Controller"
-                },
-                {
-                    "type": "AddColor",
-                    "colors": [
-                        "BLACK"
-                    ],
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "t0"
-                    }
-                },
-                {
-                    "type": "AddCreatureType",
-                    "subtype": "Zombie",
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "t0"
-                    }
-                }
-            ]
+            "type": "MoveToZone",
+            "target": {
+                "type": "BoundVariable",
+                "name": "t0"
+            },
+            "destination": "Battlefield",
+            "controllerOverride": "Controller",
+            "fromZone": "Graveyard",
+            "entersWith": {
+                "addedSubtypes": [
+                    "Zombie"
+                ],
+                "addedColors": [
+                    "BLACK"
+                ]
+            }
         },
         "targetRequirements": [
             {
@@ -5500,32 +5492,21 @@
                 "effect": {
                     "type": "Gated",
                     "gate": {
-                        "type": "Gate.WhenCondition",
-                        "condition": {
-                            "type": "Exists",
-                            "player": "You",
-                            "zone": "Battlefield",
+                        "type": "Gate.DoAction",
+                        "action": {
+                            "type": "Sacrifice",
                             "filter": "creature",
-                            "excludeSelf": true
-                        }
+                            "excludeSource": true
+                        },
+                        "successCriterion": "SuccessCriterion.PermanentsSacrificed"
                     },
                     "then": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "Sacrifice",
-                                "filter": "creature",
-                                "excludeSource": true
-                            },
-                            {
-                                "type": "LoseLife",
-                                "amount": "TotalPowerSacrificedThisWay",
-                                "target": {
-                                    "type": "PlayerRef",
-                                    "player": "EachOpponent"
-                                }
-                            }
-                        ]
+                        "type": "LoseLife",
+                        "amount": "TotalPowerSacrificedThisWay",
+                        "target": {
+                            "type": "PlayerRef",
+                            "player": "EachOpponent"
+                        }
                     },
                     "otherwise": {
                         "type": "Composite",
@@ -5544,7 +5525,8 @@
                             }
                         ]
                     }
-                }
+                },
+                "descriptionOverride": "At the beginning of your upkeep, sacrifice a creature other than this creature, then each opponent loses life equal to the sacrificed creature's power. If you can't sacrifice a creature, tap this creature and you lose 7 life."
             }
         ]
     },

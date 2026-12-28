@@ -1,6 +1,7 @@
 package com.wingedsheep.engine.handlers.actions.ability
 
 import com.wingedsheep.engine.legalactions.utils.CastPermissionUtils
+import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.mechanics.mana.IntrinsicManaAbilities
 import com.wingedsheep.engine.mechanics.mana.ManaAbilityLifeCost
 import com.wingedsheep.engine.registry.CardRegistry
@@ -9,7 +10,9 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.ClassLevelComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.EmblemOwnedActivatedAbilityComponent
+import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.sdk.core.Color
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityCost
@@ -89,6 +92,8 @@ internal class ActivatedAbilityResolver(
      * concrete id for execution while remaining semantically identityless. Static and emblem
      * grants come from the same shared resolvers used by legal-action enumeration, so the engine
      * cannot advertise one grant set and validate another.
+     *
+     * The ability comes back in its current words (CR 613.1c): no later stage changes its text.
      */
     fun lookup(
         state: GameState,
@@ -122,12 +127,18 @@ internal class ActivatedAbilityResolver(
         val cardDefinitionId = container.get<CardComponent>()?.cardDefinitionId ?: return null
         val cardDef = cardRegistry.getCard(cardDefinitionId)
         val classLevel = container.get<ClassLevelComponent>()?.currentLevel
+        // Yixlid Jailer takes the abilities a card has *in* its graveyard. One that functions
+        // elsewhere is being looked up mid-activation, its source already paid into the graveyard.
+        val lostInGraveyard = state.projectedState.hasLostAbilitiesInGraveyard(sourceId)
+        fun lost(ability: ActivatedAbility) = lostInGraveyard && ability.activateFromZone == Zone.GRAVEYARD
+        // Only the object's own abilities read its text changes; a granted one never does (CR 612.3).
+        fun asItReads(own: ActivatedAbility) = TextChanges.of(state, sourceId)?.let(own::applyTextReplacement) ?: own
 
         cardDef?.script?.effectiveActivatedAbilities(classLevel)
-            ?.firstOrNull { it.id == abilityId }
+            ?.firstOrNull { it.id == abilityId && !lost(it) }
             ?.let {
                 return ActivatedAbilityLookup.DirectDefinition(
-                    it,
+                    asItReads(it),
                     AbilityIdentity(cardDefinitionId, it.id),
                 )
             }
@@ -145,13 +156,16 @@ internal class ActivatedAbilityResolver(
             ?.let { return ActivatedAbilityLookup.EmblemOwned(it) }
 
         container.get<CardComponent>()?.copyActivatedAbilities
-            ?.firstOrNull { it.id == abilityId }
-            ?.let { return ActivatedAbilityLookup.CopyException(it) }
+            ?.firstOrNull { it.id == abilityId && !lost(it) }
+            ?.let { return ActivatedAbilityLookup.CopyException(asItReads(it)) }
 
         state.grantedActivatedAbilities
-            .firstOrNull { it.entityId == sourceId && it.ability.id == abilityId }
-            ?.ability
-            ?.let { return ActivatedAbilityLookup.RuntimeGranted(it) }
+            .firstOrNull {
+                it.entityId == sourceId && it.ability.id == abilityId &&
+                    !GrantDurationGate.activatedGrantLost(state.projectedState, it) &&
+                    !(lost(it.ability) && state.projectedState.graveyardGrantLost(sourceId, it.timestamp))
+            }
+            ?.let { return ActivatedAbilityLookup.RuntimeGranted(it.abilityIn(state)) }
 
         castPermissionUtils.getStaticGrantedAbilitiesWithGranter(sourceId, state)
             .firstOrNull { it.ability.id == abilityId }
@@ -188,7 +202,7 @@ internal class ActivatedAbilityResolver(
             Color.GREEN -> "Forest"
         }
         val subtypes = state.projectedState.getSubtypes(sourceId)
-        if (expectedSubtype !in subtypes) return null
+        if (!state.projectedState.hasType(sourceId, "LAND") || expectedSubtype !in subtypes) return null
         return ability
     }
 

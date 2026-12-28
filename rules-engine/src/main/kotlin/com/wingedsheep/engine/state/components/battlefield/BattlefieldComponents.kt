@@ -3,7 +3,9 @@ package com.wingedsheep.engine.state.components.battlefield
 import com.wingedsheep.engine.mechanics.layers.AffectsFilter
 import com.wingedsheep.engine.state.Component
 import com.wingedsheep.engine.state.ComponentContainer
+import com.wingedsheep.engine.state.ObjectRef
 import com.wingedsheep.sdk.core.CounterType
+import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityId
 import com.wingedsheep.sdk.scripting.ProtectionScope
@@ -54,13 +56,26 @@ data class PhasedOutComponent(
     val phaseInOnSourceLeaves: EntityId? = null,
     /** Tap this permanent when it phases back in (Oubliette: "Tap that creature as it phases in"). */
     val tapOnPhaseIn: Boolean = false,
+    /** The source's own printed ability phases this in, so its leaving alone doesn't (The Pandorica). */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val returnsByAbility: Boolean = false,
     /**
      * When non-null, this permanent can't phase in until the lock is released (The Phasing of
      * Zhalfir, Teferi, Timeless Voyager). The untap step skips it while the lock is present.
      * Releasing the lock does not phase the permanent in — it phases in at its controller's next
      * untap step like any other. See [PhaseInLock] for when each kind is released.
      */
-    val phaseInLock: PhaseInLock? = null
+    val phaseInLock: PhaseInLock? = null,
+    /** CR 702.26g — an indirectly phased attachment returns only with this host. */
+    val indirectHost: EntityId? = null,
+    /**
+     * A plane forbids phasing in only while face up. Keep the source link for its departure
+     * trigger, but allow the next untap to phase this in even if that trigger is countered.
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val heldByPlane: Boolean = false,
 ) : Component
 
 /** A window during which a [PhasedOutComponent]'s permanent can't phase in. */
@@ -107,9 +122,20 @@ data object CastFromHandComponent : Component
  * Marks a permanent that entered the battlefield by resolving as a cast spell, from whatever zone
  * it was cast — including the command zone, which has no zone-specific marker. "If you cast it" /
  * "if it wasn't cast" (Preston, the Vanisher) read this rather than OR-ing the per-zone markers.
+ *
+ * [castBy] is the player who cast it, who needn't be the player it entered under: the spell may
+ * have changed control on the stack (Commandeer). Null only in states saved before it was recorded.
  */
 @Serializable
-data object WasCastComponent : Component
+data class WasCastComponent(
+    val castBy: EntityId? = null,
+    /** The keyword whose alternative cost was paid, for enters triggers such as "if it emerged". */
+    val castUsing: Keyword? = null,
+    /** What was sacrificed to cast it, for "the sacrificed creature's toughness" (Adipose Offspring). */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val sacrificed: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList()
+) : Component
 
 /**
  * Marks a permanent as having been cast from a graveyard (e.g., flashback, encore,
@@ -123,8 +149,8 @@ data object CastFromGraveyardComponent : Component
 /**
  * Marks a permanent as having been cast from a library (e.g. an ongoing "you may cast … from
  * the top of your library" permission). Added when a spell resolves with castFromZone == LIBRARY.
- * Used by riders that care whether an entering creature was cast from the library (e.g. Mikey &
- * Don: "if you cast a creature spell this way, it enters with an additional +1/+1 counter").
+ * Read by "if you cast it from your library" conditions. A permission's own "if you cast a spell
+ * this way" is its `castThisWayRider`, frozen onto the spell, not this mark.
  */
 @Serializable
 data object CastFromLibraryComponent : Component
@@ -516,6 +542,12 @@ data class CountersComponent(
 ) : Component {
     fun getCount(type: CounterType): Int = counters[type] ?: 0
 
+    /** A stat counter modifies a creature card in other zones as well as on the battlefield. */
+    fun statDelta(isPower: Boolean): Int = counters.entries.sumOf { (type, count) ->
+        val delta = type.ptDelta
+        if (delta == null) 0 else count * (if (isPower) delta.first else delta.second)
+    }
+
     fun withAdded(type: CounterType, amount: Int): CountersComponent {
         val current = getCount(type)
         // Saturating add: doubling a near-billion-counter permanent must clamp, never wrap to a
@@ -592,8 +624,26 @@ data object DefeatTriggerArmedComponent : Component
 @Serializable
 data class DamageComponent(
     val amount: Int,
-    val deathtouchDamageReceived: Boolean = false
-) : Component
+    val deathtouchDamageReceived: Boolean = false,
+    // Keep the common single hit allocation-free beyond the damage component itself. The
+    // breakdown belongs to marked damage: healing clears it while turn damage history remains.
+    val singleSource: ObjectRef? = null,
+    val multipleSources: List<Pair<ObjectRef?, Int>> = emptyList()
+) : Component {
+    fun mark(source: ObjectRef?, points: Int, deathtouch: Boolean): DamageComponent {
+        val touched = deathtouchDamageReceived || deathtouch
+        if (amount == 0 || (multipleSources.isEmpty() && source != null && source == singleSource)) {
+            return DamageComponent(amount + points, touched, source)
+        }
+        val marks = multipleSources.ifEmpty { listOf(singleSource to amount) }
+        val updated = if (source != null && marks.any { it.first == source }) {
+            marks.map { if (it.first == source) source to (it.second + points) else it }
+        } else marks + (source to points)
+        return DamageComponent(amount + points, touched, multipleSources = updated)
+    }
+
+    fun mostFromOneSource(): Int = multipleSources.maxOfOrNull { it.second } ?: amount
+}
 
 /**
  * Aura/Equipment attachment.
@@ -646,7 +696,10 @@ data object PendingTransformCopyComponent : Component
 @Serializable
 data class GainedEnchantRestrictionComponent(
     val filter: com.wingedsheep.sdk.scripting.GameObjectFilter,
-    val hosts: Set<com.wingedsheep.engine.state.ObjectRef>? = null
+    val hosts: Set<com.wingedsheep.engine.state.ObjectRef>? = null,
+    val endCost: com.wingedsheep.sdk.core.ManaCost? = null,
+    val retypeEffects: Set<EntityId> = emptySet(),
+    val lostAbility: com.wingedsheep.sdk.scripting.AbilityId? = null
 ) : Component
 
 /**
@@ -706,6 +759,17 @@ data class LastKnownPermanentComponent(
  */
 @Serializable
 data object EnteredThisTurnComponent : Component
+
+/**
+ * The turn ([turn] = `GameState.turnNumber`) this permanent entered the battlefield, for entries
+ * before the current turn. `TurnManager.startTurn` stamps it from [EnteredThisTurnComponent] as each
+ * turn ends — so every entry path that sets the marker is covered — and it is stripped when the
+ * permanent leaves the battlefield (CR 400.7). Read through
+ * `PermanentEntryTracker.enteredOnTurn`, which answers the current turn from the marker. Backs
+ * `StatePredicate.EnteredSinceYourLastTurnEnded` (Premature Burial).
+ */
+@Serializable
+data class EnteredOnTurnComponent(val turn: Int) : Component
 
 /**
  * Permanent was exerted (CR 701.43a) — it won't untap during its controller's next untap step.
@@ -1002,7 +1066,7 @@ data class AbilityResolutionCountThisTurnComponent(
 
 /**
  * Marks an attachment source that has already offered its token creation replacement
- * this turn. Used by ReplaceTokenCreationWithAttachedCopy (Mirrormind Crown,
+ * this turn. Used by ReplaceTokenCreationWithCopy (Mirrormind Crown,
  * Moonlit Meditation) to enforce "first time each turn".
  * Cleared at end of turn by CleanupPhaseManager.
  */
@@ -1098,6 +1162,9 @@ data class DamageSourceLki(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val sourceCardTypes: Set<com.wingedsheep.sdk.core.CardType> = emptySet(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val sourceColors: Set<String> = emptySet(),
     /** The source's name when it dealt the damage; null for a nameless (face-down) source. */
     val sourceName: String? = null,
     /**
@@ -1128,16 +1195,41 @@ data class DamageSourceLki(
     /**
      * Does this source, as it stood when it dealt the damage, match [filter]? "You" is [youId]. The
      * snapshot holds only controller, creature-ness, instant/sorcery-ness, legendary-ness, subtypes and name, so a
-     * filter asking for anything else fails closed rather than matching every source.
+     * filter asking for anything else fails closed rather than matching every source. [filterSourceId]
+     * is the permanent whose ability asks, and [filterSource] the object it was then, when that is known.
      */
-    fun matches(filter: com.wingedsheep.sdk.scripting.GameObjectFilter, youId: EntityId): Boolean {
-        if (filter.statePredicates.isNotEmpty()) return false
-        if (filter.anyOf.isNotEmpty() && filter.anyOf.none { matches(it, youId) }) return false
+    fun matches(
+        filter: com.wingedsheep.sdk.scripting.GameObjectFilter,
+        youId: EntityId,
+        state: com.wingedsheep.engine.state.GameState,
+        filterSourceId: EntityId? = null,
+        filterSource: com.wingedsheep.engine.state.ObjectRef? = null,
+    ): Boolean {
+        for (predicate in filter.statePredicates) {
+            // Commander designation stays with the card through zone changes (CR 903.3).
+            // Use the controller in the damage record, even after a change of control.
+            if (predicate == com.wingedsheep.sdk.scripting.predicates.StatePredicate.IsCommander) {
+                if (sourceId == null || state.getEntity(sourceId)
+                        ?.has<com.wingedsheep.engine.state.components.identity.CommanderComponent>() != true) return false
+                continue
+            }
+            // "By this creature": the object whose ability asks, even once it has left the battlefield.
+            if (predicate == com.wingedsheep.sdk.scripting.predicates.StatePredicate.IsSource) {
+                if (filterSourceId == null || !dealtBy(filterSourceId, filterSource ?: state.objectRef(filterSourceId))) return false
+                continue
+            }
+            // "By enchanted creature" identifies the current host, even for hits before the
+            // Aura was attached. Compare object references to exclude earlier battlefield visits.
+            if (predicate != com.wingedsheep.sdk.scripting.predicates.StatePredicate.IsAttachedToBySource) return false
+            val host = state.getEntity(filterSourceId ?: return false)?.get<AttachedToComponent>()?.targetId ?: return false
+            if (!dealtBy(host, state.objectRef(host))) return false
+        }
+        if (filter.anyOf.isNotEmpty() && filter.anyOf.none { matches(it, youId, state, filterSourceId, filterSource) }) return false
         if (!filter.cardPredicates.all(::matchesCard)) return false
         return when (filter.controllerPredicate) {
             null -> true
             com.wingedsheep.sdk.scripting.predicates.ControllerPredicate.ControlledByYou -> sourceControllerId == youId
-            com.wingedsheep.sdk.scripting.predicates.ControllerPredicate.ControlledByOpponent -> sourceControllerId != youId
+            com.wingedsheep.sdk.scripting.predicates.ControllerPredicate.ControlledByOpponent -> state.areOpponents(sourceControllerId, youId)
             else -> false
         }
     }
@@ -1145,6 +1237,7 @@ data class DamageSourceLki(
     private fun matchesCard(predicate: com.wingedsheep.sdk.scripting.predicates.CardPredicate): Boolean = when (predicate) {
         com.wingedsheep.sdk.scripting.predicates.CardPredicate.IsCreature -> sourceWasCreature
         com.wingedsheep.sdk.scripting.predicates.CardPredicate.IsLegendary -> sourceWasLegendary
+        is com.wingedsheep.sdk.scripting.predicates.CardPredicate.HasColor -> predicate.color.name in sourceColors
         com.wingedsheep.sdk.scripting.predicates.CardPredicate.IsInstant ->
             com.wingedsheep.sdk.core.CardType.INSTANT in sourceCardTypes
         com.wingedsheep.sdk.scripting.predicates.CardPredicate.IsSorcery ->
@@ -1153,7 +1246,8 @@ data class DamageSourceLki(
         // `or` wraps a multi-predicate branch (Creature.withSubtype(...)) in an And.
         is com.wingedsheep.sdk.scripting.predicates.CardPredicate.And -> predicate.predicates.all(::matchesCard)
         is com.wingedsheep.sdk.scripting.predicates.CardPredicate.HasSubtype -> predicate.subtype in sourceSubtypes
-        is com.wingedsheep.sdk.scripting.predicates.CardPredicate.NameEquals -> predicate.name == sourceName
+        is com.wingedsheep.sdk.scripting.predicates.CardPredicate.NameEquals ->
+            com.wingedsheep.engine.mechanics.ObjectNames.share(predicate.name, sourceName)
         else -> false
     }
 }
@@ -1181,8 +1275,12 @@ data class DamagedBySourcesThisTurnComponent(
     }
 
     /** Whether any recorded source matches [filter], "you" being [youId]. See [DamageSourceLki.matches]. */
-    fun matchesAny(filter: com.wingedsheep.sdk.scripting.GameObjectFilter, youId: EntityId): Boolean =
-        sources.any { it.matches(filter, youId) }
+    fun matchesAny(
+        filter: com.wingedsheep.sdk.scripting.GameObjectFilter,
+        youId: EntityId,
+        state: com.wingedsheep.engine.state.GameState,
+        filterSourceId: EntityId? = null,
+    ): Boolean = sources.any { it.matches(filter, youId, state, filterSourceId) }
 }
 
 /**
@@ -1392,16 +1490,18 @@ data class GrantsCantLoseGameFromLifeComponent(
 ) : Component, ControllerGrantMarker
 
 /**
- * Marks a permanent as granting "all damage is dealt to you as though its source had infect" to
- * its controller ([com.wingedsheep.sdk.scripting.DamageToYouAsThoughInfect], Phyrexian Unlife).
- * Read by the damage-to-player result through
- * [com.wingedsheep.engine.handlers.effects.DamageUtils.playerDealtDamageAsThoughInfect]; damage to
- * permanents is unaffected. Controller-scoped, not team-wide. Leaves with the permanent.
+ * Marks a permanent as making damage be dealt as though its source had [keyword]
+ * ([com.wingedsheep.sdk.scripting.DamageAsThoughSourceHad]): to its controller only
+ * ([recipients] YOU, Phyrexian Unlife) or to everything (ALL, Everlasting Torment). Read through
+ * [com.wingedsheep.engine.handlers.effects.DamageUtils.dealtDamageAsThough] by the damage results
+ * to players and creatures. Leaves with the permanent.
  *
  * See [ControllerGrantMarker] for why [condition] travels on the marker.
  */
 @Serializable
-data class GrantsDamageToYouAsThoughInfectComponent(
+data class GrantsDamageAsThoughSourceHadComponent(
+    val keyword: com.wingedsheep.sdk.core.Keyword,
+    val recipients: com.wingedsheep.sdk.scripting.AsThoughDamageRecipients,
     override val condition: Condition? = null
 ) : Component, ControllerGrantMarker
 
@@ -1530,18 +1630,19 @@ data class CantBeBlockedWhilePropertyAtMostComponent(
 
 /**
  * Marks a permanent as suppressing hexproof for permanents matching any of [filters] and for the
- * players any of [players] names.
+ * players any of [players] names, and shroud for permanents matching any of [shroudFilters].
  *
- * Stores one filter (and at most one player reference) per [SuppressHexproofForGroup] static
+ * Stores one filter (and at most one player reference) per [SuppressTargetingKeywordForGroup] static
  * ability on the permanent so multiple such abilities stack correctly. Each is evaluated with the
  * permanent's controller as the "you" context.
  *
- * Created by [StaticAbilityHandler] from [SuppressHexproofForGroup] static abilities.
+ * Created by [StaticAbilityHandler] from [SuppressTargetingKeywordForGroup] static abilities.
  */
 @Serializable
 data class SuppressesHexproofForGroupComponent(
     val filters: List<GroupFilter>,
-    val players: List<com.wingedsheep.sdk.scripting.references.Player> = emptyList()
+    val players: List<com.wingedsheep.sdk.scripting.references.Player> = emptyList(),
+    val shroudFilters: List<GroupFilter> = emptyList()
 ) : Component
 
 /**
@@ -1998,7 +2099,9 @@ data object MayCastFromGraveyardUsedThisTurnComponent : Component
  */
 @Serializable
 data class CastFromTopOfLibraryUsesThisTurnComponent(
-    val uses: Int = 1
+    val uses: Int = 1,
+    /** The card played with the latest use, for the permission's own "when you do" (The Fourth Doctor). */
+    val lastPlayed: EntityId? = null
 ) : Component
 
 /**
@@ -2018,3 +2121,11 @@ data class DevouredComponent(
 ) : Component {
     val count: Int get() = devoured.size
 }
+
+/** The most recent payment survives charge removal and is scoped to this permanent's visit. */
+@Serializable
+data class NotedManaComponent(
+    val source: ObjectRef,
+    val payment: com.wingedsheep.engine.mechanics.mana.SpentMana,
+    val linkedCard: ObjectRef?
+) : Component

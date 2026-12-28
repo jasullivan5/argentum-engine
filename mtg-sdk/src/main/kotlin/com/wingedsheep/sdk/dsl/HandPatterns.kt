@@ -2,34 +2,28 @@ package com.wingedsheep.sdk.dsl
 
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.dsl.PipelineBuilder.Companion.namedPattern
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.effects.AddCountersEffect
 import com.wingedsheep.sdk.scripting.effects.AddDynamicCountersEffect
-import com.wingedsheep.sdk.scripting.effects.FilterCollectionEffect
-import com.wingedsheep.sdk.scripting.effects.StoreNumberEffect
 import com.wingedsheep.sdk.scripting.effects.CardDestination
+import com.wingedsheep.sdk.scripting.effects.CardOrder
 import com.wingedsheep.sdk.scripting.effects.CardSource
 import com.wingedsheep.sdk.scripting.effects.ChooseActionEffect
-import com.wingedsheep.sdk.scripting.effects.Chooser
 import com.wingedsheep.sdk.scripting.effects.CompositeEffect
-import com.wingedsheep.sdk.scripting.effects.ConditionalOnCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.ConniveEffect
 import com.wingedsheep.sdk.scripting.effects.DrawCardsEffect
 import com.wingedsheep.sdk.scripting.effects.DrawUpToEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
-import com.wingedsheep.sdk.scripting.effects.EnteringAttackDefender
 import com.wingedsheep.sdk.scripting.effects.EffectChoice
+import com.wingedsheep.sdk.scripting.effects.EnteringAttackDefender
 import com.wingedsheep.sdk.scripting.effects.FeasibilityCheck
 import com.wingedsheep.sdk.scripting.effects.ForEachEffect
 import com.wingedsheep.sdk.scripting.effects.ForEachPlayerEffect
-import com.wingedsheep.sdk.scripting.effects.ForEachPlayerCollectingEffect
 import com.wingedsheep.sdk.scripting.effects.GainLifeEffect
-import com.wingedsheep.sdk.scripting.effects.GatherCardsEffect
-import com.wingedsheep.sdk.scripting.effects.MoveCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.MoveType
 import com.wingedsheep.sdk.scripting.effects.RepeatDynamicTimesEffect
 import com.wingedsheep.sdk.scripting.effects.RevealHandEffect
-import com.wingedsheep.sdk.scripting.effects.SelectFromCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.SelectTargetEffect
 import com.wingedsheep.sdk.scripting.effects.SelectionMode
 import com.wingedsheep.sdk.scripting.effects.SelectionRestriction
@@ -58,72 +52,31 @@ object HandPatterns {
     /** The card(s) [putFromHand] chose to put onto the battlefield. */
     val putFromHandCards: CollectionSlot = CollectionSlot("putting")
 
-    fun eachOpponentDiscards(count: Int, controllerDrawsPerDiscard: Int = 0): Effect {
-        if (controllerDrawsPerDiscard > 0) {
-            val drawCount: DynamicAmount = if (controllerDrawsPerDiscard == 1) {
-                DynamicAmount.DistinctEntitiesInCollections(listOf("discarded_by_opponents"))
-            } else {
-                DynamicAmount.Multiply(
-                    DynamicAmount.DistinctEntitiesInCollections(listOf("discarded_by_opponents")),
-                    controllerDrawsPerDiscard
-                )
+    private fun PipelineBuilder.hand(
+        player: Player = Player.You,
+        filter: GameObjectFilter = GameObjectFilter.Any,
+        name: String = "hand"
+    ) = gather(Zone.HAND, player, filter, name)
+
+    internal fun choosePrompt(count: Int, action: String) =
+        "Choose ${if (count == 1) "a card" else "$count cards"} to $action"
+
+    fun eachOpponentDiscards(count: Int, controllerDrawsPerDiscard: Int = 0): Effect =
+        opponentDiscards(DynamicAmount.Fixed(count), controllerDrawsPerDiscard)
+
+    /** Resolution-time count, e.g. pairs of black mana spent to cast Bladecoil Serpent. */
+    fun eachOpponentDiscards(count: DynamicAmount): Effect = opponentDiscards(count, 0)
+
+    private fun opponentDiscards(count: DynamicAmount, drawsPerDiscard: Int): CompositeEffect {
+        val quantity = if (count == DynamicAmount.Fixed(1)) "a card" else "${count.description} cards"
+        val description = if (drawsPerDiscard > 0) null else "Each opponent discards $quantity"
+        return namedPattern(description) {
+            val cards = discardTogether(Player.EachOpponent, count)
+            if (drawsPerDiscard > 0) {
+                val draws = if (drawsPerDiscard == 1) cards.count else DynamicAmount.Multiply(cards.count, drawsPerDiscard)
+                run(DrawCardsEffect(draws))
             }
-            return CompositeEffect(listOf(
-                ForEachPlayerCollectingEffect(
-                    players = Player.EachOpponent,
-                    effects = listOf(
-                        GatherCardsEffect(
-                            source = CardSource.FromZone(Zone.HAND, Player.You),
-                            storeAs = "hand"
-                        ),
-                        SelectFromCollectionEffect(
-                            from = "hand",
-                            selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(count)),
-                            storeSelected = "discarded",
-                            prompt = "Choose ${if (count == 1) "a card" else "$count cards"} to discard"
-                        ),
-                        MoveCollectionEffect(
-                            from = "discarded",
-                            destination = CardDestination.ToZone(Zone.GRAVEYARD),
-                            moveType = MoveType.Discard,
-                            storeMovedAs = "discarded_this_opponent"
-                        )
-                    ),
-                    collectCollections = mapOf(
-                        "discarded_this_opponent" to "discarded_by_opponents"
-                    )
-                ),
-                DrawCardsEffect(count = drawCount)
-            ))
         }
-
-        return eachOpponentDiscards(DynamicAmount.Fixed(count))
-    }
-
-    /**
-     * Each opponent discards [count] cards, a number read at resolution — "for each {B}{B} spent
-     * to cast it, each opponent discards a card" (Bladecoil Serpent).
-     */
-    fun eachOpponentDiscards(count: DynamicAmount): Effect {
-        return ForEachPlayerEffect(
-            players = Player.EachOpponent,
-            effects = listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, Player.You),
-                    storeAs = "hand"
-                ),
-                SelectFromCollectionEffect(
-                    from = "hand",
-                    selection = SelectionMode.ChooseExactly(count),
-                    storeSelected = "discarded"
-                ),
-                MoveCollectionEffect(
-                    from = "discarded",
-                    destination = CardDestination.ToZone(Zone.GRAVEYARD),
-                    moveType = MoveType.Discard
-                )
-            )
-        )
     }
 
     /**
@@ -131,39 +84,18 @@ object HandPatterns {
      * spell's controller, with the rules' simultaneous hidden choice (CR 101.4 and 101.4a; Liliana
      * of the Veil's ruling): each player in **APNAP order** ([Player.ActivePlayerFirst]) chooses
      * cards from *their own* hand without anything moving, and then every chosen card is discarded
-     * at once. A [ForEachPlayerCollectingEffect] gathers each player's choice (`Player.You` rebinds
+     * at once. [PipelineBuilder.collectFrom] gathers each player's choice (`Player.You` rebinds
      * to the iterated player) into one collection, and a single [MoveType.Discard] move puts each
      * card into its owner's graveyard — so no later chooser sees an earlier player's discard, and
      * discard triggers see one simultaneous event. Rankle's Prank's first mode.
      *
      * @param count how many cards each player discards.
      */
-    fun eachPlayerDiscards(count: Int): Effect =
-        CompositeEffect(
-            listOf(
-                ForEachPlayerCollectingEffect(
-                    players = Player.ActivePlayerFirst,
-                    effects = listOf(
-                        GatherCardsEffect(
-                            source = CardSource.FromZone(Zone.HAND, Player.You),
-                            storeAs = "hand"
-                        ),
-                        SelectFromCollectionEffect(
-                            from = "hand",
-                            selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(count)),
-                            storeSelected = "chosenToDiscard",
-                            prompt = "Choose ${if (count == 1) "a card" else "$count cards"} to discard"
-                        )
-                    ),
-                    collectCollections = mapOf("chosenToDiscard" to "discarded_by_each_player")
-                ),
-                MoveCollectionEffect(
-                    from = "discarded_by_each_player",
-                    destination = CardDestination.ToZone(Zone.GRAVEYARD),
-                    moveType = MoveType.Discard
-                )
-            )
-        )
+    fun eachPlayerDiscards(count: Int): Effect = namedPattern {
+        discardTogether(Player.ActivePlayerFirst, "discarded_by_each_player") {
+            chooseExactly(count, hand(), prompt = choosePrompt(count, "discard"), name = "chosenToDiscard")
+        }
+    }
 
     /**
      * "Each player puts a card from their hand on top of their library" — Sadistic Augermage's dies
@@ -181,29 +113,12 @@ object HandPatterns {
      * @param count how many cards each player puts on top of their library.
      */
     fun eachPlayerPutsCardsOnTopOfLibrary(count: Int = 1): Effect =
-        ForEachPlayerEffect(
-            players = Player.ActivePlayerFirst,
-            effects = listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, Player.You),
-                    storeAs = "hand"
-                ),
-                SelectFromCollectionEffect(
-                    from = "hand",
-                    selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(count)),
-                    storeSelected = "toLibrary",
-                    prompt = "Choose ${if (count == 1) "a card" else "$count cards"} to put on top of your library"
-                ),
-                MoveCollectionEffect(
-                    from = "toLibrary",
-                    destination = CardDestination.ToZone(
-                        zone = Zone.LIBRARY,
-                        player = Player.You,
-                        placement = ZonePlacement.Top
-                    )
-                )
+        ForEachPlayerEffect(Player.ActivePlayerFirst, namedPattern {
+            val cards = chooseExactly(
+                count, hand(), name = "toLibrary", prompt = choosePrompt(count, "put on top of your library")
             )
-        )
+            toLibraryTop(cards, order = CardOrder.Preserve)
+        }.effects)
 
     /**
      * "Each opponent exiles a card from their hand" — Mindleech Ghoul's exploit payoff. Mirrors
@@ -215,25 +130,7 @@ object HandPatterns {
      * @param count how many cards each opponent exiles (default 1).
      */
     fun eachOpponentExilesFromHand(count: Int = 1): Effect =
-        ForEachPlayerEffect(
-            players = Player.EachOpponent,
-            effects = listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, Player.You),
-                    storeAs = "hand"
-                ),
-                SelectFromCollectionEffect(
-                    from = "hand",
-                    selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(count)),
-                    storeSelected = "exiled",
-                    prompt = "Choose ${if (count == 1) "a card" else "$count cards"} to exile"
-                ),
-                MoveCollectionEffect(
-                    from = "exiled",
-                    destination = CardDestination.ToZone(Zone.EXILE)
-                )
-            )
-        )
+        ForEachPlayerEffect(Player.EachOpponent, exileFromHand(count, EffectTarget.Controller).effects)
 
     fun discardCards(
         count: Int,
@@ -259,29 +156,12 @@ object HandPatterns {
         target: EffectTarget = EffectTarget.Controller,
         prompt: String = "Choose cards to discard",
         filter: GameObjectFilter = GameObjectFilter.Any,
-    ): CompositeEffect {
+    ): CompositeEffect = namedPattern {
         val player = effectTargetToPlayer(target)
-        val chooser = effectTargetToChooser(target)
-        return CompositeEffect(
-            listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, player, filter),
-                    storeAs = "hand"
-                ),
-                SelectFromCollectionEffect(
-                    from = "hand",
-                    selection = SelectionMode.ChooseExactly(count),
-                    chooser = chooser,
-                    storeSelected = "discarded",
-                    prompt = prompt
-                ),
-                MoveCollectionEffect(
-                    from = "discarded",
-                    destination = CardDestination.ToZone(Zone.GRAVEYARD, player),
-                    moveType = MoveType.Discard
-                )
-            )
+        val cards = chooseExactly(
+            count, hand(player, filter), effectTargetToChooser(target), prompt = prompt, name = discarded.key
         )
+        discard(cards, player)
     }
 
     /**
@@ -301,29 +181,13 @@ object HandPatterns {
         filter: GameObjectFilter = GameObjectFilter.Any,
         storeAs: String = "discarded",
         prompt: String = "Choose any number of cards to discard",
-    ): CompositeEffect {
+    ): CompositeEffect = namedPattern {
         val player = effectTargetToPlayer(target)
-        val chooser = effectTargetToChooser(target)
-        return CompositeEffect(
-            listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, player, filter),
-                    storeAs = "${storeAs}_candidates"
-                ),
-                SelectFromCollectionEffect(
-                    from = "${storeAs}_candidates",
-                    selection = SelectionMode.ChooseAnyNumber,
-                    chooser = chooser,
-                    storeSelected = storeAs,
-                    prompt = prompt
-                ),
-                MoveCollectionEffect(
-                    from = storeAs,
-                    destination = CardDestination.ToZone(Zone.GRAVEYARD, player),
-                    moveType = MoveType.Discard
-                )
-            )
+        val cards = chooseAnyNumber(
+            hand(player, filter, "${storeAs}_candidates"), effectTargetToChooser(target),
+            prompt = prompt, name = storeAs
         )
+        discard(cards, player)
     }
 
     /**
@@ -340,58 +204,20 @@ object HandPatterns {
         reducedCount: Int = 1,
         requiredMatches: Int = 1,
         prompt: String = "Choose $count cards to discard, or $reducedCount ${unlessFilter.description} card${if (reducedCount != 1) "s" else ""}"
-    ): CompositeEffect {
+    ): CompositeEffect = namedPattern {
         val player = effectTargetToPlayer(target)
-        val chooser = effectTargetToChooser(target)
-        return CompositeEffect(
-            listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, player),
-                    storeAs = "hand"
-                ),
-                SelectFromCollectionEffect(
-                    from = "hand",
-                    selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(count)),
-                    chooser = chooser,
-                    storeSelected = "discarded",
-                    prompt = prompt,
-                    restrictions = listOf(
-                        SelectionRestriction.ReducedMinimumIfMatches(
-                            reducedMinimum = reducedCount,
-                            filter = unlessFilter,
-                            requiredMatches = requiredMatches
-                        )
-                    )
-                ),
-                MoveCollectionEffect(
-                    from = "discarded",
-                    destination = CardDestination.ToZone(Zone.GRAVEYARD, player),
-                    moveType = MoveType.Discard
-                )
-            )
+        val cards = chooseExactly(
+            count, hand(player), effectTargetToChooser(target), name = discarded.key, prompt = prompt,
+            restrictions = listOf(SelectionRestriction.ReducedMinimumIfMatches(
+                reducedMinimum = reducedCount, filter = unlessFilter, requiredMatches = requiredMatches
+            ))
         )
+        discard(cards, player)
     }
 
-    fun discardRandom(count: Int, target: EffectTarget = EffectTarget.Controller): CompositeEffect {
+    fun discardRandom(count: Int, target: EffectTarget = EffectTarget.Controller): CompositeEffect = namedPattern {
         val player = effectTargetToPlayer(target)
-        return CompositeEffect(
-            listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, player),
-                    storeAs = "hand"
-                ),
-                SelectFromCollectionEffect(
-                    from = "hand",
-                    selection = SelectionMode.Random(DynamicAmount.Fixed(count)),
-                    storeSelected = "discarded"
-                ),
-                MoveCollectionEffect(
-                    from = "discarded",
-                    destination = CardDestination.ToZone(Zone.GRAVEYARD, player),
-                    moveType = MoveType.Discard
-                )
-            )
-        )
+        discard(chooseRandom(count, hand(player), name = discarded.key), player)
     }
 
     /**
@@ -415,114 +241,63 @@ object HandPatterns {
         anyNumber: Boolean = false,
         prompt: String? = null,
         attackDefender: EnteringAttackDefender = EnteringAttackDefender.JOIN_SOURCE
-    ): CompositeEffect = CompositeEffect(
-        listOf(
-            GatherCardsEffect(
-                source = CardSource.FromZone(Zone.HAND, Player.You, filter),
-                storeAs = "put_candidates"
-            ),
-            SelectFromCollectionEffect(
-                from = "put_candidates",
-                selection = if (anyNumber) {
-                    SelectionMode.ChooseAnyNumber
-                } else {
-                    SelectionMode.ChooseUpTo(DynamicAmount.Fixed(count))
-                },
-                storeSelected = "putting",
-                prompt = prompt
-            ),
-            MoveCollectionEffect(
-                from = "putting",
-                destination = CardDestination.ToZone(
-                    Zone.BATTLEFIELD,
-                    Player.You,
-                    when {
-                        entersAttacking -> ZonePlacement.TappedAndAttacking
-                        entersTapped -> ZonePlacement.Tapped
-                        else -> ZonePlacement.Default
-                    }
-                ),
-                attackDefender = attackDefender
-            )
-        )
-    )
+    ): CompositeEffect = namedPattern {
+        val candidates = hand(filter = filter, name = "put_candidates")
+        val cards = if (anyNumber) {
+            chooseAnyNumber(candidates, name = putFromHandCards.key, prompt = prompt)
+        } else {
+            chooseUpTo(count, candidates, name = putFromHandCards.key, prompt = prompt)
+        }
+        val placement = when {
+            entersAttacking -> ZonePlacement.TappedAndAttacking
+            entersTapped -> ZonePlacement.Tapped
+            else -> ZonePlacement.Default
+        }
+        move(cards, CardDestination.ToZone(Zone.BATTLEFIELD, placement = placement), attackDefender = attackDefender)
+    }
 
     fun eachOpponentMayPutFromHand(filter: GameObjectFilter = GameObjectFilter.Any): ForEachEffect =
         ForEachPlayerEffect(
-            players = Player.EachOpponent,
-            effects = listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, Player.You, filter),
-                    storeAs = "put_candidates"
-                ),
-                SelectFromCollectionEffect(
-                    from = "put_candidates",
-                    selection = SelectionMode.ChooseAnyNumber,
-                    storeSelected = "putting",
-                    prompt = "Choose cards to put onto the battlefield"
-                ),
-                MoveCollectionEffect(
-                    from = "putting",
-                    destination = CardDestination.ToZone(Zone.BATTLEFIELD)
-                )
-            )
+            Player.EachOpponent,
+            putFromHand(filter, anyNumber = true, prompt = "Choose cards to put onto the battlefield").effects
         )
 
-    fun wheelEffect(players: Player = Player.Each): ForEachEffect = ForEachPlayerEffect(
-        players = players,
-        effects = listOf(
-            GatherCardsEffect(CardSource.FromZone(Zone.HAND, Player.You), storeAs = "wheelHand"),
-            MoveCollectionEffect("wheelHand", CardDestination.ToZone(Zone.LIBRARY, Player.You, ZonePlacement.Shuffled)),
-            DrawCardsEffect(DynamicAmount.VariableReference("wheelHand_count"))
-        )
-    )
-
-    fun eachPlayerDiscardsDraws(
-        controllerBonusDraw: Int = 0
-    ): CompositeEffect {
-        val effects = mutableListOf<Effect>(
-            ForEachPlayerEffect(
-                players = Player.Each,
-                effects = listOf(
-                    GatherCardsEffect(
-                        source = CardSource.FromZone(Zone.HAND, Player.You),
-                        storeAs = "hand"
-                    ),
-                    SelectFromCollectionEffect(
-                        from = "hand",
-                        selection = SelectionMode.ChooseUpTo(DynamicAmount.Fixed(100)),
-                        storeSelected = "toDiscard"
-                    ),
-                    MoveCollectionEffect(
-                        from = "toDiscard",
-                        destination = CardDestination.ToZone(Zone.GRAVEYARD),
-                        moveType = MoveType.Discard
-                    ),
-                    DrawCardsEffect(DynamicAmount.VariableReference("toDiscard_count"))
-                )
-            )
-        )
-        if (controllerBonusDraw > 0) {
-            effects.add(DrawCardsEffect(controllerBonusDraw))
+    /**
+     * [players] shuffle the cards from their hands into their libraries, then draw that many cards
+     * (Winds of Change). Everyone finishes shuffling before the first card is drawn.
+     */
+    fun wheelEffect(players: Player = Player.ActivePlayerFirst): Effect {
+        fun PipelineBuilder.shuffleIn() = hand(name = "wheelHand").also {
+            move(it, CardDestination.ToZone(Zone.LIBRARY, placement = ZonePlacement.Shuffled))
         }
-        return CompositeEffect(effects)
+        if (players == Player.You) return ForEachPlayerEffect(players, namedPattern {
+            run(DrawCardsEffect(shuffleIn().count))
+        }.effects)
+        return namedPattern {
+            val (sizes) = forEachPlayerCollecting(players) {
+                listOf(storePlayer(name = "wheelSize", times = shuffleIn().count))
+            }
+            forEachPlayer(players) { run(DrawCardsEffect(DynamicAmounts.tallyIn(sizes))) }
+        }
     }
 
-    fun discardHand(target: EffectTarget = EffectTarget.Controller): CompositeEffect {
+    /** Flux. Count each player's own discards after the simultaneous move, including zero. */
+    fun eachPlayerDiscardsDraws(controllerBonusDraw: Int = 0): CompositeEffect {
+        val redraw = namedPattern("Each player discards any number of cards, then draws that many cards") {
+            val discarded = discardTogether(Player.ActivePlayerFirst, "discarded_by_each_player") {
+                chooseAnyNumber(hand(), name = "toDiscard", prompt = "Choose any number of cards to discard")
+            }
+            forEachPlayer(Player.ActivePlayerFirst) {
+                val own = filter(discarded, GameObjectFilter.Any.ownedByYou(), name = "ownDiscards")
+                run(DrawCardsEffect(own.count))
+            }
+        }
+        return if (controllerBonusDraw > 0) redraw then DrawCardsEffect(controllerBonusDraw) else redraw
+    }
+
+    fun discardHand(target: EffectTarget = EffectTarget.Controller): CompositeEffect = namedPattern {
         val player = effectTargetToPlayer(target)
-        return CompositeEffect(
-            listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, player),
-                    storeAs = "discardedHand"
-                ),
-                MoveCollectionEffect(
-                    from = "discardedHand",
-                    destination = CardDestination.ToZone(Zone.GRAVEYARD, player),
-                    moveType = MoveType.Discard
-                )
-            )
-        )
+        discard(hand(player, name = discardedHand.key), player)
     }
 
     fun eachPlayerDrawsX(
@@ -604,26 +379,11 @@ object HandPatterns {
         draw: DynamicAmount? = null,
         storeAs: String = "discarded",
         prompt: String = "Choose cards to discard",
-    ): CompositeEffect = CompositeEffect(
-        listOf(
-            GatherCardsEffect(
-                source = CardSource.FromZone(Zone.HAND, Player.You),
-                storeAs = "${storeAs}_candidates"
-            ),
-            SelectFromCollectionEffect(
-                from = "${storeAs}_candidates",
-                selection = SelectionMode.ChooseUpTo(max),
-                storeSelected = storeAs,
-                prompt = prompt
-            ),
-            MoveCollectionEffect(
-                from = storeAs,
-                destination = CardDestination.ToZone(Zone.GRAVEYARD, Player.You),
-                moveType = MoveType.Discard
-            ),
-            DrawCardsEffect(draw ?: DynamicAmount.VariableReference("${storeAs}_count"))
-        )
-    )
+    ): CompositeEffect = namedPattern {
+        val cards = chooseUpTo(max, hand(name = "${storeAs}_candidates"), name = storeAs, prompt = prompt)
+        discard(cards)
+        run(DrawCardsEffect(draw ?: cards.count))
+    }
 
     /**
      * Read the Runes-style "draw X, then for each card drawn discard a card unless
@@ -642,27 +402,13 @@ object HandPatterns {
                     choices = listOf(
                         EffectChoice(
                             label = "Sacrifice a permanent",
-                            effect = CompositeEffect(
-                                listOf(
-                                    GatherCardsEffect(
-                                        source = CardSource.ControlledPermanents(Player.You),
-                                        storeAs = "rtr_perms"
-                                    ),
-                                    SelectFromCollectionEffect(
-                                        from = "rtr_perms",
-                                        selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(1)),
-                                        chooser = Chooser.Controller,
-                                        storeSelected = "rtr_sacrificed",
-                                        prompt = "Choose a permanent to sacrifice",
-                                        useTargetingUI = true
-                                    ),
-                                    MoveCollectionEffect(
-                                        from = "rtr_sacrificed",
-                                        destination = CardDestination.ToZone(Zone.GRAVEYARD, Player.You),
-                                        moveType = MoveType.Sacrifice
-                                    )
-                                )
-                            ),
+                            effect = namedPattern {
+                                val permanents = gather(CardSource.ControlledPermanents(Player.You), name = "rtr_perms")
+                                sacrifice(chooseExactly(
+                                    1, permanents, name = "rtr_sacrificed",
+                                    prompt = "Choose a permanent to sacrifice", useTargetingUI = true
+                                ))
+                            },
                             feasibilityCheck = FeasibilityCheck.ControlsPermanentMatching(GameObjectFilter.Permanent)
                         ),
                         EffectChoice(
@@ -677,40 +423,32 @@ object HandPatterns {
         descriptionOverride = "Draw X cards. For each card drawn this way, discard a card unless you sacrifice a permanent."
     )
 
-    /**
-     * Shared connive pipeline (CR 701.50): draw a card, then discard a card; if the discard was a
-     * nonland, run [onNonland]. Draw → Gather(hand) → Select(1) → Move(Discard) →
-     * ConditionalOnCollection(Nonland). SelectFromCollection auto-resolves on empty / single-card
-     * hands, matching the old monolithic executor's short-circuit behavior. [connive] and
-     * [conniveTargeting] differ only in [onNonland], so they share this body.
-     */
-    private fun connivePipeline(onNonland: Effect): CompositeEffect = CompositeEffect(
-        listOf(
-            DrawCardsEffect(1, EffectTarget.Controller),
-            GatherCardsEffect(
-                source = CardSource.FromZone(Zone.HAND, Player.You),
-                storeAs = "connive_hand"
-            ),
-            SelectFromCollectionEffect(
-                from = "connive_hand",
-                selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(1)),
-                chooser = Chooser.Controller,
-                storeSelected = "connive_discarded",
-                prompt = "Choose a card to discard"
-            ),
-            MoveCollectionEffect(
-                from = "connive_discarded",
-                destination = CardDestination.ToZone(Zone.GRAVEYARD, Player.You),
-                moveType = MoveType.Discard
-            ),
-            ConditionalOnCollectionEffect(
-                collection = "connive_discarded",
-                filter = GameObjectFilter.Nonland,
-                ifNotEmpty = onNonland
-            )
-        ),
-        descriptionOverride = "Connive"
-    )
+    /** Draw first so the new cards are among the discard choices. */
+    private fun PipelineBuilder.drawThenDiscard(
+        count: DynamicAmount,
+        prefix: String,
+        prompt: String
+    ): CollectionSlot {
+        run(DrawCardsEffect(count))
+        val hand = hand(name = "${prefix}_hand")
+        val cards = chooseExactly(count, hand, name = "${prefix}_discarded", prompt = prompt)
+        discard(cards)
+        return cards
+    }
+
+    /** Single-card connive and recruit share the discard test, with different payoffs. */
+    internal fun onNonlandDiscard(
+        description: String,
+        prefix: String,
+        prompt: String,
+        payoff: Effect
+    ): CompositeEffect = namedPattern(description) {
+        val cards = drawThenDiscard(DynamicAmount.Fixed(1), prefix, prompt)
+        ifNotEmpty(cards, GameObjectFilter.Nonland) { run(payoff) }
+    }
+
+    private fun connivePipeline(onNonland: Effect): CompositeEffect =
+        onNonlandDiscard("Connive", "connive", "Choose a card to discard", onNonland)
 
     /**
      * Connive (CR 701.50): draw a card, then discard a card. If the discarded card
@@ -748,39 +486,14 @@ object HandPatterns {
         else ConniveEffect(
             subject = target,
             count = count,
-            body = CompositeEffect(
-                listOf(
-                    StoreNumberEffect("connive_n", count),
-                    DrawCardsEffect(DynamicAmount.VariableReference("connive_n"), EffectTarget.Controller),
-                    GatherCardsEffect(
-                        source = CardSource.FromZone(Zone.HAND, Player.You),
-                        storeAs = "connive_hand"
-                    ),
-                    SelectFromCollectionEffect(
-                        from = "connive_hand",
-                        selection = SelectionMode.ChooseExactly(DynamicAmount.VariableReference("connive_n")),
-                        chooser = Chooser.Controller,
-                        storeSelected = "connive_discarded",
-                        prompt = "Choose cards to discard"
-                    ),
-                    MoveCollectionEffect(
-                        from = "connive_discarded",
-                        destination = CardDestination.ToZone(Zone.GRAVEYARD, Player.You),
-                        moveType = MoveType.Discard
-                    ),
-                    FilterCollectionEffect(
-                        from = "connive_discarded",
-                        filter = GameObjectFilter.Nonland,
-                        storeMatching = "connive_nonland"
-                    ),
-                    AddDynamicCountersEffect(
-                        counterType = CounterType.PLUS_ONE_PLUS_ONE,
-                        amount = DynamicAmount.VariableReference("connive_nonland_count"),
-                        target = target
-                    )
-                ),
-                descriptionOverride = "Connive ${count.description}"
-            )
+            body = namedPattern("Connive ${count.description}") {
+                val n = storeNumber(count, name = "connive_n")
+                val cards = drawThenDiscard(n.amount, "connive", "Choose cards to discard")
+                val nonlands = filter(cards, GameObjectFilter.Nonland, name = "connive_nonland")
+                run(AddDynamicCountersEffect(
+                    counterType = CounterType.PLUS_ONE_PLUS_ONE, amount = nonlands.count, target = target
+                ))
+            }
         )
 
     /**
@@ -823,30 +536,11 @@ object HandPatterns {
      * only as many cards as were actually discarded. When the hand is empty the
      * discard resolves to zero and no card is drawn.
      */
-    fun rummage(count: Int = 1): CompositeEffect = CompositeEffect(
-        listOf(
-            GatherCardsEffect(
-                source = CardSource.FromZone(Zone.HAND, Player.You),
-                storeAs = "hand"
-            ),
-            SelectFromCollectionEffect(
-                from = "hand",
-                selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(count)),
-                chooser = Chooser.Controller,
-                storeSelected = "discarded",
-                prompt = "Choose a card to discard"
-            ),
-            MoveCollectionEffect(
-                from = "discarded",
-                destination = CardDestination.ToZone(Zone.GRAVEYARD),
-                moveType = MoveType.Discard
-            ),
-            DrawCardsEffect(
-                count = DynamicAmount.VariableReference("discarded_count"),
-                target = EffectTarget.Controller
-            )
-        )
-    )
+    fun rummage(count: Int = 1): CompositeEffect = namedPattern {
+        val cards = chooseExactly(count, hand(), name = discarded.key, prompt = "Choose a card to discard")
+        discard(cards)
+        run(DrawCardsEffect(cards.count))
+    }
 
     /**
      * "Target opponent reveals their hand. You choose a [filter] card from it. Exile that card."
@@ -862,14 +556,13 @@ object HandPatterns {
      *   value is 1 or less …"), since it is empty when nothing was chosen or nothing moved.
      * @param revealHand `false` drops the leading [RevealHandEffect] and keeps only the
      *   choose-and-exile tail. For a card whose reveal is *unconditional* while the exile sits
-     *   behind a "you may" or a mode (Cloak and Dagger, Entwined: "They reveal their hand. You
-     *   **may** exile …"), the reveal has to be hoisted out of the optional half — bundling it in
-     *   would make the reveal conditional too.
+     *   behind a "you may" or a mode, the reveal has to be hoisted out of the optional half —
+     *   bundling it in would make the reveal conditional too. Also for exiling from your own hand
+     *   (Isochron Scepter's imprint).
      * @param linkToSource `true` files the exiled card in the source permanent's linked-exile pile,
-     *   which is what an "exile … until this leaves the battlefield" clause needs so its
-     *   leaves-the-battlefield trigger can find the card again. `Effects.ExileUntilLeaves` only
-     *   accepts battlefield permanents and graveyard cards, so it can't reach a hand — this flag is
-     *   how a hand exile joins the same pile.
+     *   so its other abilities can refer to the exiled card (Isochron Scepter). For "exile … until
+     *   this leaves the battlefield", exile the chosen card with `Effects.MoveUntilSourceLeaves`
+     *   instead (Brain Maggot).
      */
     fun revealHandAndExileChosen(
         target: EffectTarget,
@@ -879,29 +572,15 @@ object HandPatterns {
         storeExiledAs: String? = null,
         revealHand: Boolean = true,
         linkToSource: Boolean = false,
-    ): CompositeEffect {
+    ): CompositeEffect = namedPattern {
         val player = effectTargetToPlayer(target)
-        return CompositeEffect(
-            listOfNotNull<Effect>(
-                RevealHandEffect(target).takeIf { revealHand },
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, player, filter),
-                    storeAs = "${storeChosenAs}Candidates"
-                ),
-                SelectFromCollectionEffect(
-                    from = "${storeChosenAs}Candidates",
-                    selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(1)),
-                    chooser = Chooser.Controller,
-                    storeSelected = storeChosenAs,
-                    prompt = prompt
-                ),
-                MoveCollectionEffect(
-                    from = storeChosenAs,
-                    destination = CardDestination.ToZone(Zone.EXILE, player),
-                    storeMovedAs = storeExiledAs,
-                    linkToSource = linkToSource
-                )
-            )
+        if (revealHand) run(RevealHandEffect(target))
+        val cards = chooseExactly(
+            1, hand(player, filter, "${storeChosenAs}Candidates"), name = storeChosenAs, prompt = prompt
+        )
+        move(
+            cards, CardDestination.ToZone(Zone.EXILE, player),
+            storeMovedAs = storeExiledAs?.let(::CollectionSlot), linkToSource = linkToSource
         )
     }
 
@@ -909,28 +588,12 @@ object HandPatterns {
      * Target player exiles cards from their hand.
      * "Target opponent exiles a card from their hand."
      */
-    fun exileFromHand(count: Int = 1, target: EffectTarget): CompositeEffect {
+    fun exileFromHand(count: Int = 1, target: EffectTarget): CompositeEffect = namedPattern {
         val player = effectTargetToPlayer(target)
-        val chooser = effectTargetToChooser(target)
-        return CompositeEffect(
-            listOf(
-                GatherCardsEffect(
-                    source = CardSource.FromZone(Zone.HAND, player),
-                    storeAs = "hand"
-                ),
-                SelectFromCollectionEffect(
-                    from = "hand",
-                    selection = SelectionMode.ChooseExactly(DynamicAmount.Fixed(count)),
-                    chooser = chooser,
-                    storeSelected = "exiled",
-                    prompt = "Choose ${if (count == 1) "a card" else "$count cards"} to exile"
-                ),
-                MoveCollectionEffect(
-                    from = "exiled",
-                    destination = CardDestination.ToZone(Zone.EXILE, player)
-                )
-            )
+        val cards = chooseExactly(
+            count, hand(player), effectTargetToChooser(target), name = "exiled", prompt = choosePrompt(count, "exile")
         )
+        exile(cards, player)
     }
 
 }

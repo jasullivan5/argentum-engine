@@ -9,11 +9,12 @@ import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
+import com.wingedsheep.engine.mechanics.SagaChapters
 import com.wingedsheep.engine.state.components.battlefield.SagaComponent
 import com.wingedsheep.engine.state.components.battlefield.EnteredThisTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.ExertedComponent
 import com.wingedsheep.engine.state.components.battlefield.HasDealtDamageComponent
-import com.wingedsheep.engine.state.components.battlefield.PhasedOutComponent
+import com.wingedsheep.engine.handlers.effects.permanent.phasing.Phasing
 import com.wingedsheep.engine.state.components.battlefield.SummoningSicknessComponent
 import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.identity.PlayerComponent
@@ -22,6 +23,8 @@ import com.wingedsheep.engine.state.components.player.CardsInHandAtTurnStartComp
 import com.wingedsheep.engine.state.components.player.SkipNextUntapStepComponent
 import com.wingedsheep.engine.state.components.player.UntappedLandsAtTurnStartComponent
 import com.wingedsheep.engine.state.components.player.SkipUntapComponent
+import com.wingedsheep.engine.state.components.player.ReturnDuringUntapComponent
+import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.sdk.core.AbilityFlag
@@ -44,8 +47,29 @@ class BeginningPhaseManager(
     private val cardRegistry: com.wingedsheep.engine.registry.CardRegistry,
     private val decisionHandler: DecisionHandler,
     private val cleanupPhaseManager: CleanupPhaseManager,
-    private val predicateEvaluator: PredicateEvaluator
+    private val predicateEvaluator: PredicateEvaluator,
+    private val zones: ZoneTransitionService
 ) {
+    /**
+     * A turn-based instruction, independent of what was allowed or chosen to untap. Skipped steps
+     * leave the instruction pending. A flicker breaks the link even if the same card returned.
+     */
+    internal fun returnDuringUntap(state: GameState, untappingTeam: Set<EntityId>, events: MutableList<GameEvent>): GameState {
+        var current = state
+        for (player in untappingTeam) {
+            val pending = current.getEntity(player)?.get<ReturnDuringUntapComponent>() ?: continue
+            current = current.updateEntity(player) { it.without<ReturnDuringUntapComponent>() }
+            val battlefield = current.getBattlefield()
+            val ids = pending.objects.filter { it.entityId in battlefield && current.isCurrentObject(it) }
+                .map { it.entityId }
+            if (ids.isEmpty()) continue
+            val result = zones.moveToZoneBatch(current, ids, Zone.HAND)
+            current = result.state
+            events.addAll(result.events)
+        }
+        return current
+    }
+
 
     fun resumeUntapStepSkipChoice(state: GameState, frame: UntapStepSkipChoiceContinuation,
         response: DecisionResponse): ExecutionResult {
@@ -128,16 +152,11 @@ class BeginningPhaseManager(
             }
         }
 
-        // Phase in permanents that phased out under each active-team member's control. In a shared
-        // team turn both teammates phase in together (CR 805.4); for a non-team game the active
-        // team is just the active player. This happens during the untap step, before untapping
-        // (Rule 702.26a). A standing "permanents can't phase in" static is read once, before
-        // anything phases in, so the whole simultaneous phase-in is judged against it.
-        val phaseInLocked = PhaseInLocks.locked(newState, cardRegistry, predicateEvaluator)
-        if (!phaseInLocked) {
-            for (member in untappingTeam) {
-                newState = phaseInPermanents(newState, member, events)
-            }
+        // CR 502.1 — one simultaneous event for the entire untapping team, even if a
+        // standing restriction prevents the phase-in half of the action.
+        if (stepHappens) {
+            val locked = PhaseInLocks.locked(newState, cardRegistry, predicateEvaluator)
+            newState = Phasing.changeStatus(newState, untapping = untappingTeam, locked = locked, events = events)
         }
 
         // CR 502.2 / 731.2 — the second turn-based action of the untap step: check the previous
@@ -203,6 +222,48 @@ class BeginningPhaseManager(
                 newState.getEntity(entityId)?.has<ExertedComponent>() != true
         }
 
+        val choices = untapTypeChoices(newState, cardRegistry, predicateEvaluator, untappingTeam, permanentsNotRestricted)
+        return finishUntap(newState, untappingTeam, permanentsNotRestricted, choices, events)
+    }
+
+    fun resumeUntapType(state: GameState, frame: UntapTypeContinuation, response: DecisionResponse): ExecutionResult {
+        val choice = frame.remaining.first()
+        if (response !is OptionChosenResponse || response.optionIndex !in choice.types.indices) {
+            return ExecutionResult.error(state, "Choose an available permanent type")
+        }
+        val type = choice.types[response.optionIndex]
+        val projected = state.projectedState
+        val blocked = choice.matching.filterNotTo(hashSetOf()) { projected.hasType(it, type.name) }
+        return finishUntap(state, frame.untappingTeam, frame.candidates.filterNot { it in blocked },
+            frame.remaining.drop(1), mutableListOf())
+    }
+
+    private fun finishUntap(
+        state: GameState,
+        untappingTeam: Set<EntityId>,
+        permanentsNotRestricted: List<EntityId>,
+        choices: List<UntapTypeChoice>,
+        events: MutableList<GameEvent>,
+    ): ExecutionResult {
+        val activePlayer = state.activePlayerId ?: return ExecutionResult.error(state, "No active player")
+        // A choice that can no longer hold anything back isn't worth asking about.
+        val pending = choices.filter { choice -> choice.matching.any { it in permanentsNotRestricted } }
+        if (pending.isNotEmpty()) {
+            val choice = pending.first()
+            val sourceName = state.getEntity(choice.source)?.get<CardComponent>()?.name
+            val options = choice.types.map { it.displayName }
+            return state.suspendForDecision(
+                question = { id -> ChooseOptionDecision(id, choice.player, "Choose which permanent type can untap",
+                    DecisionContext(choice.source, sourceName, DecisionPhase.STATE_BASED), options, defaultSearch = options.first()) },
+                answer = UntapTypeContinuation(pending, permanentsNotRestricted, untappingTeam),
+                events = events,
+            )
+        }
+        var newState = state
+        val projected = state.projectedState
+        val activeTeam = state.sharedTurnTeam(activePlayer).toSet()
+        val stepHappens = untappingTeam.isNotEmpty()
+
         // Freeze restrictions before the simultaneous untap: a tapped conditional source may
         // untap alongside everything else without retroactively restricting that same action.
         // A zero cap (Meekstone — "creatures with power 3 or greater don't untap") leaves the
@@ -250,7 +311,8 @@ class BeginningPhaseManager(
                 answer = UntapChoiceContinuation(
                     playerId = activePlayer,
                     allPermanentsToUntap = permanentsAfterCantUntap,
-                    untapLimits = untapLimits
+                    untapLimits = untapLimits,
+                    untappingTeam = untappingTeam
                 ),
             )
 
@@ -350,6 +412,8 @@ class BeginningPhaseManager(
             }
         }
 
+        newState = returnDuringUntap(newState, untappingTeam, events)
+
         // Remove WhileSourceTapped floating effects whose source is no longer tapped
         newState = cleanupPhaseManager.cleanupWhileSourceTappedEffects(newState)
 
@@ -410,61 +474,7 @@ class BeginningPhaseManager(
     }
 
     /**
-     * Phase in (Rule 702.26) every permanent that phased out under [activePlayer]'s
-     * control. This is a turn-based action at the start of the untap step, before
-     * untapping. Phased-in permanents keep their tapped state, counters, and
-     * attachments; phasing is not a zone change, so no triggers fire.
-     *
-     * Phased-out attachments share the controller stamped at phase-out time, so they
-     * are picked up by the same scan and phase in alongside their host.
-     *
-     * Not called while a [com.wingedsheep.sdk.scripting.CantPhaseIn] static holds: everything
-     * stays phased out and tries again at its controller's next untap step.
-     */
-    private fun phaseInPermanents(
-        state: GameState,
-        activePlayer: EntityId,
-        events: MutableList<GameEvent>
-    ): GameState {
-        val toPhaseIn = state.allBattlefieldEntities().filter { entityId ->
-            val phased = state.getEntity(entityId)?.get<PhasedOutComponent>()
-            // Permanents phased out "until source leaves" (Oubliette) don't phase in at untap —
-            // they wait for the source's leaves-battlefield trigger. A locked one waits for its
-            // PhaseInLock to be released (see PhaseInLock's variants for who releases each).
-            phased?.phasedOutByController == activePlayer &&
-                phased.phaseInOnSourceLeaves == null &&
-                phased.phaseInLock == null
-        }
-
-        var newState = state
-        for (entityId in toPhaseIn) {
-            val name = newState.getEntity(entityId)?.get<CardComponent>()?.name ?: "Permanent"
-            newState = newState.updateEntity(entityId) { it.without<PhasedOutComponent>() }
-            events.add(PhasedInEvent(entityId, name))
-        }
-        return newState
-    }
-
-    /**
-     * Perform the upkeep step.
-     * - Triggers "at the beginning of your upkeep" abilities
-     * - Players receive priority
-     */
-    fun performUpkeepStep(state: GameState): ExecutionResult {
-        val activePlayer = state.activePlayerId
-            ?: return ExecutionResult.error(state, "No active player")
-
-        // Give priority to active player
-        val newState = state.withPriority(activePlayer)
-
-        return ExecutionResult.success(
-            newState,
-            listOf(StepChangedEvent(Step.UPKEEP))
-        )
-    }
-
-    /**
-     * Add a lore counter to each Saga the active player controls (Rule 714.3c).
+     * Add a lore counter to each Saga with a chapter ability that the active player controls (CR 715.3c).
      * This is a turn-based action that happens at the beginning of precombat main phase. In a
      * shared team turn (CR 805.4) the precombat main phase belongs to both heads, so each
      * teammate's Sagas advance; outside shared team turns the team is the active player alone.
@@ -482,13 +492,15 @@ class BeginningPhaseManager(
             val container = newState.getEntity(entityId) ?: continue
             val cardComponent = container.get<CardComponent>() ?: continue
             val sagaComponent = container.get<SagaComponent>() ?: continue
+            val chapters = SagaChapters.ofSaga(newState, entityId, cardRegistry)
+            if (chapters.isEmpty()) continue
 
             // This entity is a Saga — add a lore counter and mark newly triggered chapters. The
-            // lore counter is put on by a turn-based action (CR 714.3c): a placement, so the
+            // lore counter is put on by a turn-based action (CR 715.3c): a placement, so the
             // placement replacements see it (Innkeeper's Talent), but not an effect's, so
             // Doubling Season's "if an effect would put" doesn't.
             val counters = container.get<CountersComponent>() ?: CountersComponent()
-            // CR 714.3c — the Saga's controller puts the counter on it ("whenever you put a lore
+            // CR 715.3c — the Saga's controller puts the counter on it ("whenever you put a lore
             // counter on a Saga you control" sees it).
             val placerId = projected.getController(entityId)
             val added = com.wingedsheep.engine.handlers.effects.ReplacementEffectUtils.applyCounterPlacementModifiers(
@@ -499,13 +511,10 @@ class BeginningPhaseManager(
             val newLoreCount = counters.getCount(CounterType.LORE) + added
 
             // Determine which chapters this lore counter triggers
-            val cardDef = cardRegistry.getCard(cardComponent.cardDefinitionId)
             var updatedSaga = sagaComponent
-            if (cardDef != null) {
-                for (chapter in cardDef.sagaChapters) {
-                    if (newLoreCount >= chapter.chapter && chapter.chapter !in sagaComponent.triggeredChapters) {
-                        updatedSaga = updatedSaga.withChapterTriggered(chapter.chapter)
-                    }
+            for (chapter in chapters) {
+                if (newLoreCount >= chapter.chapter && chapter.chapter !in sagaComponent.triggeredChapters) {
+                    updatedSaga = updatedSaga.withChapterTriggered(chapter.chapter)
                 }
             }
 
@@ -562,7 +571,9 @@ class BeginningPhaseManager(
         StatePredicate.HasManaAbility, is StatePredicate.HasActivatedAbilities -> predicateEvaluator.matchesStatePredicate(state, entityId, predicate, projected = projected)
         StatePredicate.SharesNameWithSpellCastThisTurn -> false
         StatePredicate.PutIntoGraveyardThisTurn -> false
+        StatePredicate.PutIntoGraveyardFromLibraryThisTurn -> false
         StatePredicate.MilledThisTurn -> false
+        StatePredicate.SurveilledThisTurn -> false
         StatePredicate.DiscardedThisTurn -> false
         StatePredicate.PutIntoGraveyardThisCombat -> false
         // Hand-only predicate; untap candidates are battlefield permanents.
@@ -574,6 +585,7 @@ class BeginningPhaseManager(
         is StatePredicate.IsBlockingEntity -> false
         is StatePredicate.IsPairedWith -> false
         // Reference-relative identity; untap filtering carries no references.
+        is StatePredicate.InStoredCollection -> false
         is StatePredicate.IsEntity -> false
         // Untap candidates are battlefield permanents, so back face up is the whole CR 701.27g test.
         StatePredicate.IsTransformed ->
@@ -612,6 +624,7 @@ class BeginningPhaseManager(
         // "untap each creature that became tapped for the first time this turn" filter that matched
         // everything would untap the whole board.
         StatePredicate.BecameTappedOnlyOnceThisTurn -> false
+        is StatePredicate.CanReceiveCounter -> projected.canReceiveCounters(entityId, predicate.counterType)
         is StatePredicate.HasCounter -> {
             val countersComponent = container.get<CountersComponent>()
             countersComponent != null && countersComponent.getCount(predicate.counterType) >= predicate.minCount
@@ -659,6 +672,8 @@ class BeginningPhaseManager(
         StatePredicate.IsPrepared,
         StatePredicate.IsAttacking,
         StatePredicate.IsAttackingAlone,
+        StatePredicate.AttackingOrBlockingAlone,
+        StatePredicate.IsAttackingAnOpponentOrTheirPlaneswalkers,
         StatePredicate.IsAttackingAnOpponent,
         StatePredicate.IsAttackingABattle,
         StatePredicate.IsAttackingYouOrYourPlaneswalkers,
@@ -673,6 +688,7 @@ class BeginningPhaseManager(
         StatePredicate.IsBlockingIterationEntity,
         StatePredicate.CreatedBySource,
         is StatePredicate.EnteredThisTurn,
+        StatePredicate.EnteredSinceYourLastTurnEnded,
         StatePredicate.ActivatedThisTurn,
         is StatePredicate.WasDealtDamageThisTurn,
         StatePredicate.DealtCombatDamageToSourceControllerThisTurn,
@@ -682,15 +698,19 @@ class BeginningPhaseManager(
         is StatePredicate.WasDealtDamageThisTurnBy,
         StatePredicate.DealtDamageToSourceControllerThisTurn,
         StatePredicate.AttackedThisTurn,
+        StatePredicate.AttackedYouThisTurn,
         StatePredicate.AttackedABattleThisTurn,
         StatePredicate.CouldNotHaveAttackedThisTurn,
+        StatePredicate.FoughtThisTurn,
+        StatePredicate.TurnedFaceUpThisTurn,
         StatePredicate.AttackedLastTurn,
         StatePredicate.AttackedThisCombat,
         StatePredicate.BlockedThisCombat,
+        is StatePredicate.CombatSinceYourLastUpkeep,
         StatePredicate.BlockedThisTurn,
         StatePredicate.IsFaceDown,
         StatePredicate.IsFaceUp,
-        StatePredicate.HasMorphAbility,
+        StatePredicate.HasMorphAbility, StatePredicate.HasDoctorsCompanion,
         StatePredicate.HasDisguiseAbility,
         StatePredicate.IsRingBearer,
         StatePredicate.HasAnyCounter,
@@ -703,6 +723,7 @@ class BeginningPhaseManager(
         StatePredicate.IsModified,
         StatePredicate.IsSaddled,
         StatePredicate.IsSuspected,
+        StatePredicate.IsGoaded,
         StatePredicate.HasLockedDoor,
         StatePredicate.CrewedOrSaddledSourceThisTurn,
         StatePredicate.CrewedOrSaddledBySourceThisTurn,
@@ -717,7 +738,7 @@ class BeginningPhaseManager(
         StatePredicate.ExiledByYou,
         StatePredicate.WasCastForWarp -> true
         is StatePredicate.WasCast -> true
-        StatePredicate.HasSingleTarget -> true
+        StatePredicate.HasSingleTarget, StatePredicate.HasTargets -> true
         is StatePredicate.AttachedToCardType -> true
         is StatePredicate.AttachedTo -> true
         is StatePredicate.HasAttached -> true

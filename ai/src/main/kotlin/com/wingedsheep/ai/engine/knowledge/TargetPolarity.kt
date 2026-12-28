@@ -1,5 +1,39 @@
 package com.wingedsheep.ai.engine.knowledge
 
+import com.wingedsheep.sdk.scripting.CantBeBlockedIfDefenderControls
+import com.wingedsheep.sdk.scripting.CantAttackYou
+import com.wingedsheep.sdk.scripting.effects.BecomeArtifactEffect
+import com.wingedsheep.sdk.scripting.effects.ConniveEffect
+import com.wingedsheep.sdk.scripting.effects.CopyCollectionIntoCollectionEffect
+import com.wingedsheep.sdk.scripting.effects.GrantSuspendEffect
+import com.wingedsheep.sdk.scripting.effects.ShufflePileEffect
+import com.wingedsheep.sdk.scripting.EntersWithCounters
+import com.wingedsheep.sdk.scripting.EntersWithDynamicCounters
+import com.wingedsheep.sdk.scripting.effects.BecomeAuraEffect
+import com.wingedsheep.sdk.scripting.Goaded
+import com.wingedsheep.sdk.scripting.conditions.AllConditions
+import com.wingedsheep.sdk.scripting.conditions.Exists
+import com.wingedsheep.sdk.scripting.conditions.PlayerIs
+import com.wingedsheep.sdk.scripting.effects.AddManaEffect
+import com.wingedsheep.sdk.scripting.effects.AddManaEqualToManaCostEffect
+import com.wingedsheep.sdk.scripting.effects.EmitBendEventEffect
+import com.wingedsheep.sdk.scripting.effects.CopyForOtherPossibleTargetsEffect
+import com.wingedsheep.sdk.scripting.effects.GrantPlayerProtectionEffect
+import com.wingedsheep.sdk.scripting.effects.StorePlayerEffect
+import com.wingedsheep.sdk.scripting.targets.TargetChooser
+import com.wingedsheep.sdk.scripting.MustBeBlocked
+import com.wingedsheep.sdk.scripting.RemoveCardType
+import com.wingedsheep.sdk.scripting.effects.AnimateLandEffect
+import com.wingedsheep.sdk.scripting.effects.PayDynamicManaCostEffect
+import com.wingedsheep.sdk.scripting.effects.SwapBlockingAssignmentsEffect
+import com.wingedsheep.sdk.scripting.effects.ZonePlacement
+import com.wingedsheep.sdk.scripting.conditions.Compare
+import com.wingedsheep.sdk.scripting.ReplaceDamageWith
+import com.wingedsheep.sdk.scripting.effects.GrantReplacementEffectEffect
+import com.wingedsheep.sdk.scripting.effects.Gate
+import com.wingedsheep.sdk.scripting.effects.OpenLifeBidEffect
+import com.wingedsheep.sdk.scripting.effects.ChangeSpellTargetEffect
+import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.CounterType
@@ -21,11 +55,11 @@ import com.wingedsheep.sdk.scripting.CantBeBlocked
 import com.wingedsheep.sdk.scripting.CompositeStaticAbility
 import com.wingedsheep.sdk.scripting.ConditionalStaticAbility
 import com.wingedsheep.sdk.scripting.conditions.Condition
-import com.wingedsheep.sdk.scripting.conditions.EnchantedCreatureHasSubtype
 import com.wingedsheep.sdk.scripting.conditions.EntityMatches
 import com.wingedsheep.sdk.scripting.conditions.NotCondition
 import com.wingedsheep.sdk.scripting.ControlEnchantedPermanent
 import com.wingedsheep.sdk.scripting.GrantActivatedAbility
+import com.wingedsheep.sdk.scripting.GrantAdditionalTypesToGroup
 import com.wingedsheep.sdk.scripting.GrantDynamicStats
 import com.wingedsheep.sdk.scripting.GrantProtection
 import com.wingedsheep.sdk.scripting.GrantSubtype
@@ -36,15 +70,20 @@ import com.wingedsheep.sdk.scripting.GrantProtectionFromToGroup
 import com.wingedsheep.sdk.scripting.LoseAllAbilities
 import com.wingedsheep.sdk.scripting.SetEnchantedLandType
 import com.wingedsheep.sdk.scripting.SetEnchantedLandTypeFromChosen
+import com.wingedsheep.sdk.scripting.SetLandTypesForGroup
 import com.wingedsheep.sdk.scripting.CantAttack
 import com.wingedsheep.sdk.scripting.CantAttackOrBlockUnlessPay
 import com.wingedsheep.sdk.scripting.CantBlock
 import com.wingedsheep.sdk.scripting.MustAttack
+import com.wingedsheep.sdk.scripting.MustBlockEachAttacker
 import com.wingedsheep.sdk.scripting.EntersWithChoice
+import com.wingedsheep.sdk.scripting.SuppressTargetingKeywordForGroup
+import com.wingedsheep.sdk.scripting.effects.ChainCopyEffect
 import com.wingedsheep.sdk.scripting.GrantCardType
 import com.wingedsheep.sdk.scripting.GrantKeyword
 import com.wingedsheep.sdk.scripting.RemoveKeywordStatic
 import com.wingedsheep.sdk.scripting.GrantWard
+import com.wingedsheep.sdk.scripting.SetBasePowerToughnessDynamicStatic
 import com.wingedsheep.sdk.scripting.SetBasePowerToughnessStatic
 import com.wingedsheep.sdk.scripting.PlayersCantActivateAbilities
 import com.wingedsheep.sdk.scripting.PlayersCantCastSpells
@@ -55,6 +94,7 @@ import com.wingedsheep.sdk.scripting.GrantTriggeredAbility
 import com.wingedsheep.sdk.scripting.GrantStaticAbility
 import com.wingedsheep.sdk.scripting.PreventActivatedAbilities
 import com.wingedsheep.sdk.scripting.UntapSelfDuringOtherUntapSteps
+import com.wingedsheep.sdk.scripting.RedirectDamage
 import com.wingedsheep.sdk.scripting.RedirectZoneChange
 import com.wingedsheep.sdk.scripting.RedirectZoneChangeWith
 import com.wingedsheep.sdk.scripting.ReplacementEffect
@@ -62,39 +102,57 @@ import com.wingedsheep.sdk.scripting.TriggeredAbility
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.effects.BecomeCreatureEffect
 import com.wingedsheep.sdk.scripting.effects.ChangeTargetEffect
+import com.wingedsheep.sdk.scripting.effects.PutOntoBattlefieldAttachedToChosenEffect
 import com.wingedsheep.sdk.scripting.effects.ChangeTriggeringObjectTargetsEffect
 import com.wingedsheep.sdk.scripting.effects.ChooseActionEffect
+import com.wingedsheep.sdk.scripting.effects.CompositeEffect
 import com.wingedsheep.sdk.scripting.effects.ChoosePileEffect
 import com.wingedsheep.sdk.scripting.effects.Chooser
 import com.wingedsheep.sdk.scripting.effects.DrainLifeEffect
 import com.wingedsheep.sdk.scripting.effects.DrawCardsEffect
 import com.wingedsheep.sdk.scripting.effects.ForEachEffect
+import com.wingedsheep.sdk.scripting.effects.GrantCantBeBlockedExceptByEffect
 import com.wingedsheep.sdk.scripting.effects.GrantCantBeBlockedByChosenColorEffect
+import com.wingedsheep.sdk.scripting.effects.SelectTargetEffect
+import com.wingedsheep.sdk.scripting.effects.ConditionalOnCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.SelectFromCollectionEffect
+import com.wingedsheep.sdk.scripting.effects.ChooseOpponentForSourceEffect
 import com.wingedsheep.sdk.scripting.effects.SelectionMode
 import com.wingedsheep.sdk.scripting.effects.RemoveFromCombatEffect
+import com.wingedsheep.sdk.scripting.effects.ReselectAttackDefenderEffect
 import com.wingedsheep.sdk.scripting.effects.IterationSpace
 import com.wingedsheep.sdk.scripting.effects.CantCastSpellsEffect
 import com.wingedsheep.sdk.scripting.effects.ExchangeLifeAndStatEffect
 import com.wingedsheep.sdk.scripting.effects.ExchangeLifeTotalsEffect
 import com.wingedsheep.sdk.scripting.effects.SetLifeTotalEffect
+import com.wingedsheep.sdk.scripting.effects.FlipCoinEffect
 import com.wingedsheep.sdk.scripting.effects.GainLifeEffect
 import com.wingedsheep.sdk.scripting.effects.LookAtTargetHandEffect
 import com.wingedsheep.sdk.scripting.effects.LoseAllCreatureTypesEffect
+import com.wingedsheep.sdk.scripting.effects.BecomeCreatureTypeEffect
 import com.wingedsheep.sdk.scripting.effects.SetCreatureSubtypesEffect
+import com.wingedsheep.sdk.scripting.effects.SetLandTypeEffect
+import com.wingedsheep.sdk.scripting.effects.AddColorEffect
 import com.wingedsheep.sdk.scripting.effects.AddSubtypeEffect
 import com.wingedsheep.sdk.scripting.effects.AddCardTypeEffect
+import com.wingedsheep.sdk.scripting.effects.AddCreatureTypeEffect
 import com.wingedsheep.sdk.scripting.effects.ChangeColorEffect
+import com.wingedsheep.sdk.scripting.effects.ChangeColorToChosenEffect
 import com.wingedsheep.sdk.scripting.effects.SwitchPowerToughnessEffect
 import com.wingedsheep.sdk.scripting.effects.LoseGameEffect
 import com.wingedsheep.sdk.scripting.effects.LoseLifeEffect
+import com.wingedsheep.sdk.scripting.effects.AnyPlayerMayPayEffect
 import com.wingedsheep.sdk.scripting.effects.PayOrSufferEffect
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.CardsInZonesCantBeTargeted
+import com.wingedsheep.sdk.scripting.CostModification
+import com.wingedsheep.sdk.scripting.CostReductionSource
+import com.wingedsheep.sdk.scripting.ModifySpellCost
 import com.wingedsheep.sdk.scripting.StaticAbility
 import com.wingedsheep.sdk.scripting.effects.AdaptAsThoughNoCountersEffect
 import com.wingedsheep.sdk.scripting.effects.AdaptEffect
 import com.wingedsheep.sdk.scripting.effects.AddCountersEffect
+import com.wingedsheep.sdk.scripting.effects.AmplifyDamageThisTurnEffect
 import com.wingedsheep.sdk.scripting.effects.AddCountersOfChosenKindEffect
 import com.wingedsheep.sdk.scripting.effects.CounterKindSource
 import com.wingedsheep.sdk.scripting.effects.AddCountersToCollectionEffect
@@ -102,13 +160,17 @@ import com.wingedsheep.sdk.scripting.effects.AddDynamicCountersEffect
 import com.wingedsheep.sdk.scripting.effects.AttachEquipmentEffect
 import com.wingedsheep.sdk.scripting.effects.ReturnSelfToBattlefieldAttachedEffect
 import com.wingedsheep.sdk.scripting.effects.AttachTargetEquipmentToCreatureEffect
+import com.wingedsheep.sdk.scripting.effects.AttachToChosenHostEffect
+import com.wingedsheep.sdk.scripting.effects.CopyCardIntoCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.BecomePreparedEffect
+import com.wingedsheep.sdk.scripting.effects.TakeDesignationEffect
 import com.wingedsheep.sdk.scripting.effects.TakeExtraTurnEffect
 import com.wingedsheep.sdk.scripting.effects.UnattachEquipmentEffect
 import com.wingedsheep.sdk.scripting.effects.UnprepareEffect
 import com.wingedsheep.sdk.scripting.effects.CantBeRegeneratedEffect
 import com.wingedsheep.sdk.scripting.effects.CantAttackEffect
 import com.wingedsheep.sdk.scripting.effects.CantBlockEffect
+import com.wingedsheep.sdk.scripting.effects.CantBlockGroupEffect
 import com.wingedsheep.sdk.scripting.effects.CanAttackDespiteDefenderThisTurnEffect
 import com.wingedsheep.sdk.scripting.effects.CopyTargetSpellEffect
 import com.wingedsheep.sdk.scripting.effects.CopyTargetSpellOrAbilityEffect
@@ -125,6 +187,7 @@ import com.wingedsheep.sdk.scripting.TriggerBinding
 import com.wingedsheep.sdk.scripting.events.Recipient
 import com.wingedsheep.sdk.scripting.events.DamageType
 import com.wingedsheep.sdk.scripting.effects.ReflexiveTriggerEffect
+import com.wingedsheep.sdk.scripting.effects.ReplaceNextDrawWithEffect
 import com.wingedsheep.sdk.scripting.effects.CounterTargetSource
 import com.wingedsheep.sdk.scripting.effects.CreateAuraTokenEffect
 import com.wingedsheep.sdk.scripting.effects.ChangeWordInTextEffect
@@ -151,13 +214,17 @@ import com.wingedsheep.sdk.scripting.effects.GrantHexproofFromChosenColorEffect
 import com.wingedsheep.sdk.scripting.effects.GrantKeywordEffect
 import com.wingedsheep.sdk.scripting.effects.LockPlayerCountersEffect
 import com.wingedsheep.sdk.scripting.effects.GrantProtectionFromChosenColorEffect
+import com.wingedsheep.sdk.scripting.effects.GrantProtectionFromColorlessOrChosenColorEffect
 import com.wingedsheep.sdk.scripting.effects.HijackNextTurnEffect
 import com.wingedsheep.sdk.scripting.effects.GrantStaticAbilityEffect
 import com.wingedsheep.sdk.scripting.effects.GrantFlashbackEffect
 import com.wingedsheep.sdk.scripting.effects.GrantActivatedAbilityEffect
 import com.wingedsheep.sdk.scripting.effects.GrantTriggeredAbilityEffect
 import com.wingedsheep.sdk.scripting.effects.MarkExileOnDeathEffect
+import com.wingedsheep.sdk.scripting.effects.BecomeBlockedEffect
+import com.wingedsheep.sdk.scripting.effects.BecomeBlockingEffect
 import com.wingedsheep.sdk.scripting.effects.MustBeBlockedEffect
+import com.wingedsheep.sdk.scripting.effects.GoadEffect
 import com.wingedsheep.sdk.scripting.effects.MarkMustAttackEffect
 import com.wingedsheep.sdk.scripting.effects.MustAttackGroupEffect
 import com.wingedsheep.sdk.scripting.effects.MarkMustBlockEffect
@@ -174,7 +241,7 @@ import com.wingedsheep.sdk.scripting.effects.GatedEffect
 import com.wingedsheep.sdk.scripting.effects.ForceSacrificeEffect
 import com.wingedsheep.sdk.scripting.effects.SacrificeTargetEffect
 import com.wingedsheep.sdk.scripting.effects.MoveAllCountersEffect
-import com.wingedsheep.sdk.scripting.effects.MoveAllLastKnownCountersEffect
+import com.wingedsheep.sdk.scripting.effects.PutSameCountersEffect
 import com.wingedsheep.sdk.scripting.effects.MoveCountersEachKindMissingEffect
 import com.wingedsheep.sdk.scripting.effects.MoveChosenCountersToTargetEffect
 import com.wingedsheep.sdk.scripting.effects.MoveCountersEffect
@@ -183,18 +250,21 @@ import com.wingedsheep.sdk.scripting.effects.PutOnLibraryPositionOfChoiceEffect
 import com.wingedsheep.sdk.scripting.effects.ReturnSpellOrPermanentToOwnersHandEffect
 import com.wingedsheep.sdk.scripting.effects.ReturnSpellToOwnersHandEffect
 import com.wingedsheep.sdk.scripting.effects.RemoveAllAbilitiesEffect
+import com.wingedsheep.sdk.scripting.effects.RemoveKeywordEffect
 import com.wingedsheep.sdk.scripting.effects.RemoveAllCountersEffect
 import com.wingedsheep.sdk.scripting.effects.RemoveAnyNumberOfCountersEffect
 import com.wingedsheep.sdk.scripting.effects.RemoveAllCountersOfTypeEffect
 import com.wingedsheep.sdk.scripting.effects.RemoveCountersEffect
 import com.wingedsheep.sdk.scripting.effects.MoveUntilSourceLeavesEffect
 import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.effects.PhaseOutEffect
 import com.wingedsheep.sdk.scripting.effects.PreventDamageEffect
 import com.wingedsheep.sdk.scripting.effects.PreventionSourceFilter
 import com.wingedsheep.sdk.scripting.effects.ProliferateEffect
 import com.wingedsheep.sdk.scripting.effects.PreventionDirection
 import com.wingedsheep.sdk.scripting.effects.HealDamageEffect
 import com.wingedsheep.sdk.scripting.effects.RegenerateEffect
+import com.wingedsheep.sdk.scripting.effects.ShuffleLibraryEffect
 import com.wingedsheep.sdk.scripting.effects.RedirectDamageFromChosenSourceEffect
 import com.wingedsheep.sdk.scripting.effects.RedirectNextDamageEffect
 import com.wingedsheep.sdk.scripting.effects.TapUntapCollectionEffect
@@ -212,6 +282,7 @@ import com.wingedsheep.sdk.scripting.effects.CardDestination
 import com.wingedsheep.sdk.scripting.effects.MoveCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.SecretChoiceEffect
 import com.wingedsheep.sdk.scripting.effects.MoveType
+import com.wingedsheep.sdk.scripting.effects.RevealCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.RevealHandEffect
 import com.wingedsheep.sdk.scripting.filters.unified.Scope
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
@@ -221,7 +292,9 @@ import com.wingedsheep.sdk.scripting.targets.TargetPlayer
 import com.wingedsheep.sdk.scripting.targets.TargetOpponent
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.targets.TargetSpellOrPermanent
+import com.wingedsheep.sdk.scripting.values.Aggregation
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
+import com.wingedsheep.sdk.scripting.values.EntityNumericProperty
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -262,12 +335,23 @@ enum class TargetPolarity {
  * An Aura whose gift or curse turns on what it enchants — the creature type (Sea Legs' "+0/+2 as
  * long as it's a Pirate. Otherwise, it gets -2/-0", Gift of Fangs' Vampire, Bonds of Faith's Human)
  * or the card type (Armament of Nyx's "double strike as long as it's an enchantment. Otherwise,
- * prevent all damage that would be dealt by enchanted creature").
+ * prevent all damage that would be dealt by enchanted creature") or its color (Serra's Boon's "+1/+2 as
+ * long as it's white. Otherwise, it gets -2/-1").
  * Its enchant slot is [TargetPolarity.FLEXIBLE] as a whole, but each candidate has one side:
  * [whenIs] for a creature that has [trait], [otherwise] for one that doesn't.
  */
 data class HostSplit(val trait: HostTrait, val whenIs: TargetPolarity, val otherwise: TargetPolarity) {
     fun polarityFor(hostHasTrait: Boolean): TargetPolarity = if (hostHasTrait) whenIs else otherwise
+}
+
+/**
+ * Which hosts an Aura that raises a body on its host ([TargetPolarityAnalyzer.animatesHost]) does
+ * something for. Animate Artifact's "as long as enchanted artifact isn't a creature" [skipsCreatures],
+ * and a body "equal to its mana value" ([sizedByManaValue]) kills a host with mana value 0.
+ */
+data class HostAnimation(val skipsCreatures: Boolean, val sizedByManaValue: Boolean) {
+    fun raisesBody(projected: ProjectedState, entityId: EntityId, manaValue: Int): Boolean =
+        !(skipsCreatures && projected.isCreature(entityId)) && !(sizedByManaValue && manaValue == 0)
 }
 
 /** What a [HostSplit] asks of a candidate host, read off its projected characteristics. */
@@ -282,6 +366,11 @@ sealed interface HostTrait {
     /** "As long as it's an enchantment" — [type] as [ProjectedState.hasType] spells it ("ENCHANTMENT"). */
     data class CardType(val type: String) : HostTrait {
         override fun of(projected: ProjectedState, entityId: EntityId) = projected.hasType(entityId, type)
+    }
+
+    /** "As long as it's white." */
+    data class Colored(val color: Color) : HostTrait {
+        override fun of(projected: ProjectedState, entityId: EntityId) = projected.hasColor(entityId, color)
     }
 }
 
@@ -309,7 +398,8 @@ sealed interface HostTrait {
  *
  * An Aura's target is the creature it will enchant, and what it does to that creature lives in its
  * static abilities (scoped to [Scope.AttachedTo]) and in triggers aimed at
- * [EffectTarget.EnchantedCreature] — Blossombind's "tap enchanted creature". Those are read the
+ * [EffectTarget.EnchantedCreature] — Blossombind's "tap enchanted creature" — or at the "it" of a
+ * trigger about that creature. Those are read the
  * same way and combined the same way. Land Auras count too: Overgrowth's "whenever enchanted land
  * is tapped for mana, its controller adds an additional {G}{G}" is ramp for whoever's land it
  * enchants. "Enchant creature or Vehicle" Auras name their host as [EffectTarget.EnchantedPermanent]
@@ -376,6 +466,7 @@ object TargetPolarityAnalyzer {
             val script = card.script
             val aura = script.auraTarget
             when {
+                copiesEnchantedGraveyardCard(card) -> listOf(TargetPolarity.BENEFICIAL)
                 aura != null && script.targetRequirements.isEmpty() -> listOf(attachmentPolarity(card, definitions))
                 script.targetRequirements.isNotEmpty() ->
                     forRequirements(script.spellEffect, script.targetRequirements, definitions)
@@ -464,7 +555,9 @@ object TargetPolarityAnalyzer {
      */
     fun takenSlots(effect: Effect?, requirements: List<TargetRequirement>): Set<Int> {
         if (effect == null || requirements.isEmpty()) return emptySet()
-        if (CardIntentAnalyzer.reanimatesChosenGraveyardTargets(effect, requirements)) {
+        if (CardIntentAnalyzer.reanimatesChosenGraveyardTargets(effect, requirements) ||
+            CardIntentAnalyzer.takesGraveyardTargetsFaceDown(effect, requirements)
+        ) {
             return requirements.indices.filterTo(HashSet()) { !ownGraveyardOnly(objectFilter(requirements[it])) }
         }
         // A card we cast out of a graveyard is ours on the stack and on the battlefield (Tinybones).
@@ -477,14 +570,29 @@ object TargetPolarityAnalyzer {
             val slot = slotOf(move.target, requirements) ?: return@mapNotNullTo null
             val filter = objectFilter(requirements[slot])
             val fromGraveyard = move.fromZone == Zone.GRAVEYARD || (move.fromZone == null && filter?.zone == Zone.GRAVEYARD)
-            slot.takeIf { fromGraveyard && !ownGraveyardOnly(filter) }
+            slot.takeIf { (fromGraveyard || takesExiledCard(move, requirements)) && !ownGraveyardOnly(filter) }
         }
     }
 
     /** [takenSlots] of [card] cast as a spell; empty for a card with faces, as [forSpell] is. */
     fun takenSlotsForSpell(card: CardDefinition): Set<Int> =
         if (card.cardFaces.isNotEmpty()) emptySet()
+        else if (copiesEnchantedGraveyardCard(card)) setOf(0)
         else takenSlots(card.script.spellEffect, card.script.targetRequirements)
+
+    /**
+     * Whether [card] is an Aura on a card in a graveyard whose trigger copies that card for us to cast
+     * (Spellweaver Volute). The copy is ours whoever owns the card, so the enchant slot wants the best
+     * card in any graveyard, as a [takenSlots] slot does.
+     */
+    private fun copiesEnchantedGraveyardCard(card: CardDefinition): Boolean {
+        val script = card.script
+        val host = script.auraTarget?.let(::objectFilter) ?: return false
+        return host.zone == Zone.GRAVEYARD && script.targetRequirements.isEmpty() &&
+            script.triggeredAbilities.any { trigger ->
+                EffectWalker.leaves(trigger.effect).any { it is CopyCardIntoCollectionEffect && it.source in HOST_TARGETS }
+            }
+    }
 
     internal fun objectFilter(requirement: TargetRequirement) =
         (((requirement as? TargetOther)?.baseRequirement ?: requirement) as? TargetObject)?.filter
@@ -503,23 +611,30 @@ object TargetPolarityAnalyzer {
      * Like [CardIntentAnalyzer.reanimatesChosenGraveyardTargets], a cast of only a selected or
      * filtered part of the chosen cards still reads every graveyard slot: each is a card we may cast.
      */
-    internal fun castGraveyardSlots(effect: Effect, requirements: List<TargetRequirement>): List<Int> {
+    internal fun castGraveyardSlots(
+        effect: Effect,
+        requirements: List<TargetRequirement>,
+        includeCopies: Boolean = false,
+    ): List<Int> {
         val slots = objectSlots(requirements)
         if (slots.isEmpty() || slots.any { objectFilter(requirements[it])?.zone != Zone.GRAVEYARD }) return emptyList()
         // The cast is often the action of its own "if you do" (Ogre Battlecaster), which the plain walk stops at.
         val leaves = CardIntentAnalyzer.gateInteriorLeaves(effect)
-        val chosen = allChosenTargets(effect).toMutableSet()
-        if (chosen.isEmpty()) return emptyList()
-        do {
-            val before = chosen.size
-            for (leaf in leaves) chosen += CardIntentAnalyzer.derivedCollections(leaf, chosen)
-        } while (chosen.size != before)
-        val casts = leaves.any { leaf ->
-            (leaf is CastFromCollectionWithoutPayingCostEffect && leaf.from in chosen) ||
-                (leaf is CastAnyNumberFromCollectionWithoutPayingCostEffect && leaf.from in chosen) ||
-                (leaf is GrantMayPlayFromExileEffect && !leaf.ownerControls && leaf.from in chosen)
+        fun casts(seeds: MutableSet<String>): Boolean {
+            if (seeds.isEmpty()) return false
+            val chosen = CardIntentAnalyzer.expandDerivedCollections(leaves, seeds, includeCopies)
+            return leaves.any { leaf ->
+                (leaf is CastFromCollectionWithoutPayingCostEffect && leaf.from in chosen) ||
+                    (leaf is CastAnyNumberFromCollectionWithoutPayingCostEffect && leaf.from in chosen) ||
+                    (leaf is GrantMayPlayFromExileEffect && !leaf.ownerControls && leaf.from in chosen)
+            }
         }
-        return if (casts) slots else emptyList()
+        if (casts(allChosenTargets(effect).toMutableSet())) return slots
+        // A gather can instead name a single target. Only that slot gets the permission.
+        return leaves.filterIsInstance<GatherCardsEffect>().mapNotNull { gather ->
+            val entity = (gather.source as? CardSource.Entity)?.entity ?: return@mapNotNull null
+            slotOf(entity, requirements)?.takeIf { it in slots && casts(hashSetOf(gather.storeAs)) }
+        }.distinct()
     }
 
     /**
@@ -538,6 +653,25 @@ object TargetPolarityAnalyzer {
         if (requirements.isEmpty()) return emptyList()
         if (effect == null) return requirements.map { TargetPolarity.UNKNOWN }
         val perSlot = List(requirements.size) { mutableListOf<TargetPolarity>() }
+        // A haunted creature on either side can supply the death trigger.
+        EffectWalker.hauntHost(effect)?.let { host ->
+            slotOf(host, requirements)?.let { perSlot[it] += TargetPolarity.FLEXIBLE }
+        }
+        // A tutor for a namesake uses the target as a reference, without changing it.
+        for (gather in EffectWalker.leaves(effect).filterIsInstance<GatherCardsEffect>()) {
+            val library = gather.source as? CardSource.FromZone ?: continue
+            if (library.zone != Zone.LIBRARY) continue
+            for (same in library.filter.cardPredicates.filterIsInstance<CardPredicate.SharesNameWith>()) {
+                slotOf(same.entity, requirements)?.let { perSlot[it] += TargetPolarity.FLEXIBLE }
+            }
+        }
+        // The normal leaf walk opens optional branches and loses who was offered
+        // the choice. Soul Echo names an opponent only to choose a replacement.
+        if (effect is GatedEffect) {
+            replacementDecider(effect)?.let { slotOf(it, requirements) }
+                ?.takeIf { requirements[it] is TargetOpponent }
+                ?.let { perSlot[it] += TargetPolarity.FLEXIBLE }
+        }
         val recursions = mutableSetOf<Int>()
         val stored = storedAmounts(effect)
         val blinks = EffectWalker.blinkMoves(effect) + EffectWalker.delayedBlinks(targetLeaves(effect))
@@ -561,6 +695,17 @@ object TargetPolarityAnalyzer {
                         // the sequence makes the whole sequence's untap and haste part of it.
                         stolen += part.effects.filterIsInstance<GainControlEffect>().map { it.target }
                         part.effects.forEach(::visit)
+                        // "You may untap ... and gain control of it. That creature gains haste."
+                        // We choose whether to take the creature after targeting. Aim the haste at
+                        // the same theft target without carrying control into unrelated branches.
+                        val choice = part.effects.firstOrNull() as? GatedEffect
+                        val haste = part.effects.getOrNull(1) as? GrantKeywordEffect
+                        if (choice?.gate is Gate.MayDecide && choice.decisionMaker == null &&
+                            choice.otherwise == null && haste?.keyword == Keyword.HASTE.name &&
+                            (choice.then as? CompositeEffect)?.effects.orEmpty().any {
+                                it is GainControlEffect && it.target == haste.target
+                            }
+                        ) gifts += haste
                     }
                     is GainControlEffect -> stolen += part.target
                     is TapUntapEffect -> if (!part.tap && part.target in stolen) gifts += part else stolen.clear()
@@ -575,7 +720,11 @@ object TargetPolarityAnalyzer {
                     // grows the creature we took is ours to attack with, part of the theft.
                     is AddCountersEffect ->
                         if (part.target in stolen && counterPolarity(part.counterType) == TargetPolarity.BENEFICIAL) gifts += part
-                        else stolen.clear()
+                        // A marker for a later theft still leaves this creature under our control
+                        // for any following haste grant. Keep the marker's own harmful reading.
+                        else if (part.target !in stolen || markerCounterPolarity(source, part.counterType, definitions) != TargetPolarity.HARMFUL) {
+                            stolen.clear()
+                        }
                     // "You may attach an Equipment you control to that creature" (Unexpected Request):
                     // the Equipment rides the stolen creature into the attack, part of the theft.
                     // "If that artifact is an Equipment, attach it to this creature" (Thieving
@@ -617,17 +766,18 @@ object TargetPolarityAnalyzer {
         // base P/T or keyword the target keeps while it bears the counter ("put a feather counter on
         // target creature … that creature has base power and toughness 3/1 and has flying for as long
         // as it has a feather counter on it", Aven Mimeomancer): what the counter leases reads the slot.
-        val leases = targetLeaves(effect).mapNotNullTo(HashSet()) { leaf ->
-            val (duration, leased) = when (leaf) {
-                is BecomeCreatureEffect -> leaf.duration to leaf.target
-                is SetBaseStatsEffect -> leaf.duration to leaf.target
-                is GrantKeywordEffect -> leaf.duration to leaf.target
-                else -> return@mapNotNullTo null
-            }
-            (duration as? Duration.WhileAffectedHasCounter)?.let { it.counterType to leased }
-        }
+        val leases = counterLeases(effect)
+        // "Target creature … can block any number of creatures this turn. It blocks each attacking
+        // creature this turn if able" (Blaze of Glory): the extra blocks only widen the forced one. Our
+        // attack drags their creature into every fight, their attack runs into our wall: either side.
+        val forcedIntoEveryBlock = targetLeaves(effect).filterIsInstance<GrantStaticAbilityEffect>()
+            .filter { it.ability is MustBlockEachAttacker }.mapTo(HashSet()) { it.target }
         for (leaf in targetLeaves(effect)) {
             if (blinks.any { it === leaf }) continue
+            if (leaf is GrantStaticAbilityEffect && leaf.target in forcedIntoEveryBlock) {
+                slotOf(leaf.target, requirements)?.let { perSlot[it] += TargetPolarity.FLEXIBLE }
+                continue
+            }
             if (leaf is AddCountersEffect && (leaf.counterType to leaf.target) in leases) continue
             if (leaf is GrantKeywordEffect && leaf.keyword == Keyword.REACH.name && leaf.target in forcedBlockers) continue
             if (leaf is TapUntapEffect && !leaf.tap && leaf.target in forcedBlockers) continue
@@ -651,6 +801,22 @@ object TargetPolarityAnalyzer {
             // reading and the rest are left to their other steps.
             if (leaf is ForEachEffect && leaf.space == IterationSpace.Targets) {
                 if (requirements.size == 1) {
+                    // A one-way offer to advance any of our Sagas benefits the ones we pick.
+                    // Lore in general is not a buff: removing it can repeat a chapter too.
+                    val counters = leaf.body as? AddCountersEffect
+                    if (counters?.counterType == CounterType.LORE &&
+                        counters.target == EffectTarget.ContextTarget(0) && isOwnSide(requirements.single())
+                    ) {
+                        perSlot[0] += TargetPolarity.BENEFICIAL
+                        continue
+                    }
+                    // A return blow from each creature we just damaged is part of the fight.
+                    // It doesn't make those creatures desirable sources on our own side.
+                    if (targetLeaves(effect).any { it is DividedDamageEffect } &&
+                        (targetLeaves(leaf.body).singleOrNull() as? DealDamageEffect)?.let {
+                            it.target == EffectTarget.Self && it.damageSource == EffectTarget.ContextTarget(0)
+                        } == true
+                    ) continue
                     // A bounce can save our creature from removal even when the spell can
                     // choose several targets. Preserve the body's either-way reading so target
                     // simulation can compare rescue against offensive tempo.
@@ -667,6 +833,25 @@ object TargetPolarityAnalyzer {
             // their library … if they didn't, they put it on the bottom") is their call, so neither
             // branch alone is what the card does to a slot. What both branches do to it happens
             // either way, so a slot both read the same way reads that way.
+            if (leaf is OpenLifeBidEffect && leaf.onWin is GainControlEffect) {
+                // Start an auction on someone else's creature. We might not win it.
+                slotOf((leaf.onWin as GainControlEffect).target, requirements)?.let { perSlot[it] += TargetPolarity.HARMFUL }
+            }
+            // A step trigger can retain a spell or ability's original target until it destroys it.
+            if (leaf is CreateDelayedTriggerEffect && leaf.step != null && leaf.trigger == null && leaf == effect) {
+                val destroy = leaf.effect as? MoveToZoneEffect
+                if (destroy != null && destroy.byDestruction) {
+                    slotOf(destroy.target, requirements)?.let { perSlot[it] += TargetPolarity.HARMFUL }
+                }
+            }
+            if (leaf is CreateDelayedTriggerEffect && leaf.effect is DrawCardsEffect) {
+                slotOf((leaf.effect as DrawCardsEffect).target, requirements)?.let { perSlot[it] += TargetPolarity.BENEFICIAL }
+            }
+            if (leaf is GatedEffect && leaf.gate is Gate.DoAction) {
+                exilePriceTarget((leaf.gate as Gate.DoAction).action)?.let { slotOf(it, requirements) }?.let { slot ->
+                    perSlot[slot] += if (isOwnSide(requirements[slot])) TargetPolarity.FLEXIBLE else TargetPolarity.HARMFUL
+                }
+            }
             if (leaf is GatedEffect && leaf.decisionMaker != null) {
                 val otherwise = leaf.otherwise ?: continue
                 val taken = forRequirements(leaf.then, requirements, definitions, source)
@@ -676,7 +861,20 @@ object TargetPolarityAnalyzer {
                 // (Combustible Gearhulk, Risk Factor, Palantír of Orthanc) — has one branch about
                 // that player and one about us. The branch that says nothing of the slot is the
                 // price they let us have, so the slot reads as the branch that does.
-                val decider = leaf.decisionMaker?.let { slotOf(it, requirements) }
+                // The controller of a targeted spell can make the same bargain (Brazen Bluff).
+                val decider = when (leaf.decisionMaker) {
+                    EffectTarget.TargetController ->
+                        requirements.indices.singleOrNull { objectFilter(requirements[it])?.zone == Zone.STACK }
+                    // The active player can buy off an effect on the creature they control (Arcum's Whistle).
+                    EffectTarget.PlayerRef(Player.ActivePlayer) -> requirements.indices.singleOrNull {
+                        objectFilter(requirements[it])?.baseFilter?.controllerPredicate == ControllerPredicate.ControlledByActivePlayer
+                    }
+                    // A permanent's controller may take damage to save that permanent (Dwarven Driller).
+                    // The choice belongs to the slot named by ControllerOf, even when it isn't slot zero.
+                    is EffectTarget.PlayerRef -> ((leaf.decisionMaker as EffectTarget.PlayerRef).player as? Player.ControllerOf)
+                        ?.let { slotOf(it.entity, requirements) }
+                    else -> leaf.decisionMaker?.let { slotOf(it, requirements) }
+                }
                 for (slot in requirements.indices) {
                     val reading = taken[slot]
                     if (reading != TargetPolarity.UNKNOWN && reading == declined[slot]) perSlot[slot] += reading
@@ -689,13 +887,60 @@ object TargetPolarityAnalyzer {
             // "… to each of X target creatures" (Spinning Wheel Kick) visits one declaration's
             // targets as `IterationEntity`; the body's other references keep their own slots.
             val space = (leaf as? ForEachEffect)?.space
+            // "Counter target spell unless its controller pays {1} and 1 life" (Mundungu): asked of the
+            // spell's controller, so what happens to the target is the branch they didn't buy off.
+            if (space is IterationSpace.Players && space.players is Player.ControllerOf) {
+                // The controller of the template is the one player *not* getting a copy
+                // (Glimmervoid Basin). Choosing an opposing creature gives us its copy.
+                val body = (leaf as ForEachEffect).body
+                val copies = body as? ForEachEffect
+                val copy = copies?.body as? CreateTokenCopyOfTargetEffect
+                if (copies?.space == IterationSpace.Players(Player.EachOtherPlayer) &&
+                    copy != null && copy.controller == null && copy.target == (space.players as Player.ControllerOf).entity
+                ) {
+                    slotOf(copy.target, requirements)?.let { perSlot[it] += TargetPolarity.HARMFUL }
+                    continue
+                }
+                val offer = body as? GatedEffect
+                val unpaid = offer?.otherwise
+                if (unpaid != null && EffectWalker.payoffLeaves(offer.then).isEmpty()) {
+                    forRequirements(unpaid, requirements, definitions, source).forEachIndexed { slot, reading ->
+                        if (reading != TargetPolarity.UNKNOWN) perSlot[slot] += reading
+                    }
+                    continue
+                }
+            }
+            // "Target creature gains protection from each of the chosen colors" (Floating Shield): the
+            // body repeats per color on the same targets, so each slot reads as the body does.
+            if (space is IterationSpace.ChosenColorsOf || space is IterationSpace.ColorsOf) {
+                // Samite Elder uses our permanent only as a color reference.
+                if (space is IterationSpace.ColorsOf) {
+                    ownSideSlot(space.source, requirements)?.let { perSlot[it] += TargetPolarity.FLEXIBLE }
+                }
+                forRequirements((leaf as ForEachEffect).body, requirements, definitions, source).forEachIndexed { slot, reading ->
+                    if (reading != TargetPolarity.UNKNOWN) perSlot[slot] += reading
+                }
+                continue
+            }
             if (space is IterationSpace.TargetsOf) {
                 val iterated = requirements.indexOfFirst { it.id == space.group }
+                // A counter in a named loop acts on this group, not the spell's other targets.
+                if (iterated >= 0 && leaf.body is CounterEffect) {
+                    implicitTargetPolarity(leaf.body)?.let { perSlot[iterated] += it }
+                }
                 // "Target player shuffles up to three target cards from their graveyard into their
                 // library" (Memory's Journey, Loaming Shaman, Quandrix Command): whose graveyard is
                 // the player slot's call — our own to recycle what we want to draw again, or theirs
                 // to take back what their recursion wants. Either way, so the board decides; and
                 // the player named is the same choice.
+                // A group exiled from a graveyard (Rapid Decay) denies those cards to their owner.
+                val move = leaf.body as? MoveToZoneEffect
+                if (iterated >= 0 && move?.target == EffectTarget.IterationEntity &&
+                    move.fromZone == Zone.GRAVEYARD && move.destination == Zone.EXILE
+                ) {
+                    perSlot[iterated] += TargetPolarity.HARMFUL
+                    continue
+                }
                 val recycled = iterated.takeIf { it >= 0 }?.let { recycledGraveyardOfTargetPlayer(leaf.body, requirements, it) }
                 if (recycled != null) {
                     perSlot[iterated] += TargetPolarity.FLEXIBLE
@@ -703,6 +948,30 @@ object TargetPolarityAnalyzer {
                     continue
                 }
                 for (inner in EffectWalker.payoffLeaves(leaf.body)) {
+                    // The chosen defender receives the attacks. The attacker slot can
+                    // redirect either our own attackers or an opposing army.
+                    if (inner is ReselectAttackDefenderEffect) {
+                        inner.defender?.let { defender ->
+                            slotOf(defender, requirements)?.let { perSlot[it] += TargetPolarity.HARMFUL }
+                        }
+                    }
+                    // A group of our team's creatures can lend their power to one bite (Combo
+                    // Attack). The victim is still the separate slot named by the damage effect.
+                    if (iterated >= 0 && inner is DealDamageEffect && inner.damageSource == EffectTarget.IterationEntity) {
+                        val filter = objectFilter(requirements[iterated])
+                        if (filter != null && filter.alternatives.isEmpty() &&
+                            (isOwnSide(requirements[iterated]) ||
+                                filter.baseFilter.controllerPredicate == ControllerPredicate.Not(ControllerPredicate.ControlledByOpponent))
+                        ) biteSources += iterated
+                    }
+                    // A group of returns benefits the owner of the cards just as a single return
+                    // does. Bind the iterated card to its own requirement for the zone check.
+                    if (inner is MoveToZoneEffect && inner.target == EffectTarget.IterationEntity && iterated >= 0 &&
+                        recursionSlot(inner.copy(target = EffectTarget.ContextTarget(iterated)), requirements) != null
+                    ) {
+                        recursions += iterated
+                        continue
+                    }
                     for ((target, polarity) in classify(inner, definitions, source)) {
                         val slot = if (target == EffectTarget.IterationEntity) iterated.takeIf { it >= 0 }
                             else slotOf(target, requirements)
@@ -731,6 +1000,13 @@ object TargetPolarityAnalyzer {
             if (space is IterationSpace.Collection) {
                 val chosenTargets = space.collection in chosenTargetCollections(effect)
                 val everyTarget = space.collection in allChosenTargets(effect)
+                // "For each permanent chosen this way, its controller may exile it" (Disorienting Choice):
+                // the loop collects the ones given up, and a later step exiles them together.
+                val collected = (leaf as ForEachEffect).collectCollections.values
+                if (everyTarget && EffectWalker.leaves(effect).any {
+                        it is MoveCollectionEffect && it.from in collected &&
+                            (it.destination as? CardDestination.ToZone)?.zone == Zone.EXILE
+                    }) for (slot in permanentSlots(requirements)) perSlot[slot] += TargetPolarity.HARMFUL
                 for (inner in EffectWalker.payoffLeaves(leaf.body)) {
                     for ((target, polarity) in classify(inner, definitions, source)) {
                         slotOf(target, requirements)?.let { perSlot[it] += polarity }
@@ -740,6 +1016,16 @@ object TargetPolarityAnalyzer {
                     // the copy. Which of ours is worth turning into it — a weak body made big, not
                     // a big one made small — is the board's question, as the copy reading below
                     // makes it for a declared `affected` slot: either way.
+                    if (everyTarget && inner is BecomeBlockedEffect && inner.attacker == EffectTarget.IterationEntity) {
+                        for (slot in permanentSlots(requirements)) perSlot[slot] += TargetPolarity.HARMFUL
+                    }
+                    // A token copy of each chosen permanent values the original as a template,
+                    // just as CreateTokenCopyOfTargetEffect on a declared slot does.
+                    if (everyTarget && inner is CreateTokenCopyOfTargetEffect &&
+                        inner.controller == null && inner.target == EffectTarget.IterationEntity
+                    ) {
+                        for (slot in permanentSlots(requirements)) perSlot[slot] += TargetPolarity.FLEXIBLE
+                    }
                     if (everyTarget && inner is EachPermanentBecomesCopyOfTargetEffect && inner.affected == EffectTarget.IterationEntity) {
                         for (slot in permanentSlots(requirements)) perSlot[slot] += TargetPolarity.FLEXIBLE
                     }
@@ -758,8 +1044,32 @@ object TargetPolarityAnalyzer {
             // for `IterationEntity`, but the victim its body bites is still the slot it names.
             if (space is IterationSpace.Group) {
                 val groupOwner = groupOwnerSlot(space, requirements)
+                // The target and its attachments form a group, but the return or removal
+                // still acts on the chosen object itself (Word of Undoing).
+                val members = namedMembers(space.filter.baseFilter, requirements)
                 for (inner in EffectWalker.payoffLeaves(leaf.body)) {
-                    for ((target, polarity) in classify(inner, definitions, source)) {
+                    // "Target creature you control deals damage to each other creature" (Waltz
+                    // of Rage). Only the first target is excluded, so only it lends power safely.
+                    if (space.filter.excludeTarget && inner is DealDamageEffect &&
+                        inner.target == EffectTarget.IterationEntity && biteSourceSlot(inner, requirements) == 0
+                    ) biteSources += 0
+                    // Returning a player's commanders to the command zone removes them from that player's board.
+                    // A bare move to the command zone says nothing about the origin or the card.
+                    val readings = if (inner is MoveToZoneEffect && inner.target == EffectTarget.IterationEntity &&
+                        inner.destination == Zone.COMMAND && (inner.fromZone == null || inner.fromZone == Zone.BATTLEFIELD) &&
+                        StatePredicate.IsCommander in space.filter.baseFilter.statePredicates
+                    ) listOf(inner.target to TargetPolarity.HARMFUL)
+                    // "All lands target player controls become 3/3 creatures until end of turn"
+                    // (Jolrael, Empress of Beasts): a board of bodies for that player, the group
+                    // form of the single land's animate ([animateSlots]).
+                    else if (inner is BecomeCreatureEffect && inner.target == EffectTarget.IterationEntity &&
+                        baseStatsPolarity(inner.power, inner.toughness) == null && excludesCreatures(space.filter.baseFilter)
+                    ) listOf(inner.target to TargetPolarity.BENEFICIAL)
+                    else classify(inner, definitions, source)
+                    for ((target, polarity) in readings) {
+                        if (target == EffectTarget.IterationEntity) {
+                            for (member in members) perSlot[member] += polarity
+                        }
                         val slot = if (target == EffectTarget.IterationEntity) groupOwner else slotOf(target, requirements)
                         slot?.let { perSlot[it] += polarity }
                     }
@@ -768,6 +1078,7 @@ object TargetPolarityAnalyzer {
             }
             if (leaf is GatherCardsEffect) {
                 attachmentRemovalSlot(leaf, effect, requirements)?.let { perSlot[it] += TargetPolarity.HARMFUL }
+                rehostedAttachmentSlot(leaf, effect, requirements)?.let { perSlot[it] += TargetPolarity.FLEXIBLE }
                 val top = leaf.source as? CardSource.TopOfLibrary
                 if (top != null) {
                     val slot = playerSlotOf(top.player, requirements)
@@ -808,6 +1119,7 @@ object TargetPolarityAnalyzer {
             }
             if (leaf is GatherUntilMatchEffect) {
                 val reading = libraryTopPolarity(setOf(leaf.storeMatch, leaf.storeRevealed), effect)
+                    ?: TargetPolarity.FLEXIBLE.takeIf { copiesLibraryMatch(leaf, effect) }
                 if (reading != null) playerSlotOf(leaf.player, requirements)?.let { perSlot[it] += reading }
             }
             // The muzzled player's slot reads here; the shield's own recipient (if it targets
@@ -817,12 +1129,28 @@ object TargetPolarityAnalyzer {
             // "During target opponent's next turn, creatures that player controls attack Gideon Jura
             // if able" (Gideon Jura): a group attack requirement over a target player's creatures
             // takes that player's attack choice away — the group mirror of MarkMustAttackEffect.
-            if (leaf is MustAttackGroupEffect) {
-                controllingPlayerSlot(leaf.filter.baseFilter, requirements)?.let { perSlot[it] += TargetPolarity.HARMFUL }
+            // Preventing that player's creatures from blocking also takes a combat choice away.
+            val restrictedGroup = when (leaf) {
+                is MustAttackGroupEffect -> leaf.filter
+                is CantBlockGroupEffect -> leaf.filter
+                else -> null
+            }
+            if (restrictedGroup != null) {
+                controllingPlayerSlot(restrictedGroup.baseFilter, requirements)?.let { perSlot[it] += TargetPolarity.HARMFUL }
+            }
+            val protectedCombatant = combatPartnerSweepSlot(leaf, requirements)
+            if (protectedCombatant != null) {
+                perSlot[protectedCombatant] += TargetPolarity.BENEFICIAL
+                continue
             }
             val offenceWatch = offenceWatchSlot(leaf, requirements)
             if (offenceWatch != null) {
                 perSlot[offenceWatch] += TargetPolarity.BENEFICIAL
+                continue
+            }
+            val deathWatch = deathShieldSlot(leaf, requirements)
+            if (deathWatch != null) {
+                perSlot[deathWatch] += TargetPolarity.BENEFICIAL
                 continue
             }
             val damageWatch = damageWatchSlot(leaf, requirements)
@@ -830,7 +1158,13 @@ object TargetPolarityAnalyzer {
                 perSlot[damageWatch] += TargetPolarity.FLEXIBLE
                 continue
             }
-            val measured = measuredPlayerSlots(leaf, requirements)
+            if (leaf is DealDamageEffect) {
+                // A player counted to size damage to a different target is a reference only.
+                damageCountedPlayers(leaf.amount).mapNotNull { playerSlotOf(it, requirements) }
+                    .filter { it != slotOf(leaf.target, requirements) }
+                    .forEach { perSlot[it] += TargetPolarity.FLEXIBLE }
+            }
+            val measured = measuredPlayerSlots(leaf, requirements, stored)
             if (measured.isNotEmpty()) {
                 measured.forEach { perSlot[it] += TargetPolarity.FLEXIBLE }
                 continue
@@ -865,7 +1199,11 @@ object TargetPolarityAnalyzer {
                 for ((slot, polarity) in exchange) perSlot[slot] += polarity
             } else {
                 for ((target, polarity) in classify(withStoredNumbers(withRequirementZone(leaf, requirements), stored), definitions, source)) {
-                    if (target == EffectTarget.TargetController) controllerReadings += polarity
+                    // "Target spell's controller" may name the spell through its declared binding.
+                    val controller = (target as? EffectTarget.PlayerRef)?.player as? Player.ControllerOf
+                    if (target == EffectTarget.TargetController || controller?.entity?.let { slotOf(it, requirements) } == 0) {
+                        controllerReadings += polarity
+                    }
                     val slot = slotOf(target, requirements) ?: continue
                     perSlot[slot] += polarity
                 }
@@ -873,9 +1211,36 @@ object TargetPolarityAnalyzer {
                 biteSources += damageMeasureSlots(leaf, requirements)
             }
             if (requirements.size == 1) implicitTargetPolarity(leaf)?.let { perSlot[0] += it }
+            // "Counter target spell. You may shuffle up to one target card from your graveyard into
+            // your library" (Put Away): beside other targets, a stack leaf still acts on the one
+            // slot that chooses a spell — the divided-damage leaf reads its own slots below.
+            else if (leaf !is DividedDamageEffect) implicitTargetPolarity(leaf)?.let { polarity ->
+                requirements.indices.singleOrNull { objectFilter(requirements[it])?.zone == Zone.STACK }
+                    ?.let { perSlot[it] += polarity }
+            }
             // "Untap up to two target creatures and up to two target lands" (Nissa, Genesis Mage)
             // gathers every chosen target and taps or untaps the lot: each object slot gets what the
             // single-target [TapUntapEffect] gives its one — an untap helps, a tap hurts.
+            if (leaf is TapUntapCollectionEffect) {
+                for (gather in targetLeaves(effect).filterIsInstance<GatherCardsEffect>()) {
+                    val holder = when (val source = gather.source) {
+                        is CardSource.BattlefieldMatching -> source.player
+                        is CardSource.ControlledPermanents -> source.player
+                        else -> continue
+                    }
+                    if (leaf.collectionName != gather.storeAs) continue
+                    playerSlotOf(holder, requirements)?.let {
+                        // The caster can choose either direction for this group (Turnabout).
+                        val flexible = targetLeaves(effect).filterIsInstance<TapUntapCollectionEffect>()
+                            .any { other -> other.collectionName == leaf.collectionName && other.tap != leaf.tap }
+                        perSlot[it] += when {
+                            flexible -> TargetPolarity.FLEXIBLE
+                            leaf.tap -> TargetPolarity.HARMFUL
+                            else -> TargetPolarity.BENEFICIAL
+                        }
+                    }
+                }
+            }
             if (leaf is TapUntapCollectionEffect && leaf.collectionName in allChosenTargets(effect)) {
                 val polarity = if (leaf.tap) TargetPolarity.HARMFUL else TargetPolarity.BENEFICIAL
                 for (slot in objectSlots(requirements)) perSlot[slot] += polarity
@@ -885,7 +1250,15 @@ object TargetPolarityAnalyzer {
             // them to a graveyard or exile itself, to track what left: the single-target destroy or
             // exile it is, on every permanent slot. A blink that brings them back is not this.
             if (leaf is MoveCollectionEffect && removesChosenTargets(leaf, effect)) {
-                for (slot in permanentSlots(requirements)) perSlot[slot] += TargetPolarity.HARMFUL
+                val polarity = if (remainderCounters(leaf, effect) == TargetPolarity.BENEFICIAL) {
+                    TargetPolarity.FLEXIBLE
+                } else TargetPolarity.HARMFUL
+                for (slot in permanentSlots(requirements)) perSlot[slot] += polarity
+            }
+            // "Destroy target nonland permanent and all other permanents with the same name" (Maelstrom
+            // Pulse, Sever the Bloodline) gathers the target and its namesakes in one board sweep.
+            if (leaf is MoveCollectionEffect && removesForGood(leaf, effect)) {
+                for ((slot, polarity) in sweptTargetSlots(leaf.from, effect, requirements)) perSlot[slot] += polarity
             }
             // "Exile X target cards from target player's graveyard. For each card exiled this way …"
             // (Suffer the Past) gathers its chosen graveyard cards and exiles them, to count what
@@ -897,6 +1270,15 @@ object TargetPolarityAnalyzer {
                 !CardIntentAnalyzer.usesTheExiledCard(EffectWalker.payoffLeaves(effect))
             ) {
                 for (slot in hateGraveyardSlots(requirements)) perSlot[slot] += TargetPolarity.HARMFUL
+                // "Exile X target creature cards from your graveyard. For each creature card exiled
+                // this way, create a 2/2 black Zombie" (Midnight Ritual): confined to our own
+                // graveyard, the exile is the price of what it counts — the single-card exile from
+                // our own graveyard (Patchwork Crawler) on every slot, so our worst cards pay it. A
+                // slot whose name the effect then tutors for (Secret Salvage) is our pick instead.
+                val namedTutor = namedTutorSlots(effect, requirements)
+                for (slot in ownGraveyardSlots(requirements) - namedTutor.toSet()) {
+                    perSlot[slot] += TargetPolarity.HARMFUL
+                }
             }
             // "Return any number of target nonland, nontoken permanents you control to their owners'
             // hands. Draw a card for each card returned to your hand this way" (Paradoxical Outcome)
@@ -904,10 +1286,8 @@ object TargetPolarityAnalyzer {
             // single-target bounce ([classify]'s move to hand) on every permanent slot. Even kept on
             // our own side it stays two-sided: a save and an ETB re-buy, but one paid for in tempo,
             // so which of ours are worth the card is the simulation's question, not "our best first".
-            if (leaf is MoveCollectionEffect && leaf.from in allChosenTargets(effect) &&
-                (leaf.destination as? CardDestination.ToZone)?.zone == Zone.HAND
-            ) {
-                for (slot in permanentSlots(requirements)) perSlot[slot] += TargetPolarity.FLEXIBLE
+            if (leaf is MoveCollectionEffect && (leaf.destination as? CardDestination.ToZone)?.zone == Zone.HAND) {
+                for (slot in bouncedSlots(leaf, effect, requirements)) perSlot[slot] += TargetPolarity.FLEXIBLE
             }
             // "N damage divided as you choose among …" across several requirements (the single-slot
             // case is [implicitTargetPolarity]'s): damage to every target of the requirement it is
@@ -916,10 +1296,18 @@ object TargetPolarityAnalyzer {
                 val scoped = leaf.among?.let { id -> requirements.indices.filter { requirements[it].id == id } }
                 for (slot in scoped ?: requirements.indices.toList()) perSlot[slot] += TargetPolarity.HARMFUL
             }
+            // "Prevent the next 5 damage … to any number of targets, divided as you choose" (Angel of
+            // Salvation, Remedy) names no target either: every one of them gets a shield.
+            if (leaf is PreventDamageEffect && leaf.dividedAmongTargets) {
+                requirements.indices.forEach { perSlot[it] += TargetPolarity.BENEFICIAL }
+            }
             // "Distribute N counters among …" names no target either: the counter it divides is what
             // each target gets (Biogenic Upgrade's +1/+1, Armament Corps' +1/+1 among ours).
             if (leaf is DistributeCountersAmongTargetsEffect) {
-                counterPolarity(leaf.counterType)?.let { polarity -> requirements.indices.forEach { perSlot[it] += polarity } }
+                val scoped = leaf.among?.let { id -> requirements.indices.filter { requirements[it].id == id } }
+                counterPolarity(leaf.counterType)?.let { polarity ->
+                    (scoped ?: requirements.indices.toList()).forEach { perSlot[it] += polarity }
+                }
             }
         }
         // Getting a card back is the point of a recursion slot: a finality or -1/-1 counter it
@@ -928,14 +1316,61 @@ object TargetPolarityAnalyzer {
         // the damage back to it and Burn Together sacrifices it — a price, not a free lend. An
         // unread leaf counts too: it leaves no reading in the slot, but it still names it.
         val leaves = targetLeaves(effect)
+        // Goad beside a pump or evasion can arm an opposing creature against a third player.
+        // The value of the gift and the forced attack depends on the board.
+        for (goad in leaves.filterIsInstance<com.wingedsheep.sdk.scripting.effects.GoadEffect>()) {
+            val slot = slotOf(goad.target, requirements) ?: continue
+            if (TargetPolarity.BENEFICIAL in perSlot[slot] && TargetPolarity.HARMFUL in perSlot[slot]) {
+                perSlot[slot].clear()
+                perSlot[slot] += TargetPolarity.FLEXIBLE
+            }
+        }
+        // A delayed blink can shelter our creature or remove an opponent's blocker.
+        for (target in CardIntentAnalyzer.trackedBlinkTargets(effect)) {
+            val slot = slotOf(target, requirements) ?: continue
+            if (perSlot[slot].isEmpty()) perSlot[slot] += TargetPolarity.FLEXIBLE
+        }
+        if (requirements.size == 1 && perSlot[0].isEmpty()) {
+            val filter = objectFilter(requirements.single())?.baseFilter
+            when {
+                // We can shuffle away a bad top card or disrupt an opponent's tutor.
+                leaves.singleOrNull() is ShuffleLibraryEffect && requirements.single() is TargetPlayer ->
+                    perSlot[0] += TargetPolarity.FLEXIBLE
+                requirements.single() is TargetOpponent && leaves.filterIsInstance<RegenerateEffect>().any { shield ->
+                    shield.whenRegenerated?.let { draw -> EffectWalker.payoffLeaves(draw).any { it is DrawCardsEffect } } == true
+                } -> perSlot[0] += TargetPolarity.BENEFICIAL
+                // The target supplies the opposing combat stats for a defensive adjustment.
+                filter?.statePredicates?.contains(StatePredicate.IsCombatPairedWithSource) == true &&
+                    leaves.any { it is SetBaseStatsEffect && it.target == EffectTarget.Self } ->
+                    perSlot[0] += TargetPolarity.HARMFUL
+                filter?.controllerPredicate == ControllerPredicate.OwnedByYou &&
+                    leaves.filterIsInstance<GatherCardsEffect>().any { gather ->
+                        gather.source is CardSource.AttachedTo && leaves.any { it is MoveCollectionEffect &&
+                            it.from == gather.storeAs && (it.destination as? CardDestination.ToZone)?.zone == Zone.HAND }
+                    } -> perSlot[0] += TargetPolarity.BENEFICIAL
+                CardIntentAnalyzer.recyclesChosenGraveyardTargets(effect, requirements) ->
+                    perSlot[0] += if (filter?.controllerPredicate == ControllerPredicate.OwnedByOpponent)
+                        TargetPolarity.HARMFUL else TargetPolarity.BENEFICIAL
+            }
+        }
         // "Target opponent looks at the top four cards of your library and separates them into a
         // face-down pile and a face-up pile" (Fortune's Favor, Sauron's Ransom), "target opponent
         // chooses two of those cards" (Gifts Ungiven): the slot only names who decides a split of our
         // cards ([Chooser.TargetPlayer]). The decider works against us, so it is the opponent's side
         // — and an opponent slot can't name anyone else. Only when nothing else reads the slot.
-        // A target opponent who secretly chooses a number against us (Expert-Level Safe) is the same.
+        // A target opponent who secretly chooses a number against us (Expert-Level Safe) is the same,
+        // as is one who decides a punisher gate whose branches both pay us (Covenant of Minds).
         if (perSlot[0].isEmpty() && (decidedByTargetOpponent(leaves, requirements) || secretlyChoosesAgainstUs(effect, requirements))) {
             perSlot[0] += TargetPolarity.HARMFUL
+        }
+        // A player whose board sets a subsequent group's size (Reap) is a reference,
+        // not a recipient of the returned cards. Compare the legal choices by simulation.
+        for ((index, req) in requirements.withIndex()) {
+            if (req !is TargetOpponent || req.id == null || perSlot[index].isNotEmpty()) continue
+            if (requirements.drop(index + 1).any {
+                    val count = it.dynamicMaxCount as? DynamicAmount.AggregateBattlefield
+                    (count?.player as? Player.BoundVariable)?.name == req.id
+                }) perSlot[index] += TargetPolarity.FLEXIBLE
         }
         // "Target opponent gets an emblem with 'Whenever a player draws a card, you lose 2 life'"
         // (Ob Nixilis Reignited's −8): inside an iteration over the targeted player, `you` is that
@@ -944,9 +1379,20 @@ object TargetPolarityAnalyzer {
         // reads it.
         for (each in leaves.filterIsInstance<ForEachEffect>()) {
             val players = (each.space as? IterationSpace.Players)?.players ?: continue
+            for ((slot, reading) in playerLoopReadings(players, each, leaves, requirements)) {
+                if (perSlot[slot].isEmpty()) perSlot[slot] += reading
+            }
+            // Each targeted player trades cards in hand for bodies. Either side can be
+            // useful, especially when our draw scales with the total number manifested.
+            if (players == Player.EachTargetedPlayer && CardIntentAnalyzer.manifestsFromHand(each.body)) {
+                for (slot in requirements.indices) {
+                    if (requirements[slot] is TargetPlayer && perSlot[slot].isEmpty()) perSlot[slot] += TargetPolarity.FLEXIBLE
+                }
+            }
             if (players != Player.TargetPlayer && players != Player.TargetOpponent) continue
             val slot = requirements.indices.filter { requirements[it] is TargetPlayer || requirements[it] is TargetOpponent }.singleOrNull() ?: continue
             if (perSlot[slot].isEmpty() && (CardIntentAnalyzer.visitedPlayerLosesLife(each.body) ||
+                    CardIntentAnalyzer.visitedPlayerDiscardsIndividually(each.body) ||
                     CardIntentAnalyzer.visitedPlayerArmsTheirAttackers(each.body))
             ) perSlot[slot] += TargetPolarity.HARMFUL
         }
@@ -961,11 +1407,14 @@ object TargetPolarityAnalyzer {
         ) perSlot[0] += TargetPolarity.HARMFUL
         // Graveyard cards a pipeline brings onto our battlefield, however it splits them first
         // (Boneyard Parley's piles): the best creature card in any graveyard is the one to name.
-        if (CardIntentAnalyzer.reanimatesChosenGraveyardTargets(effect, requirements)) recursions += requirements.indices
+        if (CardIntentAnalyzer.reanimatesChosenGraveyardTargets(effect, requirements) ||
+            CardIntentAnalyzer.takesGraveyardTargetsFaceDown(effect, requirements)
+        ) recursions += requirements.indices
         // Graveyard cards a pipeline exiles to use — "exile X target creature cards from your
         // graveyard; for each, create a token that's a copy of it" (Hour of Eternity): the single-card
         // exile-and-copy above (The Scarab God), as a pipeline. The best card is the one to name.
         if (CardIntentAnalyzer.exilesChosenGraveyardTargetsToUse(effect, requirements)) recursions += requirements.indices
+        if (CardIntentAnalyzer.exiledCardHitsSource(effect, requirements)) perSlot.single() += TargetPolarity.HARMFUL
         // Graveyard cards a pipeline returns to our hand (Wildest Dreams): the best card is the one to name.
         if (CardIntentAnalyzer.returnsChosenGraveyardTargetsToHand(effect, requirements)) recursions += requirements.indices
         // A single graveyard target a pipeline returns (Foul Renewal), or graveyard targets it puts
@@ -974,6 +1423,7 @@ object TargetPolarityAnalyzer {
         // Graveyard cards a pipeline lets us cast (Zul Ashur, Torrential Gearhulk): recursion by way of the stack.
         recursions += castGraveyardSlots(effect, requirements)
         for (slot in ownerRecastSlots(effect, requirements)) perSlot[slot] += TargetPolarity.FLEXIBLE
+        if (ownersPutTargetsOnTop(effect)) for (slot in permanentSlots(requirements)) perSlot[slot] += TargetPolarity.HARMFUL
         // "Exile up to two target creatures you control, then return those cards to the battlefield"
         // (Illusionist's Stratagem) as a pipeline: the blink [EffectWalker.blinkMoves] reads in its
         // single-move spelling — a save and an ETB re-buy on ours, either way on anyone's.
@@ -984,21 +1434,43 @@ object TargetPolarityAnalyzer {
         // with the same name as that card … put them into your hand" (Secret Salvage): a tutor keyed on
         // a card of ours, so the slot is our own pick — the name with copies left to find.
         for (slot in namedTutorSlots(effect, requirements)) perSlot[slot] += TargetPolarity.BENEFICIAL
+        flashbackTutorSlot(leaves, requirements)?.let { perSlot[it] += TargetPolarity.BENEFICIAL }
         for (slot in pipelineRemovalSlots(effect, requirements)) perSlot[slot] += TargetPolarity.HARMFUL
+        // "Any number of target players each discard their hands ... if you discarded a card
+        // this way, draw seven cards": include ourselves for a refill as well as opponents
+        // for disruption. Simulation can compare the two uses of the one multi-player slot.
+        if (requirements.singleOrNull() is TargetPlayer && perSlot[0].isEmpty() && groupDiscardRefillsUs(effect, leaves)) {
+            perSlot[0] += TargetPolarity.FLEXIBLE
+        }
         for (slot in lossSlots(leaves, requirements)) {
             if (TargetPolarity.BENEFICIAL !in perSlot[slot]) perSlot[slot] += TargetPolarity.HARMFUL
+        }
+        // "Target player discards their hand unless they pay 7 life" (Tyrannize): a punisher whose
+        // suffer strips the payer's own cards as a pipeline, which [punisherReading]'s per-leaf
+        // reading can't see. Paid or not, the slot loses something — its cards or the payment —
+        // so it reads as the loss the suffer is, read through [lossSlots] as a bare discard would be.
+        for (punisher in leaves.filterIsInstance<PayOrSufferEffect>()) {
+            val slot = slotOf(punisher.player, requirements) ?: continue
+            if (slot in lossSlots(targetLeaves(punisher.suffer), requirements) && TargetPolarity.BENEFICIAL !in perSlot[slot]) {
+                perSlot[slot] += TargetPolarity.HARMFUL
+            }
         }
         for (slot in refillSlots(leaves, requirements)) {
             if (perSlot[slot].isEmpty()) perSlot[slot] += TargetPolarity.BENEFICIAL
         }
+        // "Put the top card of target player's graveyard on top of their library" (Guiding Spirit): a
+        // redraw for us, or a dead draw for them. Either side, so the board decides.
+        for (slot in graveyardToLibraryTopSlots(leaves, requirements)) perSlot[slot] += TargetPolarity.FLEXIBLE
         for (slot in measuredGainSlots(leaves, requirements)) {
             if (perSlot[slot].isEmpty()) {
                 perSlot[slot] += if (isOwnSide(requirements[slot])) TargetPolarity.BENEFICIAL else TargetPolarity.FLEXIBLE
             }
         }
+        // A creature type set beside the base ("becomes a Frog with base power and toughness 3/3" —
+        // Omnibian) changes no side, unless [TypeEvasion] already read it.
         for (slot in largeBaseSlots(leaves, requirements)) {
             val alone = perSlot[slot].isEmpty() &&
-                leaves.none { it !is SetBaseStatsEffect && touchesOtherwise(it, requirements[slot], slot, definitions, source) }
+                leaves.none { it !is SetBaseStatsEffect && it !is SetCreatureSubtypesEffect && touchesOtherwise(it, requirements[slot], slot, definitions, source) }
             if (alone) perSlot[slot] += TargetPolarity.FLEXIBLE
         }
         // "Target permanent becomes an artifact in addition to its other types until end of turn"
@@ -1028,6 +1500,21 @@ object TargetPolarityAnalyzer {
             if (perSlot[slot].isNotEmpty()) continue
             perSlot[slot] += if (rewardsColour(source, leaf.colors)) TargetPolarity.BENEFICIAL else TargetPolarity.FLEXIBLE
         }
+        // "Target permanent becomes blue in addition to its other colors until end of turn" (Indigo
+        // Faerie, Unctus): the added colour reads the same way — nothing of its own, so open to
+        // either side unless the source rewards that colour on its controller's side.
+        for (leaf in leaves.filterIsInstance<AddColorEffect>()) {
+            val slot = slotOf(leaf.target, requirements) ?: continue
+            if (perSlot[slot].isNotEmpty()) continue
+            perSlot[slot] += if (rewardsColour(source, leaf.colors)) TargetPolarity.BENEFICIAL else TargetPolarity.FLEXIBLE
+        }
+        // "Target creature you control becomes the color or colors of your choice until end of turn"
+        // (Swirling Spriggan, Scuttlemutt): the colours are picked on resolution, so nothing is known
+        // to reward on either side — open to the simulation. Only when nothing else reads the slot.
+        for (leaf in leaves.filterIsInstance<ChangeColorToChosenEffect>()) {
+            val slot = slotOf(leaf.target, requirements) ?: continue
+            if (perSlot[slot].isEmpty()) perSlot[slot] += TargetPolarity.FLEXIBLE
+        }
         // "Switch target creature's power and toughness until end of turn" (Twisted Image, Strange
         // Inversion): a 0/4 wall of ours swings for four, an opposing 3/1 shrinks to a 1/3, and an
         // opposing 0/3 dies as a 3/0 — both sides can want it, so the simulation picks the creature.
@@ -1036,9 +1523,10 @@ object TargetPolarityAnalyzer {
             val slot = slotOf(leaf.target, requirements) ?: continue
             if (perSlot[slot].isEmpty()) perSlot[slot] += TargetPolarity.FLEXIBLE
         }
+        // A creature type added to the animated permanent (Balduvian Frostwaker's Elemental) changes no side.
         for (slot in animateSlots(leaves, requirements)) {
             val alone = perSlot[slot].isEmpty() &&
-                leaves.none { it !is BecomeCreatureEffect && touchesOtherwise(it, requirements[slot], slot, definitions, source) }
+                leaves.none { it !is BecomeCreatureEffect && it !is AddCreatureTypeEffect && touchesOtherwise(it, requirements[slot], slot, definitions, source) }
             if (alone) perSlot[slot] += if (animatesNoncreature(requirements[slot])) TargetPolarity.BENEFICIAL else TargetPolarity.FLEXIBLE
         }
         for (slot in biteSources) {
@@ -1085,9 +1573,48 @@ object TargetPolarityAnalyzer {
             val slot = slotOf(strip.target, requirements) ?: continue
             if (perSlot[slot].isEmpty()) perSlot[slot] += TargetPolarity.FLEXIBLE
         }
+        // "Target opponent reveals their hand. Create two 1/1 Saprolings for each card of the chosen type
+        // revealed this way" (Fertile Imagination): their hand is shown and counted, and nothing in it
+        // moves. Seeing a hand is worth having about someone else, as a look at a library top is above.
+        // Only when nothing else reads the slot (Blood Oath's damage reads it).
+        for (gather in leaves.filterIsInstance<GatherCardsEffect>()) {
+            val hand = (gather.source as? CardSource.FromZone)?.takeIf { gather.revealed && it.zone == Zone.HAND } ?: continue
+            val slot = playerSlotOf(hand.player, requirements) ?: continue
+            val alone = requirements[slot] is TargetOpponent && perSlot[slot].isEmpty() &&
+                leaves.none { it !is GatherCardsEffect && touchesOtherwise(it, requirements[slot], slot, definitions, source) }
+            if (alone) perSlot[slot] += TargetPolarity.HARMFUL
+        }
         return perSlot.mapIndexed { slot, readings ->
+            // A Keeper can require an opponent to be ahead without doing anything to
+            // that player. Preserve the actual effect's reading when it has one.
+            val comparison = (requirements[slot] as? TargetOpponent)?.restriction as? Compare
             when {
+                readings.isEmpty() && comparison != null && Player.Candidate in measuredPlayers(comparison.left) &&
+                    Player.You in measuredPlayers(comparison.right) -> TargetPolarity.FLEXIBLE
                 slot in recursions -> TargetPolarity.BENEFICIAL
+                // A damage shield on our own creature buys protection at the price of tapping it.
+                isOwnSide(requirements[slot]) && leaves.any {
+                    it is PreventDamageEffect && it.preventDamage && it.direction == PreventionDirection.ToTarget &&
+                        slotOf(it.target, requirements) == slot
+                } && leaves.any { it is TapUntapEffect && it.tap && slotOf(it.target, requirements) == slot } ->
+                    TargetPolarity.BENEFICIAL
+                // "Tap target creature and put a +1/+1 counter on it" (Evolution Vat): the tap is gone at
+                // the next untap step and the counter stays, so it is growth at the price of a tap, which the
+                // opponent's end step makes free ([SelfTapGrowthWindow]). Tapping their blocker with it
+                // pays them a counter for good.
+                tapsForLastingGrowth(slot, readings, leaves, requirements, definitions, source) -> TargetPolarity.BENEFICIAL
+                // Removing poison trades one loss condition for damage. Either side can be right.
+                leaves.any { it is RemoveAllCountersOfTypeEffect && it.counterType == CounterType.POISON &&
+                    slotOf(it.target, requirements) == slot } &&
+                    leaves.any { it is DealDamageEffect && slotOf(it.target, requirements) == slot } ->
+                    TargetPolarity.FLEXIBLE
+                // Goad coupled with a counter or evasion (Bhaal, Sly Instigator) gives a
+                // stronger attacker to the player we force to attack. Simulate that trade.
+                readings.toSet() == setOf(TargetPolarity.HARMFUL, TargetPolarity.BENEFICIAL) &&
+                    leaves.filter { leaf -> classify(leaf, definitions, source).any { (target, polarity) ->
+                        slotOf(target, requirements) == slot && polarity == TargetPolarity.HARMFUL
+                    } }.let { harmful -> harmful.isNotEmpty() && harmful.all { it is GoadEffect } } ->
+                    TargetPolarity.FLEXIBLE
                 // Damage paid on our own creature alongside a gift is understood, but still
                 // costs toughness. Simulation must compare survival instead of assuming a boon.
                 isOwnSide(requirements[slot]) &&
@@ -1116,9 +1643,21 @@ object TargetPolarityAnalyzer {
                         } ->
                     TargetPolarity.FLEXIBLE
                 // "Target player sacrifices a creature, then gains life equal to its toughness"
-                // (Devour Flesh): an edict on an opponent, or a creature we no longer need cashed in
-                // for life on ourselves — which side it serves is the board's to say.
-                sacrificeRepaidInLife(slot, readings, leaves, requirements, definitions, source) -> TargetPolarity.FLEXIBLE
+                // (Devour Flesh), or "if a Goblin is sacrificed this way, that player creates two
+                // 1/1 Goblin tokens" (Warren Weirding): an edict on an opponent, or a creature we no
+                // longer need cashed in for life or bodies on ourselves — which side it serves is the
+                // board's to say.
+                sacrificeRepaid(slot, readings, leaves, requirements, definitions, source) -> TargetPolarity.FLEXIBLE
+                // "You gain control of target opponent during that player's next turn. After that
+                // turn, that player takes an extra turn" (Emrakul, the Promised End): the extra turn
+                // only gives back the turn the hijack took, so the slot is the hijack's victim.
+                readings.toSet() == setOf(TargetPolarity.HARMFUL, TargetPolarity.BENEFICIAL) &&
+                    leaves.filter { leaf -> classify(leaf, definitions, source).any { (target, _) -> slotOf(target, requirements) == slot } }
+                        .let { acting ->
+                            acting.any { it is HijackNextTurnEffect } &&
+                                acting.all { it is HijackNextTurnEffect || it is TakeExtraTurnEffect }
+                        } ->
+                    TargetPolarity.HARMFUL
                 // "Prevent all damage that would be dealt to and dealt by target permanent an opponent
                 // controls" (Kiora, the Crashing Wave; Dovin's −1): shielding a permanent and silencing
                 // it takes it out of combat altogether. Which side that helps is the board's to say —
@@ -1130,9 +1669,133 @@ object TargetPolarityAnalyzer {
                     isOwnSide(requirements[slot]) -> TargetPolarity.BENEFICIAL
                     else -> TargetPolarity.FLEXIBLE
                 }
-                else -> drawPricePolarity(slot, readings, leaves, requirements, definitions, source) ?: combine(readings)
+                // Trading toughness for flying is a legal evasion play on our own creatures.
+                isOwnSide(requirements[slot]) && leaves.size == 2 &&
+                    leaves.any { it is GrantKeywordEffect && it.keyword == Keyword.FLYING.name && slotOf(it.target, requirements) == slot } &&
+                    leaves.any { it is SetBaseStatsEffect && it.power == null && slotOf(it.target, requirements) == slot } ->
+                    TargetPolarity.BENEFICIAL
+                isOwnSide(requirements[slot]) && leaves.size == 1 &&
+                    leaves.any { it is MoveToZoneEffect && it.destination == Zone.LIBRARY && slotOf(it.target, requirements) == slot } ->
+                    TargetPolarity.FLEXIBLE
+                else -> drawPricePolarity(slot, readings, leaves, requirements, definitions, source)
+                    ?: combine(readings).takeUnless { it == TargetPolarity.UNKNOWN }
+                    ?: linkedTargetPolarity(effect, requirements, slot)
             }
         }
+    }
+
+    /** Follow a target through a handoff, payment or collection when its direct effects disagree
+     * or the payoff never names it directly. Only read the slot that supplies that resource. */
+    private fun linkedTargetPolarity(
+        effect: Effect,
+        requirements: List<TargetRequirement>,
+        slot: Int,
+    ): TargetPolarity {
+        val requirement = requirements[slot]
+        val filter = objectFilter(requirement)
+        fun binds(target: EffectTarget) = slotOf(target, requirements) == slot
+        fun playerBound(player: Player) = playerSlotOf(player, requirements) == slot
+        val leaves = CardIntentAnalyzer.gateInteriorLeaves(effect)
+        val moves = leaves.filterIsInstance<MoveCollectionEffect>()
+        fun MoveCollectionEffect.to(zone: Zone) = (destination as? CardDestination.ToZone)?.zone == zone
+
+        // The creature gets the bonuses after changing hands. A donation depends on the
+        // creature given away, while the stat increase on a stolen creature works for us.
+        for (gift in leaves.filterIsInstance<GiveControlToTargetPlayerEffect>()) {
+            val recipient = gift.newController as? EffectTarget.PlayerRef
+            if (binds(gift.permanent) || recipient != null && playerBound(recipient.player)) {
+                return TargetPolarity.FLEXIBLE
+            }
+        }
+        if (leaves.any { it is SetBaseStatsEffect && binds(it.target) }) {
+            if (leaves.any { it is GainControlEffect && binds(it.target) }) return TargetPolarity.HARMFUL
+            // Replacing a creature with a vanilla body can shrink a threat or grow a small body.
+            if (leaves.any { it is BecomeArtifactEffect && it.loseAllAbilities && binds(it.target) }) {
+                return TargetPolarity.FLEXIBLE
+            }
+        }
+        for (copy in leaves.filterIsInstance<EachPermanentBecomesCopyOfTargetEffect>()) {
+            if (isOwnSide(requirement) && binds(copy.target) && copy.affected == EffectTarget.Self &&
+                leaves.any { it is MarkMustAttackEffect && binds(it.target) } &&
+                leaves.any { it is ModifyStatsEffect && binds(it.target) && raisesOnly(it) }
+            ) return TargetPolarity.BENEFICIAL
+            if (copy.target == EffectTarget.Self &&
+                copy.filter.baseFilter.statePredicates.any { it is StatePredicate.IsEntity && binds(it.reference) }
+            ) return TargetPolarity.FLEXIBLE
+        }
+        // A fight between two named creatures can take place entirely on the opposing side.
+        if (leaves.any { it is FightEffect && binds(it.target1) && slotOf(it.target2, requirements) != null }) {
+            return TargetPolarity.FLEXIBLE
+        }
+        if ((requirement is TargetOpponent || isOpponentSide(requirement)) &&
+            leaves.any { it is CreateAuraTokenEffect && binds(it.target) }
+        ) return TargetPolarity.HARMFUL
+        if (leaves.any { it is CopyTargetSpellEffect && playerBound(it.copier) }) {
+            return if (requirement is TargetOpponent) TargetPolarity.FLEXIBLE else TargetPolarity.BENEFICIAL
+        }
+
+        val chosen = allChosenTargets(effect)
+        for (loop in leaves.filterIsInstance<ForEachEffect>()) {
+            when (val space = loop.space) {
+                is IterationSpace.Collection -> if (space.collection in chosen && requirements.size == 1) {
+                    // A controller may give up the chosen permanent to deny the caster a reward.
+                    if (isOpponentSide(requirement) && CardIntentAnalyzer.gateInteriorLeaves(loop.body).any {
+                            it is MoveToZoneEffect && it.target == EffectTarget.IterationEntity && it.destination == Zone.EXILE
+                        }
+                    ) return TargetPolarity.HARMFUL
+                    if (isOwnSide(requirement) && loop.body is ConniveEffect) {
+                        val derived = CardIntentAnalyzer.expandDerivedCollections(leaves, mutableSetOf(space.collection))
+                        if (leaves.any { it is PhaseOutEffect && it.collectionName in derived }) return TargetPolarity.BENEFICIAL
+                    }
+                }
+                is IterationSpace.Players -> if (playerBound(space.players) &&
+                    EffectWalker.payoffLeaves(loop.body).any { it is GrantSuspendEffect }
+                ) return TargetPolarity.FLEXIBLE
+                IterationSpace.Targets -> {
+                    val body = CardIntentAnalyzer.gateInteriorLeaves(loop.body)
+                    if (body.any { it is MoveToZoneEffect && it.destination == Zone.GRAVEYARD } &&
+                        body.any { it is CreateTokenEffect && it.controller == EffectTarget.TargetController }
+                    ) return TargetPolarity.FLEXIBLE
+                }
+                else -> Unit
+            }
+        }
+        for (gather in leaves.filterIsInstance<GatherCardsEffect>()) {
+            val zone = gather.source as? CardSource.FromZone ?: continue
+            if (zone.zone != Zone.GRAVEYARD || !playerBound(zone.player)) continue
+            val derived = CardIntentAnalyzer.expandDerivedCollections(leaves, mutableSetOf(gather.storeAs))
+            if (moves.any { move ->
+                    val to = move.destination as? CardDestination.ToZone
+                    move.from in derived && to != null && to.zone == Zone.HAND && playerBound(to.player)
+                }
+            ) return TargetPolarity.BENEFICIAL
+        }
+        if (filter?.zone == Zone.GRAVEYARD) {
+            if (ownGraveyardOnly(filter)) {
+                if (leaves.any { it is GrantActivatedAbilityEffect && binds(it.target) && it.ability.activateFromZone == Zone.GRAVEYARD }) {
+                    return TargetPolarity.BENEFICIAL
+                }
+                // An exiled spell copied for casting is a resource in our graveyard.
+                for (gather in leaves.filterIsInstance<GatherCardsEffect>()) {
+                    val card = gather.source as? CardSource.Entity ?: continue
+                    if (!binds(card.entity)) continue
+                    val exiled = moves.filter { it.from == gather.storeAs && it.to(Zone.EXILE) }.mapNotNull { it.storeMovedAs }
+                    if (leaves.any { it is CopyCollectionIntoCollectionEffect && it.from in exiled }) return TargetPolarity.BENEFICIAL
+                }
+            }
+            if (filter.baseFilter.controllerPredicate == ControllerPredicate.OwnedByOpponent &&
+                leaves.any { it is MoveToZoneEffect && binds(it.target) && it.destination == Zone.EXILE } &&
+                leaves.any { it is CreateTokenCopyOfSourceEffect }
+            ) return TargetPolarity.HARMFUL
+            // Giving a card back to an opponent can buy a reanimation or draw cards.
+            if (leaves.any { it is MoveToZoneEffect && binds(it.target) && it.destination == Zone.HAND } &&
+                moves.any { it.to(Zone.BATTLEFIELD) }
+            ) return TargetPolarity.FLEXIBLE
+            if (requirements.size == 1 && moves.any { it.from in chosen && it.underOwnersControl && it.to(Zone.BATTLEFIELD) } &&
+                leaves.any { it is DrawCardsEffect }
+            ) return TargetPolarity.FLEXIBLE
+        }
+        return TargetPolarity.UNKNOWN
     }
 
     /**
@@ -1167,6 +1830,8 @@ object TargetPolarityAnalyzer {
         if (beneficial.isEmpty() || !beneficial.all { it is DrawCardsEffect } || harmful.isEmpty()) return null
         return when {
             harmful.all { it is LoseLifeEffect } -> TargetPolarity.BENEFICIAL
+            // Cerebral Vortex can refill our hand or punish an opponent who has drawn many cards.
+            harmful.all { it is DealDamageEffect } -> TargetPolarity.FLEXIBLE
             harmful.all { it is LoseLifeEffect || (it is AddCountersEffect && it.counterType == CounterType.POISON) } ->
                 TargetPolarity.FLEXIBLE
             else -> null
@@ -1174,10 +1839,31 @@ object TargetPolarityAnalyzer {
     }
 
     /**
-     * A player slot whose only harm is a forced sacrifice and whose only help is life the same
-     * player gains (Devour Flesh): open, since the sacrificed creature is the whole price.
+     * A permanent slot whose only harm is being tapped, and which also gets stat-raising counters
+     * that outlive the tap (Evolution Vat).
      */
-    private fun sacrificeRepaidInLife(
+    private fun tapsForLastingGrowth(
+        slot: Int,
+        readings: List<TargetPolarity>,
+        leaves: List<Effect>,
+        requirements: List<TargetRequirement>,
+        definitions: CardLookup,
+        source: CardDefinition?,
+    ): Boolean {
+        if (readings.toSet() != setOf(TargetPolarity.HARMFUL, TargetPolarity.BENEFICIAL)) return false
+        fun acting(polarity: TargetPolarity) = leaves.filter { leaf ->
+            classify(leaf, definitions, source).any { (target, reading) -> reading == polarity && slotOf(target, requirements) == slot }
+        }
+        return acting(TargetPolarity.HARMFUL).let { harm -> harm.isNotEmpty() && harm.all { it is TapUntapEffect && it.tap } } &&
+            acting(TargetPolarity.BENEFICIAL).any { it is AddCountersEffect && it.counterType.ptDelta != null }
+    }
+
+    /**
+     * A player slot whose only harm is a forced sacrifice and whose only help is life the same
+     * player gains (Devour Flesh) or tokens the same player creates (Warren Weirding): open, since
+     * the sacrificed creature is the whole price.
+     */
+    private fun sacrificeRepaid(
         slot: Int,
         readings: List<TargetPolarity>,
         leaves: List<Effect>,
@@ -1192,9 +1878,11 @@ object TargetPolarityAnalyzer {
                 .takeIf { it.isNotEmpty() }
                 ?.let { leaf to it.map { (_, polarity) -> polarity } }
         }
-        val beneficial = onSlot.filter { (_, polarities) -> TargetPolarity.BENEFICIAL in polarities }.map { it.first }
+        // A token gift reaches its player slot through [tokenGiftSlot], not [classify].
+        val gifts = leaves.filter { it is CreateTokenEffect && tokenGiftSlot(it, requirements)?.first == slot }
+        val beneficial = onSlot.filter { (_, polarities) -> TargetPolarity.BENEFICIAL in polarities }.map { it.first } + gifts
         val harmful = onSlot.filter { (_, polarities) -> TargetPolarity.HARMFUL in polarities }.map { it.first }
-        return beneficial.isNotEmpty() && beneficial.all { it is GainLifeEffect } &&
+        return beneficial.isNotEmpty() && beneficial.all { it is GainLifeEffect || it is CreateTokenEffect } &&
             harmful.isNotEmpty() && harmful.all { it is ForceSacrificeEffect }
     }
 
@@ -1210,7 +1898,16 @@ object TargetPolarityAnalyzer {
      */
     private fun targetLeaves(effect: Effect): List<Effect> = EffectWalker.leaves(effect).flatMap { leaf ->
         when {
+            leaf is AnyPlayerMayPayEffect ->
+                CardIntentAnalyzer.unlessManaPaid(leaf)?.let(::targetLeaves) ?: listOf(leaf)
             tapOrUntapTargets(leaf).isNotEmpty() -> listOf(leaf)
+            // Apply the original action to the chosen target. Each copy can pick a new one.
+            leaf is ChainCopyEffect -> targetLeaves(leaf.action)
+            // Damage scheduled for a later step still uses the original target. Exclude
+            // triggers that choose their own targets or watch for another event.
+            leaf is CreateDelayedTriggerEffect && leaf.step != null && leaf.trigger == null &&
+                leaf.targetRequirement == null && leaf.additionalTargetRequirements.isEmpty() &&
+                leaf.effect is DealDamageEffect -> listOf(leaf, leaf.effect)
             leaf is com.wingedsheep.sdk.scripting.effects.ConditionalOnCollectionEffect ->
                 listOfNotNull(leaf.ifNotEmpty, leaf.ifEmpty).flatMap(::targetLeaves)
             leaf is com.wingedsheep.sdk.scripting.effects.RepeatDynamicTimesEffect -> targetLeaves(leaf.body)
@@ -1218,7 +1915,7 @@ object TargetPolarityAnalyzer {
             // "Flip a coin. If you win the flip, this creature deals 2 damage to any target"
             // (Goblin Bangchuckers): the coin only picks which branch happens, so a slot is read
             // from the branches that name it, as [EffectWalker.payoffLeaves] opens the flip.
-            leaf is com.wingedsheep.sdk.scripting.effects.FlipCoinEffect ->
+            leaf is FlipCoinEffect -> listOf(leaf) +
                 listOfNotNull(leaf.wonEffect, leaf.lostEffect).flatMap(::targetLeaves)
             leaf is ChooseActionEffect && EffectWalker.choosesOwnBranch(leaf) ->
                 leaf.choices.flatMap { targetLeaves(it.effect) }
@@ -1227,9 +1924,47 @@ object TargetPolarityAnalyzer {
             // ability declared, so whichever is chosen, the slot reads as the modes agree — the
             // controller-chosen branch shape above.
             leaf is ModalEffect && sharesAbilityTargets(leaf) -> leaf.modes.flatMap { targetLeaves(it.effect) }
+            // "Return target creature card from your graveyard to the battlefield. When you do, it
+            // fights …" (Back for More, Curse of the Werefox): the action runs against the ability's
+            // own slots, so it is what the ability does to them. The reflexive half chooses its own
+            // targets later and is read against those.
+            leaf is ReflexiveTriggerEffect -> listOf(leaf) + targetLeaves(leaf.action)
             leaf !is com.wingedsheep.sdk.scripting.effects.GatedEffect || leaf.decisionMaker != null -> listOf(leaf)
-            else -> listOfNotNull(leaf.then, leaf.otherwise).flatMap(::targetLeaves)
+            else -> gateTargetActions(leaf) + EffectWalker.exchangeInGate(leaf) + listOfNotNull(leaf.then, leaf.otherwise).flatMap(::targetLeaves)
         }
+    }
+
+    /** A single exile, including a gather followed by a move so the gate can check success. */
+    private fun exilePriceTarget(action: Effect): EffectTarget? {
+        if (action is MoveToZoneEffect) return action.target.takeIf { action.destination == Zone.EXILE }
+        val steps = (action as? com.wingedsheep.sdk.scripting.effects.CompositeEffect)?.effects ?: return null
+        if (steps.size != 2) return null
+        val gather = steps[0] as? GatherCardsEffect ?: return null
+        val move = steps[1] as? MoveCollectionEffect ?: return null
+        if (move.from != gather.storeAs || (move.destination as? CardDestination.ToZone)?.zone != Zone.EXILE) return null
+        return (gather.source as? CardSource.Entity)?.entity
+    }
+
+    /**
+     * "Remove a -1/-1 counter from target creature. If you do, you gain 2 life" (Woeleecher): the
+     * gate's action is aimed at a chosen target, so it is what the ability does to that target —
+     * not a price paid with our own things, which is why [EffectWalker.payoffLeaves] leaves a gate's
+     * action out. A permanent exiled to put a replacement from the library onto
+     * the battlefield is a price too. Keep an own-side trade eligible for simulation.
+     */
+    private fun gateTargetActions(gated: GatedEffect): List<Effect> {
+        val action = (gated.gate as? Gate.DoAction)?.action ?: return emptyList()
+        // A sacrifice imposed on a chosen player is still an edict when our reward
+        // depends on whether they sacrificed anything (The Wilds).
+        val removals = EffectWalker.leaves(action).filter {
+            it is RemoveCountersEffect || it is RemoveAllCountersOfTypeEffect ||
+                (it is ForceSacrificeEffect && it.target.isSlot())
+        }
+        if (exilePriceTarget(action)?.isSlot() != true) return removals
+        val leaves = EffectWalker.payoffLeaves(gated.then)
+        val found = leaves.filterIsInstance<GatherUntilMatchEffect>().filter { it.player == Player.You }.map { it.storeMatch }
+        return if (leaves.any { it is MoveCollectionEffect && it.from in found &&
+                (it.destination as? CardDestination.ToZone)?.zone == Zone.BATTLEFIELD }) listOf(gated) else removals
     }
 
     /**
@@ -1271,7 +2006,9 @@ object TargetPolarityAnalyzer {
             // target black spell unless its controller pays {B} or {3}" (Thrull Wizard): the target's
             // controller buys the target out of the suffer, so paid or not the suffer is what is done
             // to the target — its slots read as the suffer reads them.
-            leaf is PayOrSufferEffect && leaf.player == EffectTarget.TargetController -> readings(leaf.suffer).takeIf { it.isNotEmpty() }
+            leaf is PayOrSufferEffect && CardIntentAnalyzer.controllerCanPay(leaf) -> readings(leaf.suffer).takeIf { it.isNotEmpty() }
+            // "You may pay {U}. If you don't, destroy target Knight" (Knight of the Mists).
+            leaf is PayOrSufferEffect && CardIntentAnalyzer.sparesAChosenPermanent(leaf) -> readings(leaf.suffer).takeIf { it.isNotEmpty() }
             leaf is ChooseActionEffect && !EffectWalker.choosesOwnBranch(leaf) && leaf.player.isSlot() ->
                 leaf.choices.flatMap { readings(it.effect) }.takeIf { hurts(it, leaf.player) }
             else -> null
@@ -1294,6 +2031,9 @@ object TargetPolarityAnalyzer {
         effect.chooseCount == 1 && !effect.chooseAtRandom && !effect.chooseAllIfBlightPaid &&
             effect.dynamicChooseCount == null && effect.modes.all { it.targetRequirements.isEmpty() }
 
+    internal fun isTapOrUntapChoice(effect: Effect): Boolean =
+        targetLeaves(effect).singleOrNull()?.let { tapOrUntapTargets(it).isNotEmpty() } == true
+
     /** A controller-chosen tap/untap pair can help either side; sequential tap then untap cannot. */
     private fun tapOrUntapTargets(effect: Effect): List<EffectTarget> {
         val branches = when (effect) {
@@ -1303,7 +2043,9 @@ object TargetPolarityAnalyzer {
                 effect.modes.map { it.effect } else return emptyList()
             else -> return emptyList()
         }
-        val taps = branches.map { it as? TapUntapEffect ?: return emptyList() }
+        // "You may tap or untap" also offers doing nothing, encoded as an empty composite.
+        val taps = branches.filterNot { it is CompositeEffect && it.effects.isEmpty() }
+            .map { it as? TapUntapEffect ?: return emptyList() }
         return if (taps.size == 2 && taps[0].target == taps[1].target && taps[0].tap != taps[1].tap)
             listOf(taps[0].target) else emptyList()
     }
@@ -1367,7 +2109,8 @@ object TargetPolarityAnalyzer {
         }
     }
 
-    private fun slotOf(target: EffectTarget, requirements: List<TargetRequirement>): Int? = when (target) {
+    /** Which of [requirements] the handle [target] was chosen for, or null when it names no chosen target. */
+    internal fun slotOf(target: EffectTarget, requirements: List<TargetRequirement>): Int? = when (target) {
         // A count-N requirement's handles are `id[0]`, `id[1]`, … (the DSL's destructured
         // `targets(TargetPlayer(count = 2))`): each one is a pick of that requirement's slot.
         is EffectTarget.BoundVariable -> target.name.substringBefore('[')
@@ -1388,16 +2131,34 @@ object TargetPolarityAnalyzer {
      * opponent's permanent by its negated value, and returned the worst one.
      */
     private fun recursionSlot(leaf: Effect, requirements: List<TargetRequirement>): Int? {
+        // "Return target Aura or Equipment card from your graveyard to the battlefield attached to
+        // a creature you control" (One Last Job): the same return to the battlefield, host chosen later.
+        if (leaf is PutOntoBattlefieldAttachedToChosenEffect) {
+            val slot = slotOf(leaf.target, requirements) ?: return null
+            return slot.takeIf { (requirements[slot] as? TargetObject)?.filter?.zone == Zone.GRAVEYARD }
+        }
         if (leaf !is MoveToZoneEffect || leaf.faceDown != null) return null
         if (leaf.destination != Zone.HAND && leaf.destination != Zone.BATTLEFIELD && leaf.destination != Zone.LIBRARY) return null
         val slot = slotOf(leaf.target, requirements) ?: return null
         val filter = (requirements[slot] as? TargetObject)?.filter
+        if (takesExiledCard(leaf, requirements)) return slot
         val fromGraveyard = leaf.fromZone == Zone.GRAVEYARD ||
             (leaf.fromZone == null && filter?.zone == Zone.GRAVEYARD)
         // Into a library is recursion only out of our own graveyard (Mortuary Mire); from any
         // graveyard it is graveyard hate (Junktroller, Sundering Archaic) that may hit either side.
         if (leaf.destination == Zone.LIBRARY && !ownGraveyardOnly(filter)) return null
         return slot.takeIf { fromGraveyard }
+    }
+
+    /**
+     * "Put target creature card exiled with Shelob onto the battlefield under your control": a card
+     * aimed at in exile becomes ours whoever owns it, so the slot wants the best card on offer.
+     */
+    internal fun takesExiledCard(move: MoveToZoneEffect, requirements: List<TargetRequirement>): Boolean {
+        if (move.destination != Zone.BATTLEFIELD || move.faceDown != null) return false
+        if (move.controllerOverride != EffectTarget.Controller) return false
+        val slot = slotOf(move.target, requirements) ?: return false
+        return objectFilter(requirements[slot])?.zone == Zone.EXILE && (move.fromZone == null || move.fromZone == Zone.EXILE)
     }
 
     /**
@@ -1430,25 +2191,84 @@ object TargetPolarityAnalyzer {
      * draw sized by a target opponent's damage is (Knollspine Dragon). So each slot reads
      * [TargetPolarity.FLEXIBLE]: understood, and the simulation weighs who has the most to count.
      * A token handed *to* a target player is [tokenGiftSlot]'s, not this. A draw for the controller
-     * sized by a target player's zone count reads the same way.
+     * sized by a target player's zone count, or by their per-turn tally, reads the same way.
      */
-    private fun measuredPlayerSlots(leaf: Effect, requirements: List<TargetRequirement>): List<Int> {
+    private fun measuredPlayerSlots(
+        leaf: Effect,
+        requirements: List<TargetRequirement>,
+        stored: Map<String, DynamicAmount>,
+    ): List<Int> {
         val (controller, count) = when (leaf) {
             is CreateTokenEffect -> leaf.controller to leaf.count
+            is CreatePredefinedTokenEffect -> leaf.controller to (leaf.dynamicCount ?: return emptyList())
             is InvestigateEffect -> leaf.controller to leaf.count
             // "Draw cards equal to the number of cards in target opponent's hand" (Recurring
             // Insight): the controller draws, sized by the player it counts.
-            is DrawCardsEffect -> leaf.target to leaf.count
+            is DrawCardsEffect -> leaf.target to resolveStored(leaf.count, stored)
+            // An opponent's hand can size a loss of counters from our permanent. Only
+            // the permanent changes, so compare the players by the resulting board.
+            is RemoveCountersEffect -> leaf.target to resolveStored(leaf.count, stored)
+            is AddManaEffect -> EffectTarget.Controller to leaf.amount
             else -> return emptyList()
         }
         if (controller?.isSlot() == true) return emptyList()
-        val player = (count as? DynamicAmount.Count)?.player ?: return emptyList()
+        // "Draw cards equal to the number of cards target opponent discarded this turn" (Dream
+        // Salvage): a per-turn tally of the player it names counts that player the same way.
+        val player = (count as? DynamicAmount.Aggregate)?.takeIf { it.aggregation == Aggregation.COUNT }?.player
+            ?: (count as? DynamicAmount.TurnTracking)?.player
+            ?: return emptyList()
         return when (player) {
             Player.EachTargetedPlayer -> requirements.indices.filter {
                 requirements[it] is TargetPlayer || requirements[it] is TargetOpponent
             }
             else -> listOfNotNull(playerSlotOf(player, requirements))
         }
+    }
+
+    /** The player slots a pipeline moves cards of the graveyard of onto the top of that same player's library. */
+    private fun graveyardToLibraryTopSlots(leaves: List<Effect>, requirements: List<TargetRequirement>): Set<Int> {
+        val (slotOfHand, graveyards) = heldCards(leaves, requirements)
+        return leaves.mapNotNullTo(HashSet()) { leaf ->
+            val move = (leaf as? MoveCollectionEffect)?.takeIf { it.from in graveyards } ?: return@mapNotNullTo null
+            val to = move.destination as? CardDestination.ToZone ?: return@mapNotNullTo null
+            slotOfHand[move.from]?.takeIf { to.zone == Zone.LIBRARY && to.placement == ZonePlacement.Top }
+        }
+    }
+
+    /** Whether damage headed for [replacement]'s holder takes that permanent off the battlefield instead. */
+    internal fun removesWhatWouldBeDamaged(replacement: ReplacementEffect): Boolean {
+        val instead = replacement as? ReplaceDamageWith ?: return false
+        if ((instead.appliesTo as? EventPattern.DamageEvent)?.recipient != Recipient.Self) return false
+        return EffectWalker.leaves(instead.replacementEffect).any {
+            it is MoveToZoneEffect && it.destination != Zone.BATTLEFIELD &&
+                (it.target == EffectTarget.TriggeringEntity || it.target == EffectTarget.Self)
+        }
+    }
+
+    private fun replacementDecider(gate: GatedEffect): EffectTarget? {
+        val granted = gate.then as? GrantReplacementEffectEffect
+        if (gate.gate is Gate.MayDecide && granted?.replacement is ReplaceDamageWith) return gate.decisionMaker
+        return (gate.then as? GatedEffect)?.let(::replacementDecider)
+    }
+
+    private fun damageCountedPlayers(amount: DynamicAmount): List<Player> = when (amount) {
+        is DynamicAmount.Subtract -> measuredPlayers(amount.left) + measuredPlayers(amount.right)
+        is DynamicAmount.Max -> damageCountedPlayers(amount.left) + damageCountedPlayers(amount.right)
+        else -> measuredPlayers(amount)
+    }
+
+    /** The players whose life or cards [amount] counts, through its arithmetic. */
+    private fun measuredPlayers(amount: DynamicAmount): List<Player> = when (amount) {
+        is DynamicAmount.Aggregate -> listOf(amount.player)
+        is DynamicAmount.LifeTotal -> listOf(amount.player)
+        is DynamicAmount.Add -> measuredPlayers(amount.left) + measuredPlayers(amount.right)
+        is DynamicAmount.Multiply -> if (amount.multiplier > 0) measuredPlayers(amount.amount) else emptyList()
+        is DynamicAmount.Max -> measuredPlayers(amount.left) + measuredPlayers(amount.right)
+        is DynamicAmount.Min -> measuredPlayers(amount.left) + measuredPlayers(amount.right)
+        is DynamicAmount.Divide -> measuredPlayers(amount.numerator)
+        is DynamicAmount.Conditional -> measuredPlayers(amount.ifTrue) + measuredPlayers(amount.ifFalse) +
+            ((amount.condition as? Compare)?.let { measuredPlayers(it.left) + measuredPlayers(it.right) }.orEmpty())
+        else -> emptyList()
     }
 
     /**
@@ -1467,14 +2287,123 @@ object TargetPolarityAnalyzer {
             is CreateTokenEffect -> leaf.controller?.takeIf { it.isSlot() }?.let { slotOf(it, requirements) }
             // A card put onto the battlefield under a target player's control is the same body on
             // their side: "Target opponent may choose one of the exiled cards and put it onto the
-            // battlefield under their control" (Dubious Challenge).
+            // battlefield under their control" (Dubious Challenge), "search your library for a Forest
+            // card, put it onto the battlefield tapped under target player's control" (Yavimaya Dryad).
             is MoveCollectionEffect -> (leaf.destination as? CardDestination.ToZone)
                 ?.takeIf { it.zone == Zone.BATTLEFIELD }
-                ?.player?.takeIf { it is Player.BoundVariable || it is Player.ContextPlayer }
+                ?.player?.takeIf { it is Player.BoundVariable || it is Player.ContextPlayer || it == Player.TargetPlayer }
                 ?.let { playerSlotOf(it, requirements) }
             else -> null
         } ?: return null
         return slot to if (requirements[slot] is TargetOpponent) TargetPolarity.FLEXIBLE else TargetPolarity.BENEFICIAL
+    }
+
+    /** In a player loop "you" is the player being visited. Keep the original target
+     * handles for choices made outside the loop, including a pair from one declaration. */
+    private fun playerLoopReadings(
+        players: Player,
+        each: ForEachEffect,
+        leaves: List<Effect>,
+        requirements: List<TargetRequirement>,
+    ): List<Pair<Int, TargetPolarity>> {
+        val slot = playerSlotOf(players, requirements)
+        val body = targetLeaves(each.body)
+        if (slot != null) {
+            if (CardIntentAnalyzer.disruptsVisitedHand(each.body) ||
+                CardIntentAnalyzer.visitedPlayerLosesLifeOrPermanents(each.body)
+            ) return listOf(slot to TargetPolarity.HARMFUL)
+            // The visited player searches their own library and gets the result.
+            val found = body.filterIsInstance<GatherCardsEffect>().filter {
+                val source = it.source as? CardSource.FromZone
+                it.search && it.searcher == Player.You && source?.player == Player.You && source.zone == Zone.LIBRARY
+            }.mapTo(HashSet()) { it.storeAs }
+            CardIntentAnalyzer.expandDerivedCollections(body, found)
+            if (body.any { it is MoveCollectionEffect && it.from in found &&
+                    it.destination == CardDestination.ToZone(Zone.HAND, Player.You) }) {
+                return listOf(slot to TargetPolarity.BENEFICIAL)
+            }
+            // In a mutual turn exchange every player picked both takes and loses a turn.
+            val victim = body.singleOrNull() as? HijackNextTurnEffect
+            if (victim != null && slotOf(victim.target, requirements) == slot &&
+                players is Player.BoundVariable && victim.target != EffectTarget.BoundVariable(players.name)
+            ) return listOf(slot to TargetPolarity.FLEXIBLE)
+        }
+        // Huddle Up stores the targeted players, then visits that same collection in turn order.
+        // The payoff is for each player in the original declaration, regardless of pick order.
+        if (players == Player.EachTargetedPlayer) {
+            // The loop rebinds "you" to each selected player. A separate creature
+            // requirement (for example, creatures to tap) is unaffected by the draw.
+            val draw = each.body as? DrawCardsEffect
+            if (draw?.target == EffectTarget.Controller || draw?.target == EffectTarget.PlayerRef(Player.You)) {
+                return requirements.indices.filter { requirements[it] is TargetPlayer || requirements[it] is TargetOpponent }
+                    .map { it to TargetPolarity.BENEFICIAL }
+            }
+            val stored = each.body as? StorePlayerEffect
+            if (stored?.player == Player.You) {
+                val collection = each.collectCollections[stored.storeAs] ?: return emptyList()
+                val readings = leaves.filterIsInstance<ForEachEffect>().filter {
+                    (it.space as? IterationSpace.Players)?.players == Player.InCollection(collection)
+                }.map { controllerPolarity(it.body) ?: TargetPolarity.UNKNOWN }
+                val polarity = combine(readings)
+                if (polarity != TargetPolarity.UNKNOWN) {
+                    return requirements.indices.filter { requirements[it] is TargetPlayer }.map { it to polarity }
+                }
+            }
+        }
+
+        if (players == Player.TriggeringPlayer) {
+            return body.flatMap { tapOrUntapTargets(it) }.mapNotNull { target ->
+                slotOf(target, requirements)?.let { it to TargetPolarity.FLEXIBLE }
+            }
+        }
+        if (players == Player.ActivePlayer && requirements.size == 1) {
+            // Oaths compare the active player with an opponent. Only a payoff that
+            // actually hits that opponent makes the comparison target hostile.
+            val req = requirements.single() as? TargetPlayer
+            val conditions = (req?.restriction as? AllConditions)?.conditions.orEmpty()
+            if (req?.chooser == TargetChooser.TriggeringPlayer &&
+                PlayerIs(Player.Candidate, Player.ActivePlayer, opponentOf = true) in conditions &&
+                conditions.any { it is Compare && Player.Candidate in measuredPlayers(it.left) &&
+                    Player.ActivePlayer in measuredPlayers(it.right) }
+            ) {
+                val hit = body.any { it is DealDamageEffect && slotOf(it.target, requirements) == 0 }
+                return listOf(0 to if (hit) TargetPolarity.HARMFUL else TargetPolarity.FLEXIBLE)
+            }
+        }
+        // A filtered player set collects everyone except the target. The one player
+        // excluded from the reward is the opponent we want to leave empty-handed.
+        if (players == Player.ActivePlayerFirst && each.collectCollections.isNotEmpty()) {
+            val gate = each.body as? GatedEffect ?: return emptyList()
+            val skip = (gate.gate as? Gate.WhenCondition)?.condition as? NotCondition ?: return emptyList()
+            val test = skip.condition as? PlayerIs ?: return emptyList()
+            val stored = gate.then as? StorePlayerEffect ?: return emptyList()
+            if (test.subject != Player.You || test.opponentOf || stored.player != Player.You) return emptyList()
+            val omitted = playerSlotOf(test.player, requirements) ?: return emptyList()
+            val others = each.collectCollections[stored.storeAs] ?: return emptyList()
+            if (leaves.filterIsInstance<ForEachEffect>().any { reward ->
+                    (reward.space as? IterationSpace.Players)?.players == Player.InCollection(others) &&
+                        controllerPolarity(reward.body) == TargetPolarity.BENEFICIAL
+                }) return listOf(omitted to TargetPolarity.HARMFUL)
+        }
+        return emptyList()
+    }
+
+    /** A search that puts flashback cards into their owner's graveyard gives that player spells to cast. */
+    internal fun flashbackTutorSlot(leaves: List<Effect>, requirements: List<TargetRequirement>): Int? {
+        if (requirements.none { it is TargetPlayer }) return null
+        val gather = leaves.filterIsInstance<GatherCardsEffect>().singleOrNull() ?: return null
+        val library = gather.source as? CardSource.FromZone ?: return null
+        if (!gather.search || gather.searcher != Player.You || library.zone != Zone.LIBRARY) return null
+        val slot = playerSlotOf(library.player, requirements) ?: return null
+        val player = requirements[slot] as? TargetPlayer ?: return null
+        if (player.restriction != null || player.chooser != TargetChooser.Controller) return null
+        val pick = leaves.filterIsInstance<SelectFromCollectionEffect>().singleOrNull() ?: return null
+        if (pick.from != gather.storeAs || pick.chooser != Chooser.Controller ||
+            CardPredicate.HasKeyword(Keyword.FLASHBACK) !in pick.filter.cardPredicates
+        ) return null
+        val move = leaves.filterIsInstance<MoveCollectionEffect>().singleOrNull() ?: return null
+        val to = move.destination as? CardDestination.ToZone ?: return null
+        return slot.takeIf { move.from == pick.storeSelected && to.zone == Zone.GRAVEYARD && to.player == library.player }
     }
 
     /** The player slot [player] names among [requirements] — a bound or indexed target player — or null. */
@@ -1483,7 +2412,7 @@ object TargetPolarityAnalyzer {
             requirements[it] is TargetPlayer || requirements[it] is TargetOpponent
         }.singleOrNull()
         is Player.ContextPlayer -> player.index.takeIf { it in requirements.indices }
-        is Player.BoundVariable -> requirements.indexOfFirst { it.id == player.name }.takeIf { it >= 0 }
+        is Player.BoundVariable -> slotOf(EffectTarget.BoundVariable(player.name), requirements)
         else -> null
     }
 
@@ -1502,6 +2431,9 @@ object TargetPolarityAnalyzer {
      */
     private fun exchangeSlots(leaf: Effect, requirements: List<TargetRequirement>): List<Pair<Int, TargetPolarity>>? {
         if (leaf !is ExchangeControlEffect) return null
+        if (leaf.exchangeCollections) {
+            return requirements.indices.filter { requirements[it] is TargetPlayer }.map { it to TargetPolarity.FLEXIBLE }
+        }
         return listOf(leaf.target1, leaf.target2).mapNotNull { target ->
             val slot = slotOf(target, requirements) ?: return@mapNotNull null
             slot to if (theirsOnly(requirements[slot])) TargetPolarity.HARMFUL else TargetPolarity.FLEXIBLE
@@ -1558,6 +2490,11 @@ object TargetPolarityAnalyzer {
         is FightEffect -> ownSideSlot(leaf.target1, requirements)
         // Grim Contest lends its creature's toughness the same way a fighter lends its power.
         is MutualDamageEffect -> ownSideSlot(leaf.target1, requirements)
+        // "Target creature blocks target creature this turn if able" (Hunt Down, Rimehorn Aurochs):
+        // the forced blocker is the opponent's, and a creature can't block its own side's attacker,
+        // so the attacker it must meet is ours, the one that wins the fight best.
+        is ForceBlockEffect -> leaf.attacker.takeIf { it.isSlot() }?.let { slotOf(it, requirements) }
+            ?.takeIf { !isOpponentSide(requirements[it]) }
         else -> null
     }
 
@@ -1584,19 +2521,36 @@ object TargetPolarityAnalyzer {
      * "draw cards equal to target creature's power": the gain is the controller's, so the slot is
      * neither helped nor hurt, just read for its size. Named from our own side it is our biggest
      * object to pick, as a recursion slot is our best card; named from anyone's the simulation
-     * weighs which board holds the biggest. Only when nothing else reads the slot.
+     * weighs which board holds the biggest. A player slot whose zone or battlefield the gain
+     * counts reads the same way — "you gain 1 life for each black and/or red permanent target
+     * opponent controls" (Kithkin Zealot): the opponent is only counted, not acted on. Only when
+     * nothing else reads the slot.
      */
     private fun measuredGainSlots(leaves: List<Effect>, requirements: List<TargetRequirement>): Set<Int> {
         fun isController(target: EffectTarget) =
             target == EffectTarget.Controller || target == EffectTarget.PlayerRef(Player.You)
+        val ownLibrary = leaves.mapNotNullTo(HashSet()) { leaf ->
+            val from = (leaf as? GatherCardsEffect)?.source as? CardSource.FromZone
+            leaf.takeIf { from?.zone == Zone.LIBRARY && from.player == Player.You }?.let { (it as GatherCardsEffect).storeAs }
+        }
         val amounts = leaves.mapNotNull { leaf ->
             when (leaf) {
                 is GainLifeEffect -> leaf.amount.takeIf { isController(leaf.target) }
                 is DrawCardsEffect -> leaf.count.takeIf { isController(leaf.target) }
+                // How many cards our own library search finds ("if target opponent controls more
+                // lands than you, … an additional Plains card", Tithe).
+                is SelectFromCollectionEffect -> leaf.takeIf { it.from in ownLibrary }?.let {
+                    when (val mode = it.selection) {
+                        is SelectionMode.ChooseUpTo -> mode.count
+                        is SelectionMode.ChooseExactly -> mode.count
+                        else -> null
+                    }
+                }
                 else -> null
             }
         }
-        return amounts.flatMap(::measuredEntities).mapNotNullTo(HashSet()) { slotOf(it, requirements) }
+        return amounts.flatMap(::measuredEntities).mapNotNullTo(HashSet()) { slotOf(it, requirements) } +
+            amounts.flatMap(::measuredPlayers).mapNotNull { playerSlotOf(it, requirements) }
     }
 
     /** The entities [amount] reads a numeric property of, through its arithmetic. */
@@ -1607,13 +2561,12 @@ object TargetPolarityAnalyzer {
         is DynamicAmount.Multiply -> if (amount.multiplier > 0) measuredEntities(amount.amount) else emptyList()
         is DynamicAmount.Max -> measuredEntities(amount.left) + measuredEntities(amount.right)
         is DynamicAmount.Min -> measuredEntities(amount.left) + measuredEntities(amount.right)
-        is DynamicAmount.IfPositive -> measuredEntities(amount.amount)
         is DynamicAmount.Divide -> measuredEntities(amount.numerator)
         else -> emptyList()
     }
 
     /**
-     * The player slots whose **whole graveyard** a pipeline shuffles back into their own library —
+     * The player slots whose graveyard a pipeline shuffles in whole or in part into their own library —
      * "target player shuffles their graveyard into their library" (Clear the Mind, Learn from the
      * Past). It is the refill [lossSlots] leaves out, Feldon's Cane's and Elixir of Immortality's
      * own-graveyard shuffle given a target: spent cards to draw again and a deck-out staved off,
@@ -1625,7 +2578,7 @@ object TargetPolarityAnalyzer {
         val graveyardOf = HashMap<String, Player>()
         for (leaf in leaves) {
             val source = (leaf as? GatherCardsEffect)?.source as? CardSource.FromZone ?: continue
-            if (source.zone == Zone.GRAVEYARD && source.filter == GameObjectFilter.Any) graveyardOf[leaf.storeAs] = source.player
+            if (source.zone == Zone.GRAVEYARD) graveyardOf[leaf.storeAs] = source.player
         }
         if (graveyardOf.isEmpty()) return emptySet()
         return leaves.mapNotNullTo(HashSet()) { leaf ->
@@ -1634,6 +2587,22 @@ object TargetPolarityAnalyzer {
             val to = move.destination as? CardDestination.ToZone ?: return@mapNotNullTo null
             if (to.zone == Zone.LIBRARY && to.player == player) playerSlotOf(player, requirements) else null
         }
+    }
+
+    private fun groupDiscardRefillsUs(effect: Effect, leaves: List<Effect>): Boolean {
+        for (gather in leaves.filterIsInstance<GatherCardsEffect>()) {
+            val source = gather.source as? CardSource.FromZone ?: continue
+            if (source.zone != Zone.HAND || source.player != Player.EachTargetedPlayer) continue
+            if (leaves.none { it is MoveCollectionEffect && it.moveType == MoveType.Discard && it.from == gather.storeAs }) continue
+            return EffectWalker.leaves(effect).any { condition ->
+                condition is ConditionalOnCollectionEffect && condition.collection == gather.storeAs &&
+                    condition.filter.controllerPredicate == ControllerPredicate.OwnedByYou &&
+                    EffectWalker.leaves(condition.ifNotEmpty).any { draw ->
+                        draw is DrawCardsEffect && (draw.target == EffectTarget.Controller || draw.target == EffectTarget.PlayerRef(Player.You))
+                    }
+            }
+        }
+        return false
     }
 
     /**
@@ -1655,7 +2624,8 @@ object TargetPolarityAnalyzer {
      * A slot's **library** searched and its cards put into the graveyard or exiled (Supreme
      * Inquisitor, Life's Finale) is that loss too: the caster picks the best cards out of the deck.
      * From a target opponent's library it is their loss even when we go on to play the card
-     * (Praetor's Grasp).
+     * (Praetor's Grasp), and so is a card cast straight out of it (Knowledge Exploitation) or put
+     * from it onto our battlefield (Dichotomancy).
      *
      * The player may also be named off an object slot: "search its owner's graveyard, hand, and
      * library for … and exile them" (Surgical Extraction) strips the owner of the target card, so
@@ -1666,10 +2636,88 @@ object TargetPolarityAnalyzer {
      * and calling it two-sided would undo what the draw already reads right.
      */
     private fun lossSlots(leaves: List<Effect>, requirements: List<TargetRequirement>): Set<Int> {
-        val slotOfHand = HashMap<String, Int>()
-        val graveyards = HashSet<String>()
-        val libraries = HashSet<String>()
+        val (slotOfHand, graveyards, libraries, permanents) = heldCards(leaves, requirements)
+        if (slotOfHand.isEmpty()) return emptySet()
+        return leaves.mapNotNullTo(HashSet()) { leaf ->
+            // "For each land target player controls in excess of the number you control, choose a land
+            // that player controls, then the chosen permanents phase out" (Equipoise).
+            if (leaf is PhaseOutEffect) return@mapNotNullTo slotOfHand[leaf.collectionName]
+            // Revealing even one random card from a targeted opponent's hand gives us information.
+            if (leaf is RevealCollectionEffect && !leaf.turnFaceUp &&
+                leaf.from !in graveyards && leaf.from !in libraries && leaf.from !in permanents
+            ) return@mapNotNullTo slotOfHand[leaf.from]?.takeIf { requirements[it] is TargetOpponent }
+            // "Target opponent blights 2" (Champion of the Weird): a -1/-1 counter on a creature
+            // that player controls is theirs to lose, as a sacrifice from among them would be.
+            if (leaf is AddCountersToCollectionEffect) {
+                return@mapNotNullTo slotOfHand[leaf.collectionName]
+                    ?.takeIf { counterPolarity(leaf.counterType) == TargetPolarity.HARMFUL }
+            }
+            // "Search target opponent's library for an instant or sorcery card. You may cast that
+            // card without paying its mana cost" (Knowledge Exploitation): the spell is theirs, cast by us.
+            if (leaf is CastFromCollectionWithoutPayingCostEffect) {
+                return@mapNotNullTo slotOfHand[leaf.from]
+                    ?.takeIf { leaf.from in libraries && requirements[it] is TargetOpponent }
+            }
+            val move = leaf as? MoveCollectionEffect ?: return@mapNotNullTo null
+            val zone = (move.destination as? CardDestination.ToZone)?.zone
+            slotOfHand[move.from]?.takeIf {
+                // Exiled to be cast (Mnemonic Betrayal's kin) is a theft, not a loss to read here.
+                when (move.from) {
+                    in graveyards -> (zone == Zone.EXILE && !CardIntentAnalyzer.usesTheExiledCard(leaves)) ||
+                        (zone == Zone.BATTLEFIELD && requirements[it] is TargetOpponent &&
+                            (move.destination as CardDestination.ToZone).player == Player.You && !move.underOwnersControl)
+                    in libraries -> zone == Zone.GRAVEYARD || (zone == Zone.EXILE &&
+                        (requirements[it] is TargetOpponent || !CardIntentAnalyzer.usesTheExiledCard(leaves))) ||
+                        // "Put those cards onto the battlefield under your control" (Dichotomancy):
+                        // the best of their deck, played by us.
+                        (zone == Zone.BATTLEFIELD && requirements[it] is TargetOpponent &&
+                            (move.destination as CardDestination.ToZone).player == Player.You && !move.underOwnersControl)
+                    // "Target player returns a creature they control to its owner's hand, then
+                    // repeats this process for an artifact, an enchantment, and a land" (Linessa,
+                    // Zephyr Mage's grandeur): permanents bounced off a target player's own board
+                    // are their tempo lost, recast at full price — aimed at an opponent.
+                    in permanents -> zone == Zone.GRAVEYARD || zone == Zone.EXILE || zone == Zone.LIBRARY ||
+                        (zone == Zone.HAND && requirements[it].let { r -> r is TargetPlayer || r is TargetOpponent })
+                    else -> zone == Zone.GRAVEYARD || zone == Zone.EXILE || zone == Zone.LIBRARY
+                }
+            }
+        }
+    }
+
+    /**
+     * The collections of cards a player slot holds, by slot, and which came from a graveyard, a
+     * library, or the battlefield (a player's permanents).
+     */
+    private data class HeldCards(
+        val slots: MutableMap<String, Int> = HashMap(),
+        val graveyards: MutableSet<String> = HashSet(),
+        val libraries: MutableSet<String> = HashSet(),
+        val permanents: MutableSet<String> = HashSet(),
+    )
+
+    /**
+     * What [lossSlots] follows: every collection gathered from a player slot's zones or permanents, and
+     * every one picked from those. A loop over permanents that hands its finds out
+     * ([ForEachEffect.collectCollections]) hands these out too (Dichotomancy searches a target
+     * opponent's library once per permanent); a loop over players or targets rebinds the slots its
+     * body names, so it isn't followed.
+     */
+    private fun heldCards(leaves: List<Effect>, requirements: List<TargetRequirement>): HeldCards {
+        val held = HeldCards()
+        val (slotOfHand, graveyards, libraries, permanents) = held
         for (leaf in leaves) {
+            if (leaf is ForEachEffect && leaf.collectCollections.isNotEmpty() &&
+                (leaf.space is IterationSpace.Group || leaf.space is IterationSpace.Collection)
+            ) {
+                val inner = heldCards(targetLeaves(leaf.body), requirements)
+                for ((each, all) in leaf.collectCollections) {
+                    slotOfHand[all] = inner.slots[each] ?: continue
+                    if (each in inner.graveyards) graveyards += all
+                    if (each in inner.libraries) libraries += all
+                    if (each in inner.permanents) permanents += all
+                }
+                continue
+            }
             if (leaf !is GatherCardsEffect) continue
             // "Exile target creature and all other creatures its controller controls with the same
             // name" (Declaration in Stone) as a pipeline: the stored target permanent, and the
@@ -1683,6 +2731,14 @@ object TargetPolarityAnalyzer {
             }
             if (entitySlot != null) {
                 slotOfHand[leaf.storeAs] = entitySlot
+                continue
+            }
+            // "Destroy all lands target player controls" (Ajani Vengeant's −7): the battlefield is
+            // matched across every player, but the filter's controller confines it to the target
+            // player's board — theirs to lose, as a per-player `BattlefieldMatching` is below.
+            val boardSlot = (leaf.source as? CardSource.BattlefieldMatching)?.let { controllingPlayerSlot(it.filter, requirements) }
+            if (boardSlot != null) {
+                slotOfHand[leaf.storeAs] = boardSlot
                 continue
             }
             val player = when (val source = leaf.source) {
@@ -1717,10 +2773,14 @@ object TargetPolarityAnalyzer {
             when ((leaf.source as? CardSource.FromZone)?.zone) {
                 Zone.GRAVEYARD -> graveyards += leaf.storeAs
                 Zone.LIBRARY -> libraries += leaf.storeAs
+                Zone.BATTLEFIELD -> permanents += leaf.storeAs
                 else -> Unit
             }
+            if (leaf.source is CardSource.ControlledPermanents || leaf.source is CardSource.BattlefieldMatching) {
+                permanents += leaf.storeAs
+            }
         }
-        if (slotOfHand.isEmpty()) return emptySet()
+        if (slotOfHand.isEmpty()) return held
         do {
             val before = slotOfHand.size
             for (leaf in leaves) {
@@ -1729,30 +2789,13 @@ object TargetPolarityAnalyzer {
                         if (slotOfHand.putIfAbsent(it, slot) == null) {
                             if (name in graveyards) graveyards += it
                             if (name in libraries) libraries += it
+                            if (name in permanents) permanents += it
                         }
                     }
                 }
             }
         } while (slotOfHand.size != before)
-        return leaves.mapNotNullTo(HashSet()) { leaf ->
-            // "Target opponent blights 2" (Champion of the Weird): a -1/-1 counter on a creature
-            // that player controls is theirs to lose, as a sacrifice from among them would be.
-            if (leaf is AddCountersToCollectionEffect) {
-                return@mapNotNullTo slotOfHand[leaf.collectionName]
-                    ?.takeIf { counterPolarity(leaf.counterType) == TargetPolarity.HARMFUL }
-            }
-            val move = leaf as? MoveCollectionEffect ?: return@mapNotNullTo null
-            val zone = (move.destination as? CardDestination.ToZone)?.zone
-            slotOfHand[move.from]?.takeIf {
-                // Exiled to be cast (Mnemonic Betrayal's kin) is a theft, not a loss to read here.
-                when (move.from) {
-                    in graveyards -> zone == Zone.EXILE && !CardIntentAnalyzer.usesTheExiledCard(leaves)
-                    in libraries -> zone == Zone.GRAVEYARD || (zone == Zone.EXILE &&
-                        (requirements[it] is TargetOpponent || !CardIntentAnalyzer.usesTheExiledCard(leaves)))
-                    else -> zone == Zone.GRAVEYARD || zone == Zone.EXILE || zone == Zone.LIBRARY
-                }
-            }
-        }
+        return held
     }
 
     /**
@@ -1860,6 +2903,17 @@ object TargetPolarityAnalyzer {
     }
 
     /**
+     * Whether a permanent [requirement] can name goes back to *our* hand when it is returned: one
+     * on our side ([isOwnSide]), or "target creature you own" (The Eagles Are Coming!), which is our
+     * card even while someone else controls it.
+     */
+    internal fun returnsToOurHand(requirement: TargetRequirement): Boolean = isOwnSide(requirement) ||
+        objectFilter(requirement)?.let {
+            it.zone == Zone.BATTLEFIELD && it.alternatives.isEmpty() &&
+                it.baseFilter.controllerPredicate == ControllerPredicate.OwnedByYou
+        } == true
+
+    /**
      * A move onto a library that leaves its starting zone unsaid, with that zone filled in from its
      * target's requirement: `Effects.PutOnTopOfLibrary(target)` over "target nonland permanent" is a
      * tuck off the battlefield, over "target card in your graveyard" a recursion. Only a library move
@@ -1916,10 +2970,7 @@ object TargetPolarityAnalyzer {
     ): TargetPolarity? {
         val leaves = EffectWalker.payoffLeaves(effect)
         val names = HashSet(collections)
-        do {
-            val before = names.size
-            for (leaf in leaves) names += CardIntentAnalyzer.derivedCollections(leaf, names)
-        } while (names.size != before)
+        CardIntentAnalyzer.expandDerivedCollections(leaves, names)
         var taken = false
         var handedBack = false
         val moves = leaves.filterIsInstance<MoveCollectionEffect>().filter { it.from in names }
@@ -1930,6 +2981,7 @@ object TargetPolarityAnalyzer {
             when {
                 to.zone == Zone.GRAVEYARD || to.zone == Zone.EXILE -> taken = true
                 to.zone == Zone.HAND && to.player == Player.You -> taken = true
+                to.zone == Zone.BATTLEFIELD && to.player == Player.You && !move.underOwnersControl -> taken = true
                 to.zone == Zone.HAND -> handedBack = true
             }
         }
@@ -1940,12 +2992,22 @@ object TargetPolarityAnalyzer {
         }
     }
 
+    // The revealed card is a copy template, then goes back to the same library.
+    // Which library supplies the best creature depends on the decks.
+    private fun copiesLibraryMatch(walk: GatherUntilMatchEffect, effect: Effect): Boolean {
+        val payoff = EffectWalker.payoffLeaves(effect)
+        return payoff.any { it is EachPermanentBecomesCopyOfTargetEffect && it.affected == EffectTarget.Self &&
+            (it.target as? EffectTarget.PipelineTarget)?.collectionName == walk.storeMatch } &&
+            payoff.any { it is MoveCollectionEffect && it.from == walk.storeRevealed &&
+                it.destination == CardDestination.ToZone(Zone.LIBRARY, walk.player, ZonePlacement.Bottom) }
+    }
+
     /** Whether [requirement]'s filter keeps its target on an opponent's side ("… an opponent controls"). */
     private fun isOpponentSide(requirement: TargetRequirement): Boolean {
         val filter = (((requirement as? TargetOther)?.baseRequirement ?: requirement) as? TargetObject)?.filter
             ?: return false
         return filter.alternatives.isEmpty() &&
-            filter.baseFilter.controllerPredicate == ControllerPredicate.ControlledByOpponent
+            CardIntentAnalyzer.someoneElses(filter.baseFilter.controllerPredicate)
     }
 
     /**
@@ -1970,7 +3032,7 @@ object TargetPolarityAnalyzer {
      * hold only some slots' targets, so it names no slot by itself.)
      */
     internal fun allChosenTargets(effect: Effect): Set<String> =
-        EffectWalker.leaves(effect).filterIsInstance<GatherCardsEffect>()
+        EffectWalker.payoffLeaves(effect).filterIsInstance<GatherCardsEffect>()
             .filter { it.source == CardSource.ChosenTargets }.mapTo(HashSet()) { it.storeAs }
 
     /** The slots of [requirements] that choose an object rather than a player. */
@@ -2005,8 +3067,96 @@ object TargetPolarityAnalyzer {
      * returning what it moved to the battlefield (a pipeline blink).
      */
     internal fun removesChosenTargets(move: MoveCollectionEffect, effect: Effect): Boolean =
-        (move.from in allChosenTargets(effect) || move.from in randomPicksOfChosenTargets(effect)) &&
-            removesForGood(move, effect)
+        (move.from in allChosenTargets(effect) || move.from in randomPicksOfChosenTargets(effect) ||
+            remainderCounters(move, effect) != null) && removesForGood(move, effect)
+
+    // Retribution hurts both piles. Cannibalize grows the survivor, so either side can be worth targeting.
+    private fun remainderCounters(move: MoveCollectionEffect, effect: Effect): TargetPolarity? {
+        val leaves = EffectWalker.leaves(effect)
+        val split = leaves.filterIsInstance<SelectFromCollectionEffect>().firstOrNull {
+            it.storeSelected == move.from && it.storeRemainder != null && it.from in allChosenTargets(effect)
+        } ?: return null
+        return leaves.filterIsInstance<AddCountersToCollectionEffect>()
+            .firstOrNull { it.collectionName == split.storeRemainder }
+            ?.let { counterPolarity(it.counterType) }
+            ?.takeIf { it == TargetPolarity.BENEFICIAL || it == TargetPolarity.HARMFUL }
+    }
+
+    /**
+     * The slots whose target the board sweep gathered as [collection] names outright — one
+     * alternative of its filter is the target itself ([StatePredicate.IsEntity]), beside what else
+     * the sweep takes along ("… and all other creatures with the same name as that creature").
+     */
+    private fun sweptTargetSlots(
+        collection: String, effect: Effect, requirements: List<TargetRequirement>,
+    ): List<Pair<Int, TargetPolarity>> =
+        EffectWalker.leaves(effect).filterIsInstance<GatherCardsEffect>()
+            .filter { it.storeAs == collection }
+            .flatMap { gather ->
+                when (val pool = gather.source) {
+                    is CardSource.BattlefieldMatching -> {
+                        val filter = pool.filter
+                        // The target creature is also in the group of all creatures sharing its
+                        // name (Isle of Vesuva), unless the effect explicitly spares the target.
+                        val same = filter.cardPredicates.filterIsInstance<CardPredicate.SharesNameWith>().singleOrNull()
+                        val slots = if (same != null && pool.player == Player.Each && !pool.excludeChosenTargets &&
+                            !pool.group.excludeTarget && filter == GameObjectFilter.Creature.sharingNameWith(same.entity)
+                        ) {
+                            listOfNotNull(slotOf(same.entity, requirements)?.takeIf {
+                                objectFilter(requirements[it])?.baseFilter == GameObjectFilter.Creature
+                            })
+                        } else namedMembers(filter, requirements)
+                        slots.map { it to TargetPolarity.HARMFUL }
+                    }
+                    // A name supplied by our own graveyard card can remove an opposing permanent.
+                    // Leave both graveyards open for simulation when the sweep reaches the battlefield.
+                    is CardSource.FromMultipleZones -> {
+                        if (pool.player != Player.Each || Zone.GRAVEYARD !in pool.zones) return@flatMap emptyList()
+                        val same = pool.filter.cardPredicates.singleOrNull() as? CardPredicate.SharesNameWith
+                            ?: return@flatMap emptyList()
+                        if (pool.filter != GameObjectFilter.Any.sharingNameWith(same.entity)) return@flatMap emptyList()
+                        val slot = slotOf(same.entity, requirements) ?: return@flatMap emptyList()
+                        if (slot !in hateGraveyardSlots(requirements)) return@flatMap emptyList()
+                        val polarity = if (Zone.BATTLEFIELD in pool.zones) TargetPolarity.FLEXIBLE else TargetPolarity.HARMFUL
+                        listOf(slot to polarity)
+                    }
+                    else -> emptyList()
+                }
+            }
+            .distinct()
+
+    private fun bouncedSlots(
+        move: MoveCollectionEffect,
+        effect: Effect,
+        requirements: List<TargetRequirement>,
+    ): List<Int> {
+        if (move.from in allChosenTargets(effect)) return permanentSlots(requirements)
+        // Filtering out the creatures their controllers spared is still a bounce of
+        // chosen targets. With one declaration every surviving member has the same slot.
+        if (requirements.size == 1 && move.from in chosenTargetCollections(effect)) return permanentSlots(requirements)
+        // A name sweep also includes the original, unless the gather excludes it.
+        return EffectWalker.leaves(effect).filterIsInstance<GatherCardsEffect>().mapNotNull { gather ->
+            if (gather.storeAs != move.from) return@mapNotNull null
+            val source = gather.source as? CardSource.BattlefieldMatching ?: return@mapNotNull null
+            if (source.excludeChosenTargets || source.group.excludeTarget || source.player != Player.Each) return@mapNotNull null
+            // Returning the target's combat partners saves one side and costs the other
+            // tempo. A bounce can also rescue our creatures by naming the one fighting them.
+            val combat = source.filter.statePredicates.filterIsInstance<StatePredicate.IsBlockingEntity>().singleOrNull()
+            if (combat != null && combat.eitherDirection) return@mapNotNull slotOf(combat.reference, requirements)
+            // The explicit target branch also picks a nameless permanent (Echoing Truth).
+            namedMembers(source.filter, requirements).singleOrNull()?.let { return@mapNotNull it }
+            val same = source.filter.cardPredicates.filterIsInstance<CardPredicate.SharesNameWith>().singleOrNull()
+                ?: return@mapNotNull null
+            if (source.filter != GameObjectFilter.Permanent.sharingNameWith(same.entity)) return@mapNotNull null
+            slotOf(same.entity, requirements)
+        }
+    }
+
+    private fun namedMembers(filter: GameObjectFilter, requirements: List<TargetRequirement>): List<Int> =
+        filter.anyOf.ifEmpty { listOf(filter) }
+            .flatMap { it.statePredicates }
+            .mapNotNull { predicate -> (predicate as? StatePredicate.IsEntity)?.let { slotOf(it.reference, requirements) } }
+            .distinct()
 
     /**
      * The collections [effect] picks **at random** out of its own chosen targets — "choose target
@@ -2057,6 +3207,25 @@ object TargetPolarityAnalyzer {
     }
 
     /**
+     * "Attach all Auras enchanting target permanent to another permanent with the same controller"
+     * (Glamer Spinners): [gather] collects what is attached to a target ([CardSource.AttachedTo])
+     * and an [AttachToChosenHostEffect] moves that collection onto one host picked at resolution.
+     * Nothing leaves play: their buff Auras shifted off their best attacker, our Pacifism shifted
+     * onto their better creature, or our own Auras rescued from a host about to die — the slot can
+     * be either side's, so it reads [TargetPolarity.FLEXIBLE] and the simulation weighs the board.
+     */
+    private fun rehostedAttachmentSlot(
+        gather: GatherCardsEffect,
+        effect: Effect,
+        requirements: List<TargetRequirement>,
+    ): Int? {
+        val source = gather.source as? CardSource.AttachedTo ?: return null
+        if (source.zone != Zone.BATTLEFIELD) return null
+        val rehosted = EffectWalker.leaves(effect).any { it is AttachToChosenHostEffect && it.from == gather.storeAs }
+        return if (rehosted) slotOf(source.host, requirements) else null
+    }
+
+    /**
      * Whether [move] puts what it moves into a graveyard or exile for good — [removesChosenTargets]
      * without asking where the moved collection came from.
      */
@@ -2076,10 +3245,7 @@ object TargetPolarityAnalyzer {
             leaves.filterIsInstance<GatherCardsEffect>()
                 .filter { it.source is CardSource.FromLinkedExile }.mapTo(moved) { it.storeAs }
         }
-        do {
-            val before = moved.size
-            for (leaf in leaves) moved += CardIntentAnalyzer.derivedCollections(leaf, moved)
-        } while (moved.size != before)
+        CardIntentAnalyzer.expandDerivedCollections(leaves, moved)
         // "Destroy up to three target creatures … Return each card put into a graveyard this way to
         // the battlefield under your control" (Sorin, Lord of Innistrad): a destruction whose cards
         // come back under the caster's control is not a blink but a steal — still removal for the
@@ -2096,6 +3262,12 @@ object TargetPolarityAnalyzer {
     private fun hateGraveyardSlots(requirements: List<TargetRequirement>): List<Int> = requirements.indices.filter { slot ->
         val filter = objectFilter(requirements[slot])
         filter?.zone == Zone.GRAVEYARD && !ownGraveyardOnly(filter)
+    }
+
+    /** The graveyard-card slots of [requirements] confined to our own graveyard. */
+    private fun ownGraveyardSlots(requirements: List<TargetRequirement>): List<Int> = requirements.indices.filter { slot ->
+        val filter = objectFilter(requirements[slot])
+        filter?.zone == Zone.GRAVEYARD && ownGraveyardOnly(filter)
     }
 
     /** The slots of [requirements] that choose a permanent: no player, and no card in another zone. */
@@ -2118,6 +3290,20 @@ object TargetPolarityAnalyzer {
         return permanentSlots(requirements)
     }
 
+    /** Each owner orders their own targets on top (Plow Under). All targets leave play. */
+    internal fun ownersPutTargetsOnTop(effect: Effect): Boolean {
+        val steps = (effect as? CompositeEffect)?.effects ?: return false
+        val chosen = steps.firstOrNull() as? GatherCardsEffect ?: return false
+        if (chosen.source != CardSource.ChosenTargets) return false
+        val loop = steps.getOrNull(1) as? ForEachEffect ?: return false
+        if ((loop.space as? IterationSpace.Players)?.players != Player.ActivePlayerFirst) return false
+        val body = (loop.body as? CompositeEffect)?.effects ?: return false
+        val own = body.firstOrNull() as? FilterCollectionEffect ?: return false
+        val move = body.getOrNull(1) as? MoveCollectionEffect ?: return false
+        return own.from == chosen.storeAs && own.filter == GameObjectFilter.Any.ownedByYou() &&
+            move.from == own.storeMatching && move.destination == CardDestination.ToZone(Zone.LIBRARY, Player.You, ZonePlacement.Top)
+    }
+
     /**
      * Whether [effect] is a pipeline blink: it exiles its own chosen targets and, in the same
      * resolution, moves them — the exiled collection, or the source's linked-exile pile it filled —
@@ -2125,9 +3311,17 @@ object TargetPolarityAnalyzer {
      * condition is still a leaf here, so this reads the card's plan, as [EffectWalker.blinkMoves]
      * does for "exile it, then return it".
      */
-    internal fun blinksChosenTargets(effect: Effect): Boolean {
+    internal fun blinksChosenTargets(effect: Effect): Boolean =
+        blinksCollections(effect, chosenTargetCollections(effect)) || blinkedEntities(effect).isNotEmpty()
+
+    private fun blinkedEntities(effect: Effect): List<EffectTarget> =
+        EffectWalker.leaves(effect).filterIsInstance<GatherCardsEffect>().mapNotNull { gather ->
+            val entity = (gather.source as? CardSource.Entity)?.entity ?: return@mapNotNull null
+            entity.takeIf { it.isSlot() && blinksCollections(effect, setOf(gather.storeAs)) }
+        }
+
+    private fun blinksCollections(effect: Effect, chosen: Set<String>): Boolean {
         val leaves = EffectWalker.leaves(effect)
-        val chosen = chosenTargetCollections(effect)
         if (chosen.isEmpty()) return false
         val exiles = leaves.filterIsInstance<MoveCollectionEffect>()
             .filter { it.from in chosen && (it.destination as? CardDestination.ToZone)?.zone == Zone.EXILE }
@@ -2136,6 +3330,10 @@ object TargetPolarityAnalyzer {
         if (exiles.any { it.linkToSource }) {
             leaves.filterIsInstance<GatherCardsEffect>()
                 .filter { it.source is CardSource.FromLinkedExile }.mapTo(exiled) { it.storeAs }
+        }
+        // A shuffled pile can bring the exiled cards back together with a library search.
+        for (pile in leaves.filterIsInstance<ShufflePileEffect>()) {
+            if (pile.from.any { it in exiled }) exiled += pile.storeAs
         }
         return leaves.any {
             it is MoveCollectionEffect && it.from in exiled &&
@@ -2165,13 +3363,16 @@ object TargetPolarityAnalyzer {
                 is CardSource.ChosenTargets ->
                     requirements.indices.toList().takeIf { it.isNotEmpty() && it.all(::inGraveyard) }
                 is CardSource.Entity -> slotOf(source.entity, requirements)?.takeIf(::inGraveyard)?.let(::listOf)
+                // A sweep may explicitly select the target alongside all of its namesakes.
+                is CardSource.FromZone -> if (source.zone == Zone.GRAVEYARD && source.player == Player.You) {
+                    namedMembers(source.filter, requirements)
+                        .filter { inGraveyard(it) && ownGraveyardOnly(objectFilter(requirements[it])) }
+                        .takeIf { it.isNotEmpty() }
+                } else null
                 else -> null
             } ?: continue
             val collections = hashSetOf(gather.storeAs)
-            do {
-                val before = collections.size
-                for (leaf in leaves) collections += CardIntentAnalyzer.derivedCollections(leaf, collections)
-            } while (collections.size != before)
+            CardIntentAnalyzer.expandDerivedCollections(leaves, collections)
             val comesBack = leaves.any { leaf ->
                 val move = leaf as? MoveCollectionEffect ?: return@any false
                 val to = move.destination as? CardDestination.ToZone ?: return@any false
@@ -2182,7 +3383,16 @@ object TargetPolarityAnalyzer {
                     else -> false
                 }
             }
-            if (comesBack) returned += slots
+            // An exiled card used as the template for our token copy is also worth
+            // picking for its power. Follow the specific move's output through its gate.
+            val copied = slots.all { ownGraveyardOnly(objectFilter(requirements[it])) } &&
+                leaves.filterIsInstance<MoveCollectionEffect>().any { move ->
+                    move.from in collections && move.storeMovedAs != null &&
+                        (move.destination as? CardDestination.ToZone)?.zone == Zone.EXILE &&
+                        EffectWalker.payoffLeaves(effect).any { it is CreateTokenCopyOfTargetEffect &&
+                            it.controller == null && (it.target as? EffectTarget.PipelineTarget)?.collectionName == move.storeMovedAs }
+                }
+            if (comesBack || copied) returned += slots
         }
         return returned
     }
@@ -2219,7 +3429,9 @@ object TargetPolarityAnalyzer {
 
     /** The permanent slots a pipeline blinks ([blinksChosenTargets]). */
     private fun pipelineBlinkSlots(effect: Effect, requirements: List<TargetRequirement>): List<Int> {
-        if (!blinksChosenTargets(effect)) return emptyList()
+        if (!blinksCollections(effect, chosenTargetCollections(effect))) {
+            return blinkedEntities(effect).mapNotNull { slotOf(it, requirements) }.filter { it in permanentSlots(requirements) }
+        }
         return requirements.indices.filter { slot ->
             val requirement = (requirements[slot] as? TargetOther)?.baseRequirement ?: requirements[slot]
             requirement is TargetObject && requirement.filter.zone.let { it == null || it == Zone.BATTLEFIELD }
@@ -2228,14 +3440,24 @@ object TargetPolarityAnalyzer {
 
     /**
      * Whether [requirements]' first slot is a target opponent and some step of [leaves] has that
-     * player make the selection ([Chooser.TargetPlayer] resolves to the first target).
+     * player make the selection ([Chooser.TargetPlayer] resolves to the first target) — or decide a
+     * punisher gate between two payoffs of ours ("target opponent may choose to put those cards into
+     * your hand. If they don't, … draw five cards", Covenant of Minds), when neither branch names
+     * the slot itself.
      */
     private fun decidedByTargetOpponent(leaves: List<Effect>, requirements: List<TargetRequirement>): Boolean {
         val first = requirements.firstOrNull()?.let { (it as? TargetOther)?.baseRequirement ?: it }
         if (first !is TargetOpponent) return false
         return leaves.any {
             (it is SelectFromCollectionEffect && it.chooser == Chooser.TargetPlayer) ||
-                (it is ChoosePileEffect && it.chooser == Chooser.TargetPlayer)
+                // A targeted opponent can also make a non-targeting choice in their own
+                // player frame. Their selection is collected for a later step.
+                (it is ForEachEffect && (it.space as? IterationSpace.Players)?.players == Player.TargetOpponent &&
+                    EffectWalker.leaves(it.body).any { pick ->
+                        pick is SelectTargetEffect && pick.nonTargeting && !pick.atRandom && pick.storeAs in it.collectCollections
+                    }) ||
+                (it is ChoosePileEffect && it.chooser == Chooser.TargetPlayer) ||
+                (it is GatedEffect && it.otherwise != null && it.decisionMaker?.let { decider -> slotOf(decider, requirements) } == 0)
         }
     }
 
@@ -2263,10 +3485,7 @@ object TargetPolarityAnalyzer {
                 source.filter.cardPredicates.any { it is CardPredicate.NameEqualsChosen && it.variableName in names }
         }.mapTo(HashSet()) { it.storeAs }
         if (found.isEmpty()) return emptyList()
-        do {
-            val before = found.size
-            for (leaf in leaves) found += CardIntentAnalyzer.derivedCollections(leaf, found)
-        } while (found.size != before)
+        CardIntentAnalyzer.expandDerivedCollections(leaves, found)
         val toHand = leaves.any { leaf ->
             val to = (leaf as? MoveCollectionEffect)?.destination as? CardDestination.ToZone
             leaf is MoveCollectionEffect && leaf.from in found && to?.zone == Zone.HAND && to.player == Player.You
@@ -2288,26 +3507,24 @@ object TargetPolarityAnalyzer {
         // Electrolyze, Arc Lightning): damage to each target the requirement chose, like the
         // named [DealDamageEffect] — the leaf carries no target of its own, so the slot is read here.
         is DividedDamageEffect -> TargetPolarity.HARMFUL
+        is SwapBlockingAssignmentsEffect, is ChangeSpellTargetEffect -> TargetPolarity.FLEXIBLE
         is CounterEffect ->
             if (leaf.targetSource == CounterTargetSource.Chosen) TargetPolarity.HARMFUL else null
         is ExileTargetSpellEffect -> TargetPolarity.HARMFUL
         // "Counter target black spell unless its controller pays {B} or {3}" (Thrull Wizard): the
         // spell's controller buys it out of the suffer, so the slot reads as the suffer's own does.
         is PayOrSufferEffect -> if (leaf.player != EffectTarget.TargetController) null else
-            targetLeaves(leaf.suffer).mapNotNull(::implicitTargetPolarity).distinct().singleOrNull()
+            targetLeaves(leaf.suffer).mapNotNull { penalty ->
+                // The controller may pay to avoid destruction later in combat (Winter's Chill).
+                if (penalty is CreateDelayedTriggerEffect && EffectWalker.firedLeaves(penalty).any {
+                        it is MoveToZoneEffect && it.byDestruction && it.target == EffectTarget.ContextTarget(0)
+                    }) TargetPolarity.HARMFUL
+                else implicitTargetPolarity(penalty)
+            }.distinct().singleOrNull()
         // "Return target spell to its owner's hand" (Failure, Reprieve, Hullbreaker Horror): the
         // spell is undone and its mana spent for nothing — a tempo counter, only worth aiming at
         // an opposing spell.
         is ReturnSpellToOwnersHandEffect -> TargetPolarity.HARMFUL
-        // A redirect takes the spell or ability away from what its controller aimed it at. Pulled
-        // onto this creature (Spellskite, Hydroelectric Specimen) or off ourselves (Reflecting
-        // Mirror), it is only ever worth doing to an opposing object. An unrestricted "change the
-        // target" (Bolt Bend, Misdirection) can also re-aim one of ours whose target went bad, so
-        // its slot stays open to both sides; where it points is the decision's question.
-        // A redirect of a spell named by reference (the triggering spell) aims at nothing chosen.
-        is ChangeTargetEffect -> if (leaf.spell != EffectTarget.ContextTarget(0)) null else
-            if (leaf.newTarget != null || leaf.onlyIfCurrentTargetIsController) TargetPolarity.HARMFUL
-            else TargetPolarity.FLEXIBLE
         else -> null
     }
 
@@ -2323,6 +3540,19 @@ object TargetPolarityAnalyzer {
         // "If damage is prevented this way, you may have Channel Harm deal that much damage to
         // target creature": the shield's reaction can name the spell's own targets, read as the
         // reaction's leaves are anywhere else — a damage reaction aims at their side.
+        // Opposite outcomes of a flip never happen together. The same amount of life
+        // won or lost by a target (Game of Chaos) makes it a gamble on either side.
+        if (leaf is FlipCoinEffect) {
+            fun swings(gain: Effect?, loss: Effect?): List<EffectTarget> {
+                if (gain == null || loss == null) return emptyList()
+                val losses = EffectWalker.payoffLeaves(loss).filterIsInstance<LoseLifeEffect>()
+                return EffectWalker.payoffLeaves(gain).filterIsInstance<GainLifeEffect>().mapNotNull { win ->
+                    win.target.takeIf { target -> losses.any { it.target == target && it.amount == win.amount } }
+                }
+            }
+            return (swings(leaf.wonEffect, leaf.lostEffect) + swings(leaf.lostEffect, leaf.wonEffect))
+                .map { it to TargetPolarity.FLEXIBLE }
+        }
         val reaction = (leaf as? PreventDamageEffect)?.onPrevented
         if (leaf is PreventDamageEffect && reaction != null) {
             return classify(leaf.copy(onPrevented = null), definitions, source) +
@@ -2350,7 +3580,25 @@ object TargetPolarityAnalyzer {
         // Lithoform Engine): the copy is ours
         // whichever side the original belongs to, and it is worth what that object does, which
         // only the stack shows — so both sides stay open, as a copied permanent's source does.
+        if (leaf is com.wingedsheep.sdk.scripting.effects.ChangeSpellXEffect)
+            return listOf(leaf.target to TargetPolarity.BENEFICIAL)
         if (leaf is CopyTargetSpellOrAbilityEffect) return listOf(leaf.target to TargetPolarity.FLEXIBLE)
+        if (leaf is CopyForOtherPossibleTargetsEffect) return listOf(leaf.target to TargetPolarity.FLEXIBLE)
+        if (leaf is TakeDesignationEffect) return listOf(leaf.target to TargetPolarity.BENEFICIAL)
+        if (leaf is GrantPlayerProtectionEffect) return listOfNotNull(
+            leaf.target to TargetPolarity.BENEFICIAL,
+            // The chosen player supplies the protection quality. They can also be
+            // getting an extra turn, so choosing the threat depends on the position.
+            leaf.fromPlayer?.let { it to TargetPolarity.FLEXIBLE },
+        )
+        // A forced attack constrains the attacker and threatens the named defender.
+        if (leaf is GoadEffect) return listOf(
+            leaf.target to if (leaf.remove) TargetPolarity.BENEFICIAL else TargetPolarity.HARMFUL,
+        )
+        if (leaf is MarkMustAttackEffect) return listOfNotNull(
+            leaf.target to TargetPolarity.HARMFUL,
+            leaf.defender?.let { it to TargetPolarity.HARMFUL },
+        )
         // "The controller of target spell copies it" (Meletis Charlatan) hands the copy to the
         // spell's own controller, so it is a gift to that side: aim it at our own spells.
         if (leaf is CopyTargetSpellEffect) {
@@ -2387,11 +3635,11 @@ object TargetPolarityAnalyzer {
         // one targeted source ("by target attacking creature", Shimian Night Stalker; "by target
         // sorcery spell", Reverberation) is aimed at a threat: theirs.
         if (leaf is RedirectDamageFromChosenSourceEffect) return listOfNotNull(
-            leaf.protectedTarget.takeIf { it.isSlot() }?.let { it to TargetPolarity.BENEFICIAL },
-            leaf.redirectTo.takeIf { it.isSlot() }?.let { it to TargetPolarity.HARMFUL },
+            leaf.protectedTarget?.takeIf { it.isSlot() }?.let { it to TargetPolarity.BENEFICIAL },
+            leaf.redirectTo?.takeIf { it.isSlot() }?.let { it to TargetPolarity.HARMFUL },
         )
         if (leaf is RedirectNextDamageEffect) return listOfNotNull(
-            *leaf.protectedTargets.filter { it.isSlot() }.map { it to TargetPolarity.BENEFICIAL }.toTypedArray(),
+            *leaf.protectedTargets.filter { it.isSlot() || it in HOST_TARGETS }.map { it to TargetPolarity.BENEFICIAL }.toTypedArray(),
             leaf.redirectTo.takeIf { it.isSlot() }?.let { it to TargetPolarity.HARMFUL },
             leaf.fromSource?.takeIf { it.isSlot() }?.let { it to TargetPolarity.HARMFUL },
         )
@@ -2402,8 +3650,15 @@ object TargetPolarityAnalyzer {
         // handed over is the price of it, read as an exchange's own side is: understood, pruning
         // nothing, and the removal ranking still gives away our worst.
         if (leaf is GiveControlToTargetPlayerEffect) return listOfNotNull(
-            leaf.permanent.takeIf { it.isSlot() }?.let { it to TargetPolarity.FLEXIBLE },
+            leaf.permanent.takeIf { it.isSlot() || it == EffectTarget.IterationEntity }?.let { it to TargetPolarity.FLEXIBLE },
             leaf.newController.takeIf { it.isSlot() }?.let { it to TargetPolarity.FLEXIBLE },
+        )
+        // "Exile target creature or enchantment you don't control until target enchantment you control
+        // leaves the battlefield" (Calix, Destiny's Hand): the exile holds only while the anchor
+        // stays, so the anchor goes on a permanent of ours.
+        if (leaf is MoveUntilSourceLeavesEffect && leaf.anchor.isSlot()) return listOfNotNull(
+            leaf.target.takeIf { it.isSlot() }?.let { it to TargetPolarity.HARMFUL },
+            leaf.anchor to TargetPolarity.BENEFICIAL,
         )
         punisherReading(leaf, definitions, source)?.let { return it }
         val polarity: Pair<EffectTarget, TargetPolarity?> = when (leaf) {
@@ -2417,7 +3672,14 @@ object TargetPolarityAnalyzer {
             // flexible: bouncing your own creature in response to removal is a real play
             // (`lastchance-05`). A move onto the battlefield or out of a graveyard is
             // recursion, whose polarity is about the card's owner rather than a controller.
+            // "Choose target face-up exiled card. Its owner shuffles it into their library"
+            // (Riftsweeper): a face-up card left in exile is one its owner still has a use for —
+            // a suspended spell counting down, an adventurer, a plotted or impulse-drawn card, a
+            // creature held until a source leaves — and the shuffle takes that use away, as
+            // exiling a card out of a graveyard takes away its recursion. Aimed at an opponent's.
             is MoveToZoneEffect -> leaf.target to when {
+                leaf.fromZone == Zone.EXILE && leaf.destination == Zone.LIBRARY && leaf.target.isSlot() ->
+                    TargetPolarity.HARMFUL
                 leaf.fromZone != null && leaf.fromZone != Zone.BATTLEFIELD -> null
                 leaf.destination == Zone.GRAVEYARD || leaf.destination == Zone.EXILE -> TargetPolarity.HARMFUL
                 leaf.destination == Zone.LIBRARY &&
@@ -2454,12 +3716,15 @@ object TargetPolarityAnalyzer {
             // teammates. Neither the one-blocker nor the all-blockers form fixes a target side;
             // keep both sides available to simulation, including beside a pump (Emergent Growth).
             is MustBeBlockedEffect -> leaf.target to TargetPolarity.FLEXIBLE
+            // Making an unblocked attacker blocked stops it hitting the defender (Dazzling Beauty).
+            is BecomeBlockedEffect -> leaf.attacker to TargetPolarity.HARMFUL
             // "Remove target attacking or blocking creature from combat" (Hollowhenge Spirit,
             // Reconnaissance, Gustcloak Sentinel's kin): an opposing attacker that deals no damage,
             // or a blocker pulled off our attacker — but also our own blocked attacker or doomed
             // blocker saved from the fight. Both sides are real plays, and which one wins is the
             // board's question, so the slot stays open for the simulation.
             is RemoveFromCombatEffect -> leaf.target to TargetPolarity.FLEXIBLE
+            is ReselectAttackDefenderEffect -> leaf.target to TargetPolarity.FLEXIBLE
             // "Change the text of target spell or permanent by replacing all instances of one color
             // word with another" (Sleight of Mind, Trait Doctoring, Crystal Spray's basic land type):
             // its worth is the words the target carries — our creature's "protection from white"
@@ -2467,6 +3732,17 @@ object TargetPolarityAnalyzer {
             // control — and the words are chosen on resolution. Neither side is fixed, so both stay
             // open and the simulation weighs what each candidate's rewritten text does.
             is ChangeWordInTextEffect -> leaf.target to TargetPolarity.FLEXIBLE
+            // A redirect takes the spell or ability away from what its controller aimed it at. Pulled
+            // onto this creature (Spellskite, Hydroelectric Specimen) or off ourselves (Reflecting
+            // Mirror), it is only ever worth doing to an opposing object. An unrestricted "change the
+            // target" (Bolt Bend, Misdirection) can also re-aim one of ours whose target went bad, so
+            // its slot stays open to both sides; where it points is the decision's question.
+            // A redirect of a spell named by reference (the triggering spell) aims at nothing chosen.
+            is ChangeTargetEffect -> leaf.spell to
+                if (leaf.newTarget != null || leaf.onlyIfCurrentTargetIsController) TargetPolarity.HARMFUL
+                else TargetPolarity.FLEXIBLE
+            is AnimateLandEffect -> leaf.target to if (leaf.power <= 1 && leaf.toughness <= 1)
+                TargetPolarity.FLEXIBLE else TargetPolarity.BENEFICIAL
             // "Target land becomes a 3/3 Elemental creature with haste until end of turn" (Embodiment
             // of Fury): a body-sized animate names nothing here, like a large base above, and alone it
             // reads as a gift ([animateSlots]). Beside an effect that reads the slot one way (Lizard,
@@ -2474,13 +3750,16 @@ object TargetPolarityAnalyzer {
             // small to fight with (a 0/1 or 1/1) is as often the setup for killing it: either side.
             is BecomeCreatureEffect -> if (baseStatsPolarity(leaf.power, leaf.toughness) != null)
                 leaf.target to TargetPolarity.FLEXIBLE else return emptyList()
+            // "Target land you control becomes the basic land type of your choice until end of turn"
+            // (Grixis Illusionist, Dream Thrush): fixing our own colours, or rewriting theirs so it
+            // taps for the wrong one or opens a landwalk (Slimy Kavu's Swamp). The land loses its
+            // old type's mana ability and gains the new one's (CR 305.7); which side that helps is
+            // the board's to say.
+            is SetLandTypeEffect -> leaf.target to TargetPolarity.FLEXIBLE
             // "Target creature blocks this turn if able" (Peema Aether-Seer, Culvert Ambusher):
             // takes the block choice away from its controller, dragging the creature into a block
             // it would not have made — the opponent's creature, like "can't block" above.
             is MarkMustBlockEffect -> leaf.target to TargetPolarity.HARMFUL
-            // "Target creature an opponent controls attacks … if able" (Alluring Siren, Gideon,
-            // Battle-Forged): the attack choice taken away — the attacking mirror of the forced block.
-            is MarkMustAttackEffect -> leaf.target to TargetPolarity.HARMFUL
             // "Up to one target creature defending player controls blocks it this combat if able"
             // (Impetuous Devils, Avalanche Tusker): the same forced block, pinned to the attacker
             // that names it — a blocker dragged off the rest of the defence or into a bad trade.
@@ -2504,6 +3783,15 @@ object TargetPolarityAnalyzer {
             // poison would help them, but the cards aim it at an opponent to shut off their engine.
             is LockPlayerCountersEffect -> leaf.target to TargetPolarity.HARMFUL
             is MarkExileOnDeathEffect -> leaf.target to TargetPolarity.HARMFUL
+            // "The next time damage would be dealt to target creature this turn, destroy that creature
+            // instead" (Kill-Suit Cultist): any damage at all is lethal to it. Other results name nothing.
+            is GrantReplacementEffectEffect ->
+                if (removesWhatWouldBeDamaged(leaf.replacement)) leaf.target to TargetPolarity.HARMFUL else return emptyList()
+            // "Create a 1/1 Saproling creature token that's blocking target creature attacking you" (Flash
+            // Foliage): the attacker is stopped and fought by a body it didn't have to face, so it is
+            // theirs to name. The blocker's half names nothing here: being sent into that fight can save
+            // it or spend it (Balduvian Warlord), which its other steps or the board decide.
+            is BecomeBlockingEffect -> leaf.attacker to TargetPolarity.HARMFUL
             is TapUntapEffect -> leaf.target to
                 if (leaf.tap) TargetPolarity.HARMFUL else TargetPolarity.BENEFICIAL
             is ModifyStatsEffect -> leaf.target to oneShotStatsPolarity(leaf.powerModifier, leaf.toughnessModifier)
@@ -2520,11 +3808,29 @@ object TargetPolarityAnalyzer {
             // source ([biteSourceSlot]).
             is FightEffect -> leaf.target2 to TargetPolarity.HARMFUL
             is MutualDamageEffect -> leaf.target2 to TargetPolarity.HARMFUL
+            is PhaseOutEffect -> leaf.target to when {
+                leaf.collectionName != null -> null
+                leaf.cantPhaseIn != null -> TargetPolarity.HARMFUL
+                leaf.target == EffectTarget.Self || leaf.target == EffectTarget.EnchantedCreature ->
+                    TargetPolarity.BENEFICIAL
+                else -> TargetPolarity.FLEXIBLE
+            }
             is RegenerateEffect -> leaf.target to TargetPolarity.BENEFICIAL
             // "Target creature with defender can attack this turn as though it didn't have defender"
             // (Assault Formation): lifting a wall's defender only ever turns our own blocker into an attacker.
             is CanAttackDespiteDefenderThisTurnEffect -> leaf.target to TargetPolarity.BENEFICIAL
             is HealDamageEffect -> leaf.target to TargetPolarity.BENEFICIAL
+            // "Target spell can't be countered" (Vexing Shusher): a shield over a spell on the stack,
+            // only worth raising over our own.
+            is com.wingedsheep.sdk.scripting.effects.MakeSpellUncounterableEffect -> leaf.target to TargetPolarity.BENEFICIAL
+            // Increasing a source's outgoing damage benefits its controller. A global
+            // multiplier has no source slot, even when the spell has another target.
+            is AmplifyDamageThisTurnEffect -> {
+                val sourceTarget = leaf.onlyFromSource ?: leaf.nextInstanceOf ?: return emptyList()
+                if (leaf.appliesTo.recipient != Recipient.Any) return emptyList()
+                if (leaf.multiplier <= 1 && AmountSign.of(leaf.bonus) != AmountSign.GAIN) return emptyList()
+                sourceTarget to TargetPolarity.BENEFICIAL
+            }
             is PreventDamageEffect -> leaf.target to when {
                 !leaf.preventDamage -> null
                 leaf.direction == PreventionDirection.ToTarget -> TargetPolarity.BENEFICIAL
@@ -2532,9 +3838,17 @@ object TargetPolarityAnalyzer {
                 else -> null
             }
             is GrantKeywordEffect -> leaf.target to keywordPolarity(leaf.keyword)
+            is com.wingedsheep.sdk.scripting.effects.GoadEffect -> leaf.target to TargetPolarity.HARMFUL
+            // "Target creature loses flying until end of turn" (Kinscaer Harpoonist): stripping a
+            // keyword is the grant's mirror — losing a gift hurts, losing defender frees it.
+            is RemoveKeywordEffect -> leaf.target to keywordPolarity(leaf.keyword)?.let(::opposite)
             is GrantEvasionKeywordEffect -> leaf.target to TargetPolarity.BENEFICIAL
             is GrantCantBeBlockedByChosenColorEffect -> leaf.target to TargetPolarity.BENEFICIAL
+            // "Target creature can't be blocked this turn except by artifact creatures and/or red
+            // creatures" (Firefright Mage, Tatsunari): the same evasion, its blockers named by a filter.
+            is GrantCantBeBlockedExceptByEffect -> leaf.target to TargetPolarity.BENEFICIAL
             is GrantProtectionFromChosenColorEffect -> leaf.target to TargetPolarity.BENEFICIAL
+            is GrantProtectionFromColorlessOrChosenColorEffect -> leaf.target to TargetPolarity.BENEFICIAL
             is GrantHexproofFromChosenColorEffect -> leaf.target to TargetPolarity.BENEFICIAL
             // A marker counter with no rule of its own (fate) means what the card that places it
             // does to what bears one — see [markerCounterPolarity].
@@ -2567,13 +3881,17 @@ object TargetPolarityAnalyzer {
                     leaf.kinds.map(::counterPolarity).distinct().singleOrNull() ?: TargetPolarity.FLEXIBLE
                 CounterKindSource.ITERATION -> return emptyList()
             }
-            is MoveAllLastKnownCountersEffect -> leaf.target to TargetPolarity.FLEXIBLE
+            is PutSameCountersEffect -> leaf.target to TargetPolarity.FLEXIBLE
             is RemoveAnyNumberOfCountersEffect -> leaf.target to TargetPolarity.FLEXIBLE
             // "Remove a -1/-1 counter from another target creature you control" (Defiant Greatmaw,
             // Hapatra's Mark): taking a counter away does to its holder the opposite of putting it on,
             // so a -1/-1 or stun counter removed is a gift and a +1/+1 or loyalty counter a blow.
             is RemoveCountersEffect -> leaf.target to (counterPolarity(leaf.counterType)?.let(::opposite) ?: return emptyList())
             is RemoveAllCountersOfTypeEffect -> leaf.target to (counterPolarity(leaf.counterType)?.let(::opposite) ?: return emptyList())
+            // Turning into an Aura puts the same benefits or costs on the chosen host as casting it.
+            is BecomeAuraEffect -> source?.let { attachmentPolarity(it, definitions) }
+                ?.takeIf { it != TargetPolarity.UNKNOWN }
+                ?.let { leaf.attachTo to it } ?: return emptyList()
             // Equip, fortify, reconfigure: "attach this permanent to target creature" does to that
             // creature whatever this Equipment does to the creature it equips — the same reading an
             // Aura's enchant target gets. When that can't be read (no source card, see
@@ -2604,6 +3922,16 @@ object TargetPolarityAnalyzer {
                 leaf.creatureTarget to TargetPolarity.BENEFICIAL,
                 leaf.equipmentTarget to TargetPolarity.FLEXIBLE,
             )
+            // "Move target Aura attached to a creature onto another creature" (Autumn-Tail, Kitsune
+            // Sage), "attach target Aura to another permanent" (Enchantment Alteration): the Aura
+            // carries the meaning, and it may be a gift or a curse on either side — our Pacifism moved
+            // onto their better creature, their pump moved off their attacker, our own Aura rescued
+            // from a doomed host. The new host is picked at resolution, so the slot stays open for
+            // the simulation. The collection form ("attach all Auras enchanting target permanent …",
+            // Glamer Spinners) names no target of its own: its host slot is the gather's
+            // ([rehostedAttachmentSlot]).
+            is AttachToChosenHostEffect ->
+                return if (leaf.from != null) emptyList() else listOf(leaf.attachment to TargetPolarity.FLEXIBLE)
             // "This becomes a copy of target creature" (Vesuvan Doppelganger), "target artifact or
             // creature becomes a copy of another target artifact or creature" (True Polymorph): the
             // copy does nothing to what it copies, and the best thing to copy may sit on either side
@@ -2629,6 +3957,8 @@ object TargetPolarityAnalyzer {
             // loss is the curse it reads as.
             is LoseAllCreatureTypesEffect -> leaf.target to TargetPolarity.HARMFUL
                 .takeIf { it != TargetPolarity.UNKNOWN }
+            // Choosing the type can enable our tribal bonus or break theirs.
+            is BecomeCreatureTypeEffect -> leaf.target to TargetPolarity.FLEXIBLE
             // "Target creature becomes a Coward" / "becomes a Warrior" on a card whose own "Cowards
             // can't block Warriors" names the type: the blocker type takes the creature's blocks
             // away, the protected type makes it evade them — see [TypeEvasion]. A type change the
@@ -2639,9 +3969,17 @@ object TargetPolarityAnalyzer {
             // attack names Islands (Sealock Monster's "can't attack unless defending player controls
             // an Island", or islandwalk): the type is handed to the defending player's land to open
             // that attack, so the slot is aimed at an opponent's land — see [LandTypeAttackEnabler].
-            // The mana ability the type brings them is the price. Any other added type stays unread.
-            is AddSubtypeEffect -> if (LandTypeAttackEnabler.of(source, leaf)) leaf.target to TargetPolarity.HARMFUL
-                else return emptyList()
+            // The mana ability the type brings them is the price. A type leased to a counter the card
+            // itself cares about (Eluge's flood counters) goes where that counter is wanted. Any other
+            // added basic land type (Aquitect's Will) fixes our colours or opens a landwalk on theirs:
+            // either side, as [SetLandTypeEffect]. Any other added type stays unread.
+            is AddSubtypeEffect -> leaf.target to when {
+                LandTypeAttackEnabler.of(source, leaf) -> TargetPolarity.HARMFUL
+                leaf.subtype !in Subtype.ALL_BASIC_LAND_TYPES -> return emptyList()
+                else -> (leaf.duration as? Duration.WhileAffectedHasCounter)
+                    ?.let { markerCounterPolarity(source, it.counterType, definitions) }
+                    ?: TargetPolarity.FLEXIBLE
+            }
             // "If a triggered ability of that creature triggers, it triggers an additional time"
             // (Lwaxana Troi, Charming Guest): a doubler only ever repeats its holder's controller's
             // own triggers, so it is aimed at a creature of yours.
@@ -2651,9 +3989,19 @@ object TargetPolarityAnalyzer {
             // this turn" (Vines of Vastwood): a lock the caster holds, pinned to the slot it names
             // — a shield for that creature, like a one-turn hexproof.
             is GrantStaticAbilityEffect -> {
+                if (leaf.ability is SuppressTargetingKeywordForGroup) return listOf(leaf.target to TargetPolarity.BENEFICIAL)
                 val shielded = pinnedTargetLockSlot(leaf.ability)
                 when {
-                    leaf.ability is AdditionalSourceTriggers -> leaf.target to TargetPolarity.BENEFICIAL
+                    leaf.ability is AdditionalSourceTriggers ||
+                    leaf.ability is com.wingedsheep.sdk.scripting.CanBlockAnyNumber -> leaf.target to TargetPolarity.BENEFICIAL
+                    leaf.ability is com.wingedsheep.sdk.scripting.AssignCombatDamageAsUnblocked ->
+                        leaf.target to TargetPolarity.BENEFICIAL
+                    leaf.ability is CantBeBlockedIfDefenderControls -> leaf.target to TargetPolarity.BENEFICIAL
+                    // "Target creature can block any number of creatures this turn" (Valor Made Real),
+                    // "… an additional creature": blocks its controller may make and need not.
+                    IntentTag.EXTRA_BLOCKING in CardIntentAnalyzer.staticTags(leaf.ability) ->
+                        leaf.target to TargetPolarity.BENEFICIAL
+                    leaf.ability is RemoveCardType -> leaf.target to TargetPolarity.FLEXIBLE
                     shielded != null -> shielded to TargetPolarity.BENEFICIAL
                     (leaf.ability as? PreventActivatedAbilities)?.filter?.statePredicates?.contains(StatePredicate.IsSource) == true ->
                         leaf.target to TargetPolarity.HARMFUL
@@ -2667,6 +4015,9 @@ object TargetPolarityAnalyzer {
             // "Target instant or sorcery card in your graveyard gains flashback": its owner may cast
             // it again, so the best card is the one to give it to — a recursion slot.
             is GrantFlashbackEffect -> leaf.target to TargetPolarity.BENEFICIAL
+            // Harmonize and escape granted the same way (Songcrafter Mage, Desdemona).
+            is com.wingedsheep.sdk.scripting.effects.GrantHarmonizeEffect -> leaf.target to TargetPolarity.BENEFICIAL
+            is com.wingedsheep.sdk.scripting.effects.GrantEscapeEffect -> leaf.target to TargetPolarity.BENEFICIAL
             // "Target land gains '{T}: Add {C}{C}'": the mana is its controller's to spend. Any
             // other granted ability is activated by the holder's controller too, so it reads as
             // that ability's effect would for them (Quicksmith Spy's "{T}: Draw a card").
@@ -2693,15 +4044,25 @@ object TargetPolarityAnalyzer {
                     slot to if (decks) TargetPolarity.FLEXIBLE else TargetPolarity.BENEFICIAL
                 }
             }
+            // "Until end of turn, if target player would draw a card, instead that player skips that
+            // draw and you draw a card" (Plagiarize): a draw replacement aimed at a player takes their
+            // draws away — whatever happens instead is the caster's — so it is a curse on the slot.
+            is ReplaceNextDrawWithEffect -> leaf.player.asPlayerSlot()?.let { it to TargetPolarity.HARMFUL } ?: return emptyList()
             // "Any number of target players each gain 6 life" (Hunters' Feast) names each target as
             // `PlayerRef(ContextPlayer(i))` inside its loop: the same gift (or curse) as a slot.
             is GainLifeEffect -> leaf.target.asPlayerSlot()?.let { it to TargetPolarity.BENEFICIAL } ?: return emptyList()
             is LoseLifeEffect -> leaf.target.asPlayerSlot()?.let { it to TargetPolarity.HARMFUL } ?: return emptyList()
+            // "Target player takes an extra turn after this one" (Time Warp, Walk the Aeons): a whole
+            // extra turn is the biggest gift a slot can get, so it goes to the caster's side.
+            is TakeExtraTurnEffect -> leaf.target.asPlayerSlot()?.let { it to TargetPolarity.BENEFICIAL } ?: return emptyList()
             // "Target player loses the game" (Door to Nothingness): only ever aimed at an opponent.
             is LoseGameEffect -> if (leaf.target.isSlot()) leaf.target to TargetPolarity.HARMFUL else return emptyList()
             // "Target player can't cast spells this turn" (Orim's Chant, Xanathar): a ban is only ever
             // worth putting on someone else.
             is CantCastSpellsEffect -> if (leaf.target.isSlot()) leaf.target to TargetPolarity.HARMFUL else return emptyList()
+            // "Target player can't play lands this turn" (Turf Wound, Moonhold): a land drop denied.
+            is com.wingedsheep.sdk.scripting.effects.PreventLandPlaysThisTurnEffect ->
+                if (leaf.target.isSlot()) leaf.target to TargetPolarity.HARMFUL else return emptyList()
             // "Enchanted creature's controller sacrifices it" (Parasitic Implant), "target permanent's
             // controller sacrifices it" (Reweave): removal its controller carries out. Sacrificed by
             // *us* — Thirsting Axe's host, a stolen creature — it is a price or a drawback, not this.
@@ -2793,7 +4154,7 @@ object TargetPolarityAnalyzer {
      * The slots a body-sized "becomes an N/N creature" names (Embodiment of Fury's landfall
      * animate). Animating a land or noncreature artifact hands its controller an attacker or
      * blocker for the duration, so on its own that slot is a gift ([animatesNoncreature]); on a
-     * slot that can already hold a creature (Suit Up, Startling Development) it is a base-P/T set
+     * slot that can already hold a creature (Suit Up) it is a base-P/T set
      * like [largeBaseSlots], growing a small creature and shrinking a big one, so it reads either
      * way. Beside an effect that reads the slot one way, that effect decides, which is why
      * [classify] leaves the leaf unattributed and this is applied last.
@@ -2802,8 +4163,13 @@ object TargetPolarityAnalyzer {
     private fun animatesNoncreature(requirement: TargetRequirement): Boolean {
         val filter = (((requirement as? TargetOther)?.baseRequirement ?: requirement) as? TargetObject)?.filter
             ?: return false
-        if (filter.alternatives.isNotEmpty()) return false
-        val predicates = filter.baseFilter.cardPredicates
+        return filter.alternatives.isEmpty() && excludesCreatures(filter.baseFilter)
+    }
+
+    /** Whether [filter] asks for lands or noncreature permanents rather than creatures. */
+    private fun excludesCreatures(filter: GameObjectFilter): Boolean {
+        if (filter.anyOf.isNotEmpty()) return false
+        val predicates = filter.cardPredicates
         return CardPredicate.IsCreature !in predicates &&
             (CardPredicate.IsNoncreature in predicates || CardPredicate.IsLand in predicates)
     }
@@ -2851,6 +4217,9 @@ object TargetPolarityAnalyzer {
      */
     private fun oneShotStatsPolarity(power: DynamicAmount, toughness: DynamicAmount): TargetPolarity? =
         statsPolarity(power, toughness)
+            ?: TargetPolarity.FLEXIBLE.takeIf {
+                toughness == DynamicAmount.XValue && power == DynamicAmount.Multiply(toughness, -1)
+            }
             ?: TargetPolarity.HARMFUL.takeIf { toughness !is DynamicAmount.Fixed && AmountSign.of(toughness) == AmountSign.LOSS }
             ?: if (power is DynamicAmount.Fixed && toughness is DynamicAmount.Fixed) {
                 lastingTradePolarity(power.amount, toughness.amount)
@@ -2870,14 +4239,16 @@ object TargetPolarityAnalyzer {
     private fun opposite(polarity: TargetPolarity): TargetPolarity? = when (polarity) {
         TargetPolarity.BENEFICIAL -> TargetPolarity.HARMFUL
         TargetPolarity.HARMFUL -> TargetPolarity.BENEFICIAL
+        // A two-sided counter ([TWO_SIDED_COUNTERS]) is two-sided coming off too.
+        TargetPolarity.FLEXIBLE -> TargetPolarity.FLEXIBLE
         else -> null
     }
 
     /**
      * A counter kind's polarity for the permanent or player it lands on. Stat counters read by their
-     * sign, a shield or keyword counter is a gift, and a stun, finality or poison counter is a curse. Every
-     * other kind — charge, time, loyalty, the bespoke ones — means whatever its card makes of it,
-     * and stays unread.
+     * sign, a shield or keyword counter is a gift, and a stun, finality, poison or rad counter is a curse.
+     * A time counter is either ([TWO_SIDED_COUNTERS]), so it reads [TargetPolarity.FLEXIBLE]. Every
+     * other kind — the bespoke ones — means whatever its card makes of it, and stays unread.
      */
     fun counterPolarity(type: CounterType): TargetPolarity? {
         type.ptDelta?.let { (power, toughness) ->
@@ -2890,6 +4261,7 @@ object TargetPolarityAnalyzer {
         return when (type) {
             in BENEFICIAL_COUNTERS -> TargetPolarity.BENEFICIAL
             in HARMFUL_COUNTERS -> TargetPolarity.HARMFUL
+            in TWO_SIDED_COUNTERS -> TargetPolarity.FLEXIBLE
             else -> null
         }
     }
@@ -2901,11 +4273,14 @@ object TargetPolarityAnalyzer {
      * targeting half of that removal, so it goes on theirs. A blink beside the removal (its
      * other fate ability) is a choice either side can use and doesn't overturn it; a card whose
      * keyed abilities only help or only disagree reads that way. Null when no ability of
-     * [source] keys a target on the counter. The keyed abilities are read without [source], so
+     * [source] keys a target on the counter and no static of it does either
+     * ([counterCarrierPolarity]), nor does a trigger of it remove the permanents bearing one (Haphazard
+     * Bombardment's aim counter). The keyed abilities are read without [source], so
      * a marker reading never recurses into another.
      */
     internal fun markerCounterPolarity(source: CardDefinition?, type: CounterType, definitions: CardLookup): TargetPolarity? {
         if (source == null) return null
+        if (CardIntentAnalyzer.rewardsMarkedDeath(source, type)) return TargetPolarity.FLEXIBLE
         val readings = source.script.activatedAbilities.flatMap { ability ->
             val reqs = ability.targetRequirements
             val keyed = reqs.indices.filter { slot ->
@@ -2917,12 +4292,120 @@ object TargetPolarityAnalyzer {
             keyed.mapNotNull { slots.getOrNull(it) }
         }.filter { it != TargetPolarity.UNKNOWN }.toSet()
         return when {
-            readings.isEmpty() -> null
+            readings.isEmpty() -> counterCarrierPolarity(source, type) ?: TargetPolarity.HARMFUL.takeIf {
+                source.script.triggeredAbilities.any { CardIntentAnalyzer.removesGatheredBearers(it.effect, type) } ||
+                    source.script.activatedAbilities.any { CardIntentAnalyzer.removesGatheredBearers(it.effect, type) }
+            }
             TargetPolarity.HARMFUL in readings && TargetPolarity.BENEFICIAL !in readings -> TargetPolarity.HARMFUL
             readings.size == 1 -> readings.single()
             else -> TargetPolarity.FLEXIBLE
         }
     }
+
+    /**
+     * What [source]'s static abilities do to a permanent that carries a [type] counter. "Each creature
+     * with a gold counter on it … has defender" (Aurification) locks it down; a discount "for each land
+     * you control with a flood counter on it" (Eluge) wants the counter on our own side. "-1/-1 for
+     * each slime counter on them" (Toxrill) makes the marker the -1/-1 counter it stands for.
+     */
+    internal fun counterCarrierPolarity(source: CardDefinition, type: CounterType): TargetPolarity? {
+        fun reading(static: StaticAbility): List<TargetPolarity> = when (static) {
+            is CompositeStaticAbility -> static.abilities.flatMap(::reading)
+            is ConditionalStaticAbility -> reading(static.ability)
+            is GrantKeyword -> listOfNotNull(
+                keywordPolarity(static.keyword).takeIf {
+                    static.filter.baseFilter.statePredicates.any { p -> p is StatePredicate.HasCounter && p.counterType == type }
+                }
+            )
+            is ModifySpellCost -> {
+                val counted = when (val modification = static.modification) {
+                    is CostModification.ReduceGenericBy -> modification.source
+                    is CostModification.ReduceColoredPerUnit -> modification.countSource
+                    else -> null
+                }
+                listOfNotNull(TargetPolarity.BENEFICIAL.takeIf {
+                    counted is CostReductionSource.PermanentsWithCounterYouControl && counted.counterType == type
+                })
+            }
+            // "Permanents with ice counters on them are snow" (Rimefeather Owl): being snow neither helps
+            // nor hurts the bearer, so either side's permanent can carry it.
+            is com.wingedsheep.sdk.scripting.GrantSupertype -> listOfNotNull(
+                TargetPolarity.FLEXIBLE.takeIf {
+                    static.supertype.equals("SNOW", ignoreCase = true) && static.filter.baseFilter.statePredicates.any { p -> p is StatePredicate.HasCounter && p.counterType == type }
+                }
+            )
+            is GrantDynamicStats -> listOfNotNull(
+                when (carrierStatsSign(static, type)) {
+                    AmountSign.GAIN -> TargetPolarity.BENEFICIAL
+                    AmountSign.LOSS -> TargetPolarity.HARMFUL
+                    else -> null
+                }
+            )
+            else -> emptyList()
+        }
+        return source.script.staticAbilities.flatMap(::reading).toSet().singleOrNull()
+    }
+
+    /** Whether a static of [source] shrinks each permanent by the [type] counters on it (Toxrill's slime). */
+    internal fun counterShrinksCarrier(source: CardDefinition, type: CounterType): Boolean =
+        source.script.staticAbilities.any { it is GrantDynamicStats && carrierStatsSign(it, type) == AmountSign.LOSS }
+
+    /** Whether a static of [source] grows each permanent by the [type] counters on it (Thelon of Havenwood's spores). */
+    internal fun counterGrowsCarrier(source: CardDefinition, type: CounterType): Boolean =
+        source.script.staticAbilities.any { it is GrantDynamicStats && carrierStatsSign(it, type) == AmountSign.GAIN }
+
+    /** The sign of a bonus [static] sizes by the [type] counters on the creature it lands on; null when it counts something else. */
+    private fun carrierStatsSign(static: GrantDynamicStats, type: CounterType): AmountSign? {
+        fun countsCarrier(amount: DynamicAmount): Boolean = when (amount) {
+            is DynamicAmount.Multiply -> countsCarrier(amount.amount)
+            is DynamicAmount.EntityProperty ->
+                amount.entity == EffectTarget.AffectedEntity && amount.numericProperty == EntityNumericProperty.CounterCount(type)
+            else -> false
+        }
+        if (!countsCarrier(static.powerBonus) && !countsCarrier(static.toughnessBonus)) return null
+        return statsSign(static.powerBonus, static.toughnessBonus)
+    }
+
+    /**
+     * The (counter, target) pairs in [effect] whose counter only times another effect on the same
+     * target ("… for as long as it has a flood counter on it", [Duration.WhileAffectedHasCounter]).
+     */
+    internal fun counterLeases(effect: Effect): Set<Pair<CounterType, EffectTarget>> =
+        targetLeaves(effect).mapNotNullTo(HashSet()) { leaf ->
+            // A marker that sets the price of a granted upkeep tax (Musician) takes its
+            // meaning from that tax just as a duration marker takes it from the grant.
+            if (leaf is GrantTriggeredAbilityEffect) {
+                val gate = (leaf.ability.effect as? GatedEffect)?.gate as? Gate.MayPay
+                val amount = (gate?.cost as? PayDynamicManaCostEffect)?.amount as? DynamicAmount.EntityProperty
+                val counter = (amount?.numericProperty as? EntityNumericProperty.CounterCount)?.counterType
+                if (counter != null && amount.entity == EffectTarget.Self) return@mapNotNullTo counter to leaf.target
+            }
+            val (duration, leased) = when (leaf) {
+                is BecomeCreatureEffect -> leaf.duration to leaf.target
+                is SetBaseStatsEffect -> leaf.duration to leaf.target
+                is GrantKeywordEffect -> leaf.duration to leaf.target
+                is GrantTriggeredAbilityEffect -> leaf.duration to leaf.target
+                is SetLandTypeEffect -> leaf.duration to leaf.target
+                is AddSubtypeEffect -> leaf.duration to leaf.target
+                else -> return@mapNotNullTo null
+            }
+            (duration as? Duration.WhileAffectedHasCounter)?.let { it.counterType to leased }
+        }
+
+    /**
+     * Counter kinds whose worth turns on what holds them, so neither side can be read off the kind.
+     * A time counter on a suspended card or an impending permanent is a turn of delay — one more on
+     * the opponent's is a blow, one fewer on ours a gift — but on a vanishing permanent it is a turn
+     * of life, the other way round. Adding or removing them on a target (Timebender's two modes)
+     * reads [TargetPolarity.FLEXIBLE]: both sides stay eligible and the simulation picks, where the
+     * [com.wingedsheep.ai.engine.evaluation.SuspendedCards] term prices a suspended card's pile in
+     * exactly that direction.
+     */
+    // A magnet can pull an opposing blocker into combat or force our creatures to attack together.
+    private val TWO_SIDED_COUNTERS = setOf(CounterType.TIME, CounterType.MAGNET)
+
+    /** The flags that keep a tapped host tapped through its controller's untap step — see [attachmentReadings]. */
+    private val UNTAP_LOCK_FLAGS = setOf(AbilityFlag.DOESNT_UNTAP.name, AbilityFlag.CANT_BECOME_UNTAPPED.name)
 
     private val BENEFICIAL_COUNTERS = setOf(
         // Loyalty is what a planeswalker spends and what damage takes away: more is always better
@@ -2940,8 +4423,13 @@ object TargetPolarityAnalyzer {
         // Petrification marks a creature Xathrid Gorgon has locked down (defender, no activations):
         // the counter itself does nothing, but it is only ever placed as part of that lock.
         CounterType.STUN, CounterType.FINALITY, CounterType.PETRIFICATION,
+        // A bribery counter is Gwafa Hazid's lock: "creatures with bribery counters on them can't
+        // attack or block". The draw handed to its controller is the price, not the payoff.
+        CounterType.BRIBERY,
         // Only ever put on a player, as a clock: "target opponent gets a poison counter".
         CounterType.POISON,
+        // Rad counters mill their player and cost them life each turn (CR 729.1).
+        CounterType.RAD,
         // A blaze counter put on another permanent marks it to burn its controller each upkeep
         // (Obsidian Fireheart's lands). Five-Alarm Fire's blaze counters go on itself as fuel, but a
         // counter on its own source never reaches a target slot, so the harmful reading only aims slots.
@@ -2953,27 +4441,29 @@ object TargetPolarityAnalyzer {
      * their holder; "doesn't untap", "can't become untapped" and DEFENDER are the Aura-lock shapes
      * and are bad. Anything else — flash, a casting keyword, an unrecognised flag — is unread.
      */
-    private fun keywordPolarity(name: String): TargetPolarity? {
+    internal fun keywordPolarity(name: String): TargetPolarity? {
         // "Gains protection from red" (Crimson Acolyte) is granted as `PROTECTION_FROM_RED`, the
         // scoped form of [Keyword.PROTECTION] — the same gift.
         if (name.uppercase().startsWith("PROTECTION_FROM_")) return TargetPolarity.BENEFICIAL
         // "Gains toxic 1" (Skrelv, Defector Mite) is granted as `TOXIC_<n>`, the counted form of
         // [Keyword.TOXIC]: its combat damage also poisons — good for the attacker holding it.
         if (name.uppercase().startsWith("TOXIC_")) return TargetPolarity.BENEFICIAL
-        runCatching { Keyword.valueOf(name.uppercase()) }.getOrNull()?.let { keyword ->
+        CardIntentAnalyzer.grantedKeyword(name)?.let { keyword ->
             return when (keyword) {
+                Keyword.PHASING -> TargetPolarity.FLEXIBLE
                 in BENEFICIAL_KEYWORDS -> TargetPolarity.BENEFICIAL
-                Keyword.DEFENDER -> TargetPolarity.HARMFUL
+                Keyword.DEFENDER, Keyword.CUMULATIVE_UPKEEP -> TargetPolarity.HARMFUL
                 else -> null
             }
         }
         return when (runCatching { AbilityFlag.valueOf(name.uppercase()) }.getOrNull()) {
+            AbilityFlag.CANT_PHASE_OUT -> TargetPolarity.FLEXIBLE
             AbilityFlag.CANT_BE_BLOCKED -> TargetPolarity.BENEFICIAL
             // "Assigns combat damage equal to its toughness rather than its power" (Plagon, Bill the
             // Pony): granted to our own high-toughness creatures to turn them into attackers.
             AbilityFlag.ASSIGNS_COMBAT_DAMAGE_AS_TOUGHNESS -> TargetPolarity.BENEFICIAL
             AbilityFlag.DOESNT_UNTAP, AbilityFlag.CANT_BECOME_UNTAPPED,
-            AbilityFlag.ASSIGNS_NO_COMBAT_DAMAGE -> TargetPolarity.HARMFUL
+            AbilityFlag.CANT_TAP_EXCEPT_TO_ATTACK, AbilityFlag.ASSIGNS_NO_COMBAT_DAMAGE -> TargetPolarity.HARMFUL
             else -> null
         }
     }
@@ -2986,6 +4476,9 @@ object TargetPolarityAnalyzer {
      */
     private fun attachmentPolarity(card: CardDefinition, definitions: CardLookup): TargetPolarity {
         val reading = hostReading(card, definitions)
+        if (reading == TargetPolarity.UNKNOWN && card.script.auraTarget != null) {
+            linkedAuraPolarity(card)?.let { return it }
+        }
         // "Enchant creature an opponent controls" (Dead Man's Chest):
         // only an opponent's permanent can wear it, so whatever it does pays its controller off
         // from the opponent's side of the table. With nothing on the host to read (Dead Man's
@@ -3006,6 +4499,64 @@ object TargetPolarityAnalyzer {
         return reading
     }
 
+    /** An attachment can use its host as the source of a trigger or a library instead of
+     * addressing it as the target of the payoff. */
+    private fun linkedAuraPolarity(card: CardDefinition): TargetPolarity? {
+        // Goad beside a gift can arm an opponent against someone else or boost our own attacker.
+        if (card.script.staticAbilities.any { it is Goaded && reachesHost(it.filter) }) {
+            return TargetPolarity.FLEXIBLE
+        }
+        for (ability in card.script.triggeredAbilities) {
+            val leaves = EffectWalker.payoffLeaves(ability.effect)
+            val trigger = ability.trigger
+            val combatant = when (trigger) {
+                is EventPattern.BlockEvent -> trigger.filter
+                is EventPattern.BecomesBlockedEvent -> trigger.filter
+                else -> null
+            }
+            if (combatant != null && StatePredicate.IsAttachedToBySource in combatant.statePredicates &&
+                leaves.any { it is AddCountersEffect && it.target == EffectTarget.TriggeringEntity &&
+                    it.counterType == CounterType.PLUS_ONE_PLUS_ONE }
+            ) return TargetPolarity.BENEFICIAL
+            if (ability.binding == TriggerBinding.ATTACHED) {
+                // The attacker is ours. Its combat takes the opposing creature or taps their lands.
+                if (trigger is EventPattern.DealsDamageEvent && trigger.recipient == Recipient.AnyCreature &&
+                    leaves.any { it is GainControlEffect && it.target == EffectTarget.TriggeringEntity }
+                ) return TargetPolarity.BENEFICIAL
+                if (trigger is EventPattern.BecomesBlockedEvent && leaves.filterIsInstance<ForEachEffect>().any { loop ->
+                        val group = loop.space as? IterationSpace.Group
+                        group?.filter?.baseFilter?.controllerPredicate ==
+                            ControllerPredicate.ControlledByReferencedPlayer(EffectTarget.PlayerRef(Player.DefendingPlayer)) &&
+                            EffectWalker.payoffLeaves(loop.body).any { it is TapUntapEffect && it.tap && it.target == EffectTarget.IterationEntity }
+                    }
+                ) return TargetPolarity.BENEFICIAL
+            }
+            when (val event = ability.trigger) {
+                is EventPattern.ZoneChangeEvent -> if (GroupFilter(event.filter).reachesEnchantedPlayer() &&
+                    leaves.any { it is CreateTokenEffect && it.controller == null }
+                ) {
+                    // Enchant whoever is likely to supply the most events. Exiling their
+                    // dying creatures as well makes an opponent the natural host.
+                    return if (leaves.any { it is MoveToZoneEffect && it.target == EffectTarget.TriggeringEntity &&
+                            it.destination == Zone.EXILE }) TargetPolarity.HARMFUL else TargetPolarity.FLEXIBLE
+                }
+                is EventPattern.SpellCastEvent -> if (event.player == Player.EnchantedPlayer &&
+                    leaves.any { it is DealDamageEffect && it.target == EffectTarget.PlayerRef(Player.TriggeringPlayer) }
+                ) return TargetPolarity.HARMFUL
+                is EventPattern.StepEvent -> if (event.player == Player.EnchantedPlayer &&
+                    leaves.any { it is GatherUntilMatchEffect && it.player == Player.ActivePlayer &&
+                        libraryTopPolarity(setOf(it.storeMatch), ability.effect) == TargetPolarity.HARMFUL }
+                ) return TargetPolarity.HARMFUL
+                is EventPattern.AttackEvent -> if (ability.binding == TriggerBinding.ATTACHED &&
+                    leaves.any { it is GatherUntilMatchEffect && it.player == Player.You &&
+                        libraryTopPolarity(setOf(it.storeMatch), ability.effect) == TargetPolarity.HARMFUL }
+                ) return TargetPolarity.BENEFICIAL
+                else -> Unit
+            }
+        }
+        return null
+    }
+
     private fun hostReading(card: CardDefinition, definitions: CardLookup): TargetPolarity {
         if (hostTrait(card) == null) {
             val readings = attachmentReadings(card, definitions, hostIs = null)
@@ -3021,6 +4572,14 @@ object TargetPolarityAnalyzer {
             if (readings.toSet() == setOf(TargetPolarity.HARMFUL, TargetPolarity.BENEFICIAL) && hostHarmIsOnlyWear(card, definitions)) {
                 return TargetPolarity.FLEXIBLE
             }
+            // Opposite stat adjustments with mutually exclusive conditions (Tahngarth's Rage)
+            // reward one use of the host and punish the other. Either side may be worth targeting.
+            val pair = card.script.staticAbilities.filterIsInstance<ConditionalStaticAbility>()
+            if (pair.size == 2 && pair.all { it.ability is ModifyStats } &&
+                ((pair[0].condition as? NotCondition)?.condition == pair[1].condition ||
+                    (pair[1].condition as? NotCondition)?.condition == pair[0].condition) &&
+                readings.size == 2 && readings.toSet() == setOf(TargetPolarity.HARMFUL, TargetPolarity.BENEFICIAL)
+            ) return TargetPolarity.FLEXIBLE
             return combine(readings)
         }
         // Read once per kind of host; a world where nothing applies takes the other's reading.
@@ -3046,7 +4605,7 @@ object TargetPolarityAnalyzer {
     /**
      * The one host trait every conditional static of [card] turns on — "as long as enchanted
      * creature is a Pirate" (its creature type), "as long as it's an enchantment" (Nyx Infusion's
-     * card type, an `EntityMatches` on the enchanted permanent), or their "otherwise" — or null when
+     * card type, an `EntityMatches` on the enchanted permanent), "as long as it's white" (Serra's Boon), or their "otherwise" — or null when
      * it has none, or any conditional static reads something else.
      */
     private fun conditionalHostTrait(card: CardDefinition): HostTrait? {
@@ -3097,6 +4656,10 @@ object TargetPolarityAnalyzer {
         CardPredicate.IsArtifact to "ARTIFACT",
     )
 
+    // A Magemark makes its host enchanted. Its bonus reaches that host when we control it,
+    // alongside the other creatures we control that already have an Aura.
+    private val ENCHANTED_CREATURES_YOU_CONTROL = GroupFilter(GameObjectFilter.Creature.youControl().enchanted())
+
     /**
      * Whether a group filter names the permanent its source is attached to — [Scope.AttachedTo], or
      * a battlefield group narrowed to it with `attachedToBySource()` (the form a type-gated grant
@@ -3106,12 +4669,52 @@ object TargetPolarityAnalyzer {
         filter.scope == Scope.AttachedTo ||
             (filter.scope == Scope.Battlefield && StatePredicate.IsAttachedToBySource in filter.baseFilter.statePredicates)
 
-    /** "Prevent all combat damage that would be dealt to enchanted creature", any source. */
-    private fun hostCombatDamageProtection(replacement: ReplacementEffect): Boolean {
+    /**
+     * "Prevent all combat damage that would be dealt to enchanted creature" (Gaseous Form), or all
+     * damage of any kind (Heart of Light), optionally limited to a chosen color (Prismatic Ward).
+     */
+    private fun hostDamageProtection(replacement: ReplacementEffect): Boolean {
         if (replacement !is PreventDamage || replacement.amount != null || replacement.half || replacement.allBut != null) return false
         val event = replacement.appliesTo as? EventPattern.DamageEvent ?: return false
-        return event.recipient == Recipient.EnchantedCreature && event.source == GameObjectFilter.Any &&
-            event.damageType == DamageType.Combat
+        return event.recipient == Recipient.EnchantedCreature &&
+            (event.source == GameObjectFilter.Any || event.source == GameObjectFilter.Any.sharingChosenColorWithSource()) &&
+            (event.damageType == DamageType.Combat || event.damageType == DamageType.Any)
+    }
+
+    /**
+     * "All damage that would be dealt to you is dealt to enchanted creature instead" (Pariah): the
+     * host soaks every point aimed at the Aura's controller. On an opponent's creature that is a
+     * shield for us paid for with their creature's life, so it reads as a curse on the host.
+     */
+    internal fun hostSoaksControllersDamage(replacement: ReplacementEffect): Boolean {
+        if (replacement !is RedirectDamage || replacement.condition != null || replacement.redirectTo != EffectTarget.EnchantedCreature) return false
+        val event = replacement.appliesTo as? EventPattern.DamageEvent ?: return false
+        return event.recipient == Recipient.You
+    }
+
+    /** Exiling the creatures damaged by the host denies their controllers death triggers and recursion. */
+    private fun hostExilesDamageVictims(replacement: ReplacementEffect): Boolean {
+        if (replacement !is RedirectZoneChange || replacement.selfOnly || replacement.newDestination != Zone.EXILE) return false
+        val event = replacement.appliesTo as? EventPattern.ZoneChangeEvent ?: return false
+        return event.from == Zone.BATTLEFIELD && event.to == Zone.GRAVEYARD &&
+            event.filter.statePredicates.any { predicate ->
+                predicate is StatePredicate.WasDealtDamageThisTurnBy &&
+                    StatePredicate.IsAttachedToBySource in predicate.sourceFilter.statePredicates
+            }
+    }
+
+    /**
+     * Whether [replacement] keeps the enchanted player's cards out of their graveyard — "if a card
+     * would be put into enchanted player's graveyard from anywhere, instead …" (Wheel of Sun and
+     * Moon): Leyline of the Void scoped to the player an Aura enchants. Graveyard hate, so the Aura
+     * belongs on an opponent.
+     */
+    internal fun hostGraveyardDenial(replacement: ReplacementEffect): Boolean {
+        if (replacement !is RedirectZoneChange || replacement.selfOnly || replacement.newDestination == Zone.GRAVEYARD) return false
+        val event = replacement.appliesTo as? EventPattern.ZoneChangeEvent ?: return false
+        if (event.to != Zone.GRAVEYARD) return false
+        val owner = event.filter.controllerPredicate as? ControllerPredicate.OwnedByReferencedPlayer ?: return false
+        return (owner.target as? EffectTarget.PlayerRef)?.player == Player.EnchantedPlayer
     }
 
     /**
@@ -3128,19 +4731,19 @@ object TargetPolarityAnalyzer {
 
     /**
      * The host trait a conditional static's condition (or its "otherwise", a [NotCondition]) asks
-     * about: the enchanted creature's subtype, or the enchanted permanent being exactly one of the
+     * about: the enchanted creature's subtype or color, or the enchanted permanent being exactly one of the
      * [HOST_GATE_TYPES] card types ("as long as it's an enchantment").
      */
-    private fun hostTraitOf(condition: Condition): HostTrait? = when (val inner = (condition as? NotCondition)?.condition ?: condition) {
-        is EnchantedCreatureHasSubtype -> HostTrait.CreatureType(inner.subtype)
-        is EntityMatches -> inner.filter
-            .takeIf {
-                inner.entity == EffectTarget.EnchantedPermanent && it.cardPredicates.size == 1 &&
-                    it.statePredicates.isEmpty() && it.controllerPredicate == null && it.anyOf.isEmpty()
-            }
-            ?.let { HOST_GATE_TYPES[it.cardPredicates.single()] }
-            ?.let(HostTrait::CardType)
-        else -> null
+    private fun hostTraitOf(condition: Condition): HostTrait? {
+        val match = ((condition as? NotCondition)?.condition ?: condition) as? EntityMatches ?: return null
+        if (match.entity != EffectTarget.EnchantedPermanent) return null
+        val filter = match.filter
+        if (filter.statePredicates.isNotEmpty() || filter.controllerPredicate != null || filter.anyOf.isNotEmpty()) return null
+        return when (val predicate = filter.cardPredicates.singleOrNull() ?: return null) {
+            is CardPredicate.HasSubtype -> HostTrait.CreatureType(predicate.subtype)
+            is CardPredicate.HasColor -> HostTrait.Colored(predicate.color)
+            else -> HOST_GATE_TYPES[predicate]?.let(HostTrait::CardType)
+        }
     }
 
     /**
@@ -3148,7 +4751,9 @@ object TargetPolarityAnalyzer {
      * creature or card type ([conditionalHostTrait]) or card type ([hostTypeGate]) counts only in the world where its
      * condition holds.
      */
-    private fun attachmentReadings(card: CardDefinition, definitions: CardLookup, hostIs: Boolean?): List<TargetPolarity> {
+    private fun attachmentReadings(printed: CardDefinition, definitions: CardLookup, hostIs: Boolean?): List<TargetPolarity> {
+        val script = HostCounterFade.without(printed.script)
+        val card = if (script === printed.script) printed else printed.copy(script = script)
         val readings = mutableListOf<TargetPolarity>()
         // An ability granted to the host is its controller's to activate or ignore — a gift when it
         // is all the Aura does (Abundant Growth), but beside a curse only the consolation the curse
@@ -3161,14 +4766,36 @@ object TargetPolarityAnalyzer {
         // counter on this creature" — is the gift's price, paid a turn at a time after the bonus has
         // landed: a pump that fades, not a curse. With no gift beside it, the harm is the card.
         val prices = mutableListOf<TargetPolarity>()
+        // "Enchanted creature gets +3/+3 and doesn't untap during its controller's untap step"
+        // (Leaden Fists, Vulshok Gauntlets): the lock only bites once the host taps — a blocker
+        // never pays it, an attacker pays it after the bonus has landed — so beside a gift the Aura
+        // gives outright, and no other harm, it is the gift's price. Alone (Dehydration), beside a
+        // tap on entry (Claustrophobia), or beside only a granted ability (Sinking Feeling's way to
+        // untap it) it is the lock the Aura is for.
+        val untapLocks = mutableListOf<TargetPolarity>()
         val steals = ControlEnchantedPermanent in card.script.staticAbilities
+        // Umbra armor replaces destruction of the host even on a token with no other text.
+        if (Keyword.UMBRA_ARMOR in card.keywords) readings += TargetPolarity.BENEFICIAL
+        val neutralizes = card.script.staticAbilities.any { it is LoseAllAbilities && reachesHost(it.filter) } &&
+            card.script.staticAbilities.any { it is SetBasePowerToughnessStatic && reachesHost(it.filter) && it.shrinksToSmallBase() }
+        val goads = card.script.staticAbilities.any { it is Goaded && reachesHost(it.filter) }
         val animates = animatesHost(card.script.staticAbilities)
+        val damageDenied = card.script.replacementEffects.any { hostDamagePrevention(it) && hostTypeGate(it) == null }
         for (static in card.script.staticAbilities) {
             // "Enchanted creature attacks each combat if able" (Skin Invasion): its controller loses
             // the choice to hold it back, so it runs into the blockers of whoever cast it — a curse
             // on its own. Beside a gift ("gets +2/+2 and attacks each combat if able", Furor of the
             // Bitten) it is the gift's price, as a harmful granted trigger is, not a veto on it.
             if (static is MustAttack && static.filter.scope == Scope.AttachedTo) {
+                prices += TargetPolarity.HARMFUL
+                continue
+            }
+            // "Enchanted creature gets +2/+2 and can't block" (Maniacal Rage, Undying Rage): the
+            // host keeps its body and its attacks and loses only its blocks, which a power boost
+            // says it was never meant for — the aggressive pump put on our own attacker, priced like
+            // the "attacks each combat" above. Beside anything but a power boost ([pumpsHostPower])
+            // it stays the curse it reads as alone.
+            if (static is CantBlock && static.filter.scope == Scope.AttachedTo && pumpsHostPower(card.script.staticAbilities)) {
                 prices += TargetPolarity.HARMFUL
                 continue
             }
@@ -3183,6 +4810,28 @@ object TargetPolarityAnalyzer {
             val reading = staticPolarity(static) ?: continue
             when {
                 static is GrantActivatedAbility -> consolations += reading
+                // An indestructible blank is still neutralized. A goad's power boost
+                // makes the forced attack more dangerous to somebody else.
+                neutralizes && static is GrantKeyword && static.keyword == Keyword.INDESTRUCTIBLE.name ->
+                    consolations += reading
+                goads && static is ModifyStats && reading == TargetPolarity.BENEFICIAL -> consolations += reading
+                // A larger defender can be useful on our side, or we can shut down their
+                // attacker at the cost of giving them a larger blocker (Cagemail).
+                static is CantAttack && static.filter.scope == Scope.AttachedTo && pumpsHostPower(card.script.staticAbilities) ->
+                    readings += TargetPolarity.FLEXIBLE
+                // A Vow can boost our own attacker or keep an opposing threat from attacking us.
+                // Without a power boost the restriction alone still reads as a curse.
+                static is CantAttackYou && pumpsHostPower(card.script.staticAbilities) ->
+                    readings += TargetPolarity.FLEXIBLE
+                // A pump can be worth the attack obligation on our own creature too.
+                // A penalty paid by its controller on each attack rules that out.
+                static is Goaded && pumpsHostPower(card.script.staticAbilities) &&
+                    card.script.triggeredAbilities.none(::penalizesHost) -> readings += TargetPolarity.FLEXIBLE
+                // "Enchanted creature has shadow. Prevent all damage that would be dealt by enchanted
+                // creature" (Temporal Isolation): getting past blockers is worth nothing to a creature
+                // that can't hurt anyone, so the evasion never softens the curse beside it.
+                damageDenied && static is GrantKeyword && reading == TargetPolarity.BENEFICIAL &&
+                    CardIntentAnalyzer.isEvasionKeyword(static.keyword) -> consolations += reading
                 // "You control enchanted creature. Enchanted creature gets +2/+2 and has flying"
                 // (Spirit Away): the steal lands first, so every gift beside it goes to the creature
                 // once it is ours — a bonus on the theft, never a gift to the host's owner.
@@ -3194,6 +4843,9 @@ object TargetPolarityAnalyzer {
                 // that can't attack is still a creature gained, so it prices the gift, not vetoes it.
                 animates && static is GrantKeyword && static.filter.scope == Scope.AttachedTo &&
                     reading == TargetPolarity.HARMFUL -> prices += reading
+                // An untap lock on the host is judged once every reading is in — see [untapLocks].
+                static is GrantKeyword && static.filter.scope == Scope.AttachedTo &&
+                    static.keyword in UNTAP_LOCK_FLAGS -> untapLocks += reading
                 else -> readings += reading
             }
         }
@@ -3204,31 +4856,94 @@ object TargetPolarityAnalyzer {
         if (animates) readings += TargetPolarity.BENEFICIAL
         for (ability in card.script.triggeredAbilities) readings += hostDamageTriggerReadings(ability)
         for (ability in card.script.triggeredAbilities) readings += hostStepTriggerReadings(ability)
+        // A death drain on the host's controller is a curse when it is the whole Aura (Banewasp
+        // Affliction), and the price of a gift beside one (Impending Doom's "+3/+3 … when enchanted
+        // creature dies, this Aura deals 3 damage to that creature's controller").
+        for (ability in card.script.triggeredAbilities) prices += hostDeathCurseReadings(ability)
         for (ability in card.script.triggeredAbilities) readings += hostTapTriggerReadings(ability)
-        for (ability in card.script.triggeredAbilities) readings += hostAttackCopyReadings(ability)
+        for (ability in card.script.triggeredAbilities) {
+            readings += hostAttackCopyReadings(ability)
+            // Contempt taxes the enchanted attacker by bouncing it at end of combat.
+            if (ability.binding == TriggerBinding.ATTACHED && ability.trigger is EventPattern.AttackEvent &&
+                EffectWalker.leaves(ability.effect).any { delay ->
+                    delay is CreateDelayedTriggerEffect && delay.watchedTarget == EffectTarget.TriggeringEntity &&
+                        MoveToZoneEffect(EffectTarget.TriggeringEntity, Zone.HAND) in EffectWalker.leaves(delay.effect)
+                }
+            ) readings += TargetPolarity.HARMFUL
+        }
         for (ability in card.script.triggeredAbilities) readings += hostCopySourceReadings(ability)
-        for (ability in card.script.triggeredAbilities) readings += hostTypeReferenceReadings(ability)
-        for (ability in card.script.triggeredAbilities) readings += hostCombatTriggerReadings(ability, definitions)
+        for (ability in card.script.triggeredAbilities) readings += hostReferenceReadings(ability)
         for (ability in card.script.triggeredAbilities) readings += hostBlockPayoffReadings(ability)
+        for (ability in card.script.triggeredAbilities) readings += hostWeaponReadings(ability)
         for (ability in card.script.triggeredAbilities) readings += enchantedPlayerSpellCopyReadings(ability)
         for (ability in card.script.triggeredAbilities) readings += enchantedPlayerDamageRewardReadings(ability)
+        for (ability in card.script.triggeredAbilities) {
+            if (penalizesHost(ability)) {
+                readings += if (rewardsAttackingAnOpponent(ability)) TargetPolarity.FLEXIBLE else TargetPolarity.HARMFUL
+            }
+        }
         // "{1}{G}{U}, Return this Aura to its owner's hand: Put two +1/+1 counters on enchanted
         // creature" (Krasis Incubation): an activation whose cost takes the attachment off the
         // board ends whatever else it does to the host, and only its controller chooses to pay
         // it — a parting gift that lifts the curse, a consolation as a granted ability is. Beside
         // an Arrest lock it never makes the Aura a gift, so a harm outranks it.
         val (releases, keeps) = card.script.activatedAbilities.partition { removesAttachment(it.cost) }
-        val abilityEffects = card.script.triggeredAbilities.map { it.effect } + keeps.map { it.effect }
+        val abilityEffects = card.script.triggeredAbilities.map { it.effect to hostNames(it) } +
+            keeps.map { it.effect to HOST_TARGETS }
         for (effect in releases.map { it.effect }) {
             consolations += EffectWalker.payoffLeaves(effect).flatMap { leaf ->
                 classify(leaf, definitions).filter { (target, _) -> target in HOST_TARGETS }.map { it.second }
             }
         }
-        for (effect in abilityEffects) {
+        // "{T}: Tap enchanted creature. {T}: Untap enchanted creature." (Second Wind), "{U}: Tap … {U}:
+        // Untap …" (Freed from the Real): one activation helps the host and another hurts it, and
+        // the attachment's controller activates only the one that serves them. That is a choice, not
+        // a contradiction — a tapper on their creature, an untapper on ours — so the pair reads
+        // FLEXIBLE and the simulation picks the host.
+        val eitherWay = opposedActivations(keeps.map { it.effect }, definitions)
+        if (eitherWay.isNotEmpty()) readings += TargetPolarity.FLEXIBLE
+        for ((effect, names) in abilityEffects) {
+            if (eitherWay.any { it === effect }) continue
             // "Enchanted creature" and "enchanted permanent" (Flood the Engine's "tap
-            // enchanted permanent") both name the object the Aura is cast on.
-            val hostReadings = EffectWalker.payoffLeaves(effect).flatMap { leaf ->
-                classify(leaf, definitions).filter { (target, _) -> target in HOST_TARGETS }.map { it.second }
+            // enchanted permanent") both name the object the Aura is cast on, and so does the "it"
+            // of a trigger about that object ([hostNames]). The token copy of an attacking host
+            // (Mirror Mockery) is [hostAttackCopyReadings]' reading, not this one's.
+            fun hostReadingsOf(leaves: List<Effect>): List<TargetPolarity> = leaves
+                .filterNot { it is CreateTokenCopyOfTargetEffect && it.target !in HOST_TARGETS }
+                .flatMap { leaf ->
+                    // An activated animation gives the land's controller a creature. Reuse the
+                    // spell-slot test so a rebase on an existing creature keeps its usual reading.
+                    if (leaf is BecomeCreatureEffect && leaf.target in names &&
+                        card.script.auraTarget?.let(::animatesNoncreature) == true &&
+                        baseStatsPolarity(leaf.power, leaf.toughness) == null
+                    ) listOf(TargetPolarity.BENEFICIAL)
+                    else classify(leaf, definitions).filter { (target, _) -> target in names }.map { it.second }
+                }
+            val (modals, plain) = EffectWalker.payoffLeaves(effect).partition { it is ModalEffect }
+            // "At the beginning of your upkeep, choose one — destroy enchanted permanent; or you gain
+            // 2 life" (Quiet Disrepair): the Aura's controller picks the mode, so each mode that
+            // touches the host is an option they hold over it. Modes that agree read as one side —
+            // a destroy mode beside a hostless one is removal on a timer; modes that pull the host
+            // both ways are the controller's choice, FLEXIBLE.
+            val modeReadings = modals.flatMap { modal ->
+                val perMode = (modal as ModalEffect).modes
+                    .map { hostReadingsOf(EffectWalker.payoffLeaves(it.effect)) }
+                    .filter { it.isNotEmpty() }
+                    .map(::combine)
+                if (perMode.toSet() == setOf(TargetPolarity.BENEFICIAL, TargetPolarity.HARMFUL)) {
+                    listOf(TargetPolarity.FLEXIBLE)
+                } else perMode
+            }
+            val hostReadings = hostReadingsOf(plain) + modeReadings
+            // A reveal can either destroy the host or pump it (Paroxysm). The
+            // simulation can weigh the gamble on either side of the battlefield.
+            if (plain.any { it is GatherCardsEffect && it.source is CardSource.TopOfLibrary } &&
+                plain.any { it is MoveToZoneEffect && it.byDestruction && it.target in names } &&
+                plain.any { it is ModifyStatsEffect && it.target in names } &&
+                hostReadings.toSet() == setOf(TargetPolarity.BENEFICIAL, TargetPolarity.HARMFUL)
+            ) {
+                readings += TargetPolarity.FLEXIBLE
+                continue
             }
             // "+1/-1 or -1/+1", its controller's pick on resolution, serves whichever side the
             // host is on: branches that don't add up to one side are a choice, not a veto on the
@@ -3238,7 +4953,10 @@ object TargetPolarityAnalyzer {
             // enchanted permanent" (Volition Reins): the steal lands with the Aura, so a gift its
             // abilities give the host goes to a permanent that is already ours — a bonus on the
             // theft, as a gift static beside the steal is above, never a gift to its owner.
-            if (steals) {
+            // A temporary theft's untap and haste belong to the player taking control.
+            val takesHost = (effect as? com.wingedsheep.sdk.scripting.effects.CompositeEffect)?.effects
+                ?.any { it is GainControlEffect && it.target in names } == true
+            if (steals || takesHost) {
                 val (gifts, rest) = hostReadings.partition { it == TargetPolarity.BENEFICIAL }
                 consolations += gifts
                 readings += rest
@@ -3274,13 +4992,20 @@ object TargetPolarityAnalyzer {
         // (Sandskin, Ghostly Possession) takes the host out of combat on both sides: an attacker
         // that can't hurt anyone, or a blocker that never dies. Either side can want it, so the
         // pair is FLEXIBLE and the simulation picks the host.
-        val combatInert = card.script.replacementEffects.any(::hostDamagePrevention) &&
-            card.script.replacementEffects.any(::hostCombatDamageProtection)
+        val damageInert = card.script.replacementEffects.any(::hostDamagePrevention) &&
+            card.script.replacementEffects.any(::hostDamageProtection)
         for (replacement in card.script.replacementEffects) {
             when {
                 replacement.affectsOnlyTheAuraItself() -> Unit
-                combatInert && (hostCombatDamageProtection(replacement) || hostDamagePrevention(replacement)) ->
+                // A creature we enchant returns to hand if it would die (Necromancer's Magemark).
+                replacement is RedirectZoneChange && replacement.newDestination == Zone.HAND &&
+                    (replacement.appliesTo as? EventPattern.ZoneChangeEvent)?.let {
+                        it.from == Zone.BATTLEFIELD && it.to == Zone.GRAVEYARD &&
+                            it.filter == ENCHANTED_CREATURES_YOU_CONTROL.baseFilter
+                    } == true -> readings += TargetPolarity.BENEFICIAL
+                damageInert && (hostDamageProtection(replacement) || hostDamagePrevention(replacement)) ->
                     readings += TargetPolarity.FLEXIBLE
+                hostDamageProtection(replacement) || hostExilesDamageVictims(replacement) -> readings += TargetPolarity.BENEFICIAL
                 // "Nontoken creatures you control enter as a copy of enchanted creature" (Infinite
                 // Reflection): the host is only the copy source — untouched, and worth copying
                 // whichever side it is on, so the simulation picks the best creature to name.
@@ -3293,9 +5018,22 @@ object TargetPolarityAnalyzer {
                 // "If a source would deal damage to enchanted player, it deals double that damage
                 // instead" (Curse of Bloodletting): more damage to the host is a curse on it.
                 DamageAmplifiers.cursesHost(replacement) -> readings += TargetPolarity.HARMFUL
+                // "If a card would be put into enchanted player's graveyard from anywhere, instead …"
+                // (Wheel of Sun and Moon): the host loses its graveyard — hate aimed at an opponent.
+                hostGraveyardDenial(replacement) -> readings += TargetPolarity.HARMFUL
+                // "All damage that would be dealt to you is dealt to enchanted creature instead"
+                // (Pariah): the host takes the hits meant for us — best on an opponent's creature.
+                hostSoaksControllersDamage(replacement) -> readings += TargetPolarity.HARMFUL
+                // Treacherous Link redirects damage from a host to the player who controls it.
+                replacement is RedirectDamage && replacement.condition == null &&
+                    replacement.redirectTo == EffectTarget.TargetController &&
+                    (replacement.appliesTo as? EventPattern.DamageEvent)?.recipient == Recipient.EnchantedCreature ->
+                    readings += TargetPolarity.HARMFUL
                 else -> readings += TargetPolarity.UNKNOWN
             }
         }
+        if (TargetPolarity.BENEFICIAL in readings && TargetPolarity.HARMFUL !in readings) prices += untapLocks
+        else readings += untapLocks
         // A price needs a gift the Aura gives outright, so judge it before any consolation joins.
         val payPrices = TargetPolarity.BENEFICIAL !in readings || TargetPolarity.HARMFUL in readings
         if (TargetPolarity.HARMFUL !in readings) readings += consolations
@@ -3309,9 +5047,35 @@ object TargetPolarityAnalyzer {
         ) {
             for (ability in card.script.triggeredAbilities) readings += hostDeathPayoffReadings(ability)
         }
-        for (ability in card.script.triggeredAbilities) readings += hostDeathReturnReadings(ability)
+        // An activation returning both Aura and host can save ours or bounce theirs.
+        if (card.script.auraTarget != null && card.script.activatedAbilities.any { returnsAuraAndHost(it.effect) }) {
+            readings += TargetPolarity.FLEXIBLE
+        }
+        // An ability we'd rather our own creature had beside a return under our control (Shade's Form's
+        // "{B}: This creature gets +1/+1") settles which side: on theirs, it arms them until it dies.
+        val gifted = TargetPolarity.BENEFICIAL in readings && TargetPolarity.HARMFUL !in readings
+        for (ability in card.script.triggeredAbilities) {
+            readings += hostDeathReturnReadings(ability).filterNot { gifted && it == TargetPolarity.FLEXIBLE }
+        }
         if (payPrices) readings += prices
         return readings
+    }
+
+    /**
+     * The one-sided host abilities among [activations] when they pull both ways — at least one only
+     * helps the host and at least one only hurts it. Empty when they agree.
+     */
+    private fun opposedActivations(activations: List<Effect>, definitions: CardLookup): List<Effect> {
+        val bySide = activations.groupBy { effect ->
+            combine(
+                EffectWalker.payoffLeaves(effect).flatMap { leaf ->
+                    classify(leaf, definitions).filter { (target, _) -> target in HOST_TARGETS }.map { it.second }
+                }
+            )
+        }
+        val helps = bySide[TargetPolarity.BENEFICIAL].orEmpty()
+        val hurts = bySide[TargetPolarity.HARMFUL].orEmpty()
+        return if (helps.isEmpty() || hurts.isEmpty()) emptyList() else helps + hurts
     }
 
     /** Whether paying [cost] takes the attachment itself off the battlefield (return, sacrifice, exile it). */
@@ -3323,17 +5087,41 @@ object TargetPolarityAnalyzer {
 
     /**
      * Whether [statics] make the attached permanent a creature with a real body: a "CREATURE"
-     * [GrantCardType] on the host beside a [SetBasePowerToughnessStatic] of at least 2/2 on it, or
-     * an [AnimateLandGroup] over the host ("Enchanted land is a 2/2 blue Elemental creature with
-     * flying. It's still a land." — the Zendikons), which sets type and body together.
+     * [GrantCardType] on the host beside a [SetBasePowerToughnessStatic] of at least 2/2 on it or a
+     * [SetBasePowerToughnessDynamicStatic] sized by the board ("power and toughness each equal to its
+     * mana value", Animate Artifact), or an [AnimateLandGroup] over the host ("Enchanted land is a 2/2
+     * blue Elemental creature with flying. It's still a land." — the Zendikons), which sets type and
+     * body together. The parts may sit in one [CompositeStaticAbility].
      */
-    internal fun animatesHost(statics: List<StaticAbility>): Boolean =
-        statics.any { it is AnimateLandGroup && it.filter.scope == Scope.AttachedTo && it.power >= 1 && it.toughness >= 1 } ||
-        statics.any { it is GrantCardType && it.cardType == "CREATURE" && it.filter.scope == Scope.AttachedTo } &&
-            statics.any {
-                it is SetBasePowerToughnessStatic && it.filter.scope == Scope.AttachedTo &&
-                    (it.power ?: 0) >= 2 && (it.toughness ?: 0) >= 2
+    internal fun animatesHost(statics: List<StaticAbility>): Boolean {
+        val parts = statics.flatMap { if (it is CompositeStaticAbility) it.abilities else listOf(it) }
+        return parts.any { it is AnimateLandGroup && it.filter.scope == Scope.AttachedTo && it.power >= 1 && it.toughness >= 1 } ||
+            parts.any { it is GrantCardType && it.cardType == "CREATURE" && reachesHost(it.filter) } &&
+            parts.any {
+                (it is SetBasePowerToughnessStatic && reachesHost(it.filter) &&
+                    (it.power ?: 0) >= 2 && (it.toughness ?: 0) >= 2) ||
+                    (it is SetBasePowerToughnessDynamicStatic && reachesHost(it.filter))
             }
+    }
+
+    /** What [card] asks of the host it animates, or null when it is no such Aura. */
+    fun hostAnimation(card: CardDefinition): HostAnimation? {
+        if (card.script.auraTarget == null || !animatesHost(card.script.staticAbilities)) return null
+        val parts = card.script.staticAbilities.flatMap { if (it is CompositeStaticAbility) it.abilities else listOf(it) }
+        return HostAnimation(
+            skipsCreatures = parts.any { part ->
+                part is GrantCardType && part.cardType == "CREATURE" &&
+                    part.filter.baseFilter.cardPredicates.any {
+                        it == CardPredicate.IsNoncreature || it == CardPredicate.Not(CardPredicate.IsCreature)
+                    }
+            },
+            sizedByManaValue = parts.any {
+                it is SetBasePowerToughnessDynamicStatic && it.toughness == DynamicAmount.EntityProperty(
+                    EffectTarget.AffectedEntity, EntityNumericProperty.ManaValue,
+                )
+            },
+        )
+    }
 
     /**
      * Whether every harm [card] does to its host is damage from one of its triggered or activated
@@ -3343,14 +5131,49 @@ object TargetPolarityAnalyzer {
      */
     private fun hostHarmIsOnlyWear(card: CardDefinition, definitions: CardLookup): Boolean {
         if (card.script.staticAbilities.any { staticPolarity(it) == TargetPolarity.HARMFUL }) return false
-        val harmful = (card.script.triggeredAbilities.map { it.effect } + card.script.activatedAbilities.map { it.effect })
-            .flatMap(EffectWalker::payoffLeaves)
-            .filter { leaf ->
-                classify(leaf, definitions).any { (target, polarity) -> target in HOST_TARGETS && polarity == TargetPolarity.HARMFUL }
+        val harmful = (
+            card.script.triggeredAbilities.map { it.effect to hostNames(it) } +
+                card.script.activatedAbilities.map { it.effect to HOST_TARGETS }
+            ).flatMap { (effect, names) ->
+                EffectWalker.payoffLeaves(effect).filter { leaf ->
+                    classify(leaf, definitions).any { (target, polarity) -> target in names && polarity == TargetPolarity.HARMFUL }
+                }
             }
+        // Consuming Ferocity grows the host before a counter threshold destroys it.
+        // Both hosts are plausible: rush with ours or put a clock on an opposing creature.
+        val growsThenDestroys = card.script.triggeredAbilities.any { trigger ->
+            val effects = CardIntentAnalyzer.gateInteriorLeaves(trigger.effect)
+            effects.any { it is AddCountersEffect && it.target in HOST_TARGETS && (it.counterType.ptDelta?.first ?: 0) > 0 } &&
+                effects.any { it is MoveToZoneEffect && it.target in HOST_TARGETS && it.byDestruction }
+        }
+        // Evasion or combat keywords beside "destroy it if it didn't attack" can serve
+        // either side, depending on which creature is actually able to attack (Aggression).
+        val destroysIdleHost = card.script.triggeredAbilities.any { trigger ->
+            val gate = trigger.effect as? GatedEffect ?: return@any false
+            val check = (gate.gate as? Gate.WhenCondition)?.condition as? EntityMatches ?: return@any false
+            val names = hostNames(trigger)
+            check.entity in names && StatePredicate.Not(StatePredicate.AttackedThisTurn) in check.filter.statePredicates &&
+                EffectWalker.payoffLeaves(gate.then).any { it is MoveToZoneEffect && it.target in names && it.byDestruction }
+        }
+        // Fading puts a deadline on the bonus. The Aura can also remove an enemy
+        // creature when it leaves, so simulate either side of the battlefield.
+        val fadesThenDestroys = card.keywordAbilities.any { it.keyword == Keyword.FADING } &&
+            pumpsHostPower(card.script.staticAbilities) &&
+            harmful.any { it is MoveToZoneEffect && it.byDestruction }
+        if ((growsThenDestroys || destroysIdleHost || fadesThenDestroys) && harmful.all { it is MoveToZoneEffect || it is CantBeRegeneratedEffect }) return true
         return harmful.isNotEmpty() && harmful.all { leaf ->
             leaf is DealDamageEffect || (leaf is AddCountersEffect && (leaf.counterType.ptDelta?.second ?: 0) < 0)
         }
+    }
+
+    /**
+     * Whether [statics] hold a plain, unconditional "enchanted/equipped creature gets +N/+M" with
+     * N > 0 and M ≥ 0 — a power boost to the host that costs it no toughness, the gift a
+     * combat-only drawback ("can't block") is the price of. [CardIntentAnalyzer] asks it too, so
+     * the price never reads as the Aura's plan.
+     */
+    internal fun pumpsHostPower(statics: List<StaticAbility>): Boolean = statics.any {
+        it is ModifyStats && it.filter.scope == Scope.AttachedTo && it.powerBonus > 0 && it.toughnessBonus >= 0
     }
 
     private fun choosesOwnBranchSomewhere(effect: Effect): Boolean =
@@ -3358,6 +5181,8 @@ object TargetPolarityAnalyzer {
 
     private fun ReplacementEffect.affectsOnlyTheAuraItself(): Boolean = when (this) {
         is EntersWithChoice -> true
+        is EntersWithCounters -> selfOnly
+        is EntersWithDynamicCounters -> !otherOnly
         is RedirectZoneChange -> selfOnly
         is RedirectZoneChangeWith -> selfOnly
         else -> false
@@ -3375,7 +5200,168 @@ object TargetPolarityAnalyzer {
      * "enchanted creature has '…'" can be a curse as easily as a gift.
      */
     internal fun grantedTriggerPolarity(ability: TriggeredAbility): TargetPolarity =
-        grantedEffectPolarity(ability.effect, listOfNotNull(ability.targetRequirement))
+        // A granted upkeep payment with sacrifice as the alternative taxes the host.
+        if (CardIntentAnalyzer.deathRewardsOpponents(ability).isNotEmpty()) TargetPolarity.HARMFUL
+        else if (CardIntentAnalyzer.sacrificesUnlessPaid(ability.effect)) TargetPolarity.HARMFUL
+        else if (replacesGrantedHost(ability.effect)) TargetPolarity.FLEXIBLE
+        else if (EffectWalker.leaves(ability.effect).filterIsInstance<GatedEffect>().any {
+                it.gate is Gate.MayPay && when (val unpaid = it.otherwise) {
+                    is SacrificeTargetEffect -> unpaid.target == EffectTarget.Self
+                    is MoveToZoneEffect -> unpaid.target == EffectTarget.Self && unpaid.byDestruction
+                    else -> false
+                }
+            }) TargetPolarity.HARMFUL
+        // "Sacrifice this creature unless you discard a card" (Coral Net): the same tax in its pay-or-suffer form.
+        else if (CardIntentAnalyzer.sacrificesUnlessPaid(ability.effect)) TargetPolarity.HARMFUL
+        else if (onlyDestroysTheCreatureItFights(ability)) TargetPolarity.BENEFICIAL
+        else grantedEffectPolarity(
+            ability.effect, listOfNotNull(ability.targetRequirement),
+            if (damagesAnOpponent(ability.trigger, ability.binding)) OPPONENT_PLAYERS + THAT_PLAYER else OPPONENT_PLAYERS,
+        )
+
+    /**
+     * "Whenever this creature deals combat damage to a creature, destroy that creature at end of
+     * combat" (Simic Basilisk's grant), "whenever this creature deals damage to a creature, destroy
+     * that creature" (Cruel Deceiver): the holder kills whatever it fights, at once or on a delay —
+     * the deathtouch it paraphrases, and [hostWeaponReadings]' Venom handed out as a trigger. Any
+     * other step beside the destruction (one that takes the holder with it) leaves it to the leaf reading.
+     */
+    private fun onlyDestroysTheCreatureItFights(ability: TriggeredAbility): Boolean {
+        if (ability.binding != TriggerBinding.SELF) return false
+        val fights = when (val trigger = ability.trigger) {
+            is EventPattern.DealsDamageEvent -> trigger.recipient is Recipient.Object
+            is EventPattern.BlocksOrBecomesBlockedByEvent -> true
+            else -> false
+        }
+        fun steps(effect: Effect): List<Effect> = EffectWalker.payoffLeaves(effect).flatMap {
+            if (it is CreateDelayedTriggerEffect) steps(it.effect) else listOf(it)
+        }
+        return fights && steps(ability.effect).singleOrNull() is MoveToZoneEffect && destroysCombatPartner(ability.effect)
+    }
+
+    // A granted self-destruction that replaces the creature and transfers the Aura can
+    // trade up a small body or get rid of a large threat. Both sides can be right.
+    private fun replacesGrantedHost(effect: Effect): Boolean {
+        val leaves = EffectWalker.payoffLeaves(effect)
+        if (leaves.none { it is MoveToZoneEffect && it.byDestruction && it.target == EffectTarget.Self }) return false
+        val entered = leaves.filterIsInstance<MoveCollectionEffect>().mapNotNull { move ->
+            move.storeMovedAs?.takeIf { (move.destination as? CardDestination.ToZone)?.zone == Zone.BATTLEFIELD &&
+                leaves.any { it is GatherUntilMatchEffect && it.storeMatch == move.from && it.player == Player.You } }
+        }
+        return leaves.any { it is AttachTargetEquipmentToCreatureEffect && it.equipmentTarget == EffectTarget.GrantingSource &&
+            (it.creatureTarget as? EffectTarget.PipelineTarget)?.collectionName in entered }
+    }
+
+    // Contract boosts an attacker pointed at an opponent of the Aura's controller, but charges
+    // its controller life for attacking elsewhere. Either side can supply a useful host.
+    private fun rewardsAttackingAnOpponent(ability: TriggeredAbility): Boolean {
+        if (ability.binding != TriggerBinding.ATTACHED || ability.trigger !is EventPattern.AttackEvent) return false
+        val gate = ability.effect as? GatedEffect ?: return false
+        val condition = (gate.gate as? Gate.WhenCondition)?.condition as? EntityMatches ?: return false
+        val boost = gate.then as? ModifyStatsEffect ?: return false
+        val penalty = gate.otherwise as? LoseLifeEffect ?: return false
+        return condition.entity == EffectTarget.TriggeringEntity &&
+            StatePredicate.IsAttackingAnOpponent in condition.filter.statePredicates &&
+            boost.target == condition.entity && raisesOnly(boost) &&
+            penalty.target == EffectTarget.ControllerOfTriggeringEntity
+    }
+
+    // The same "that player" can be a victim (the player drawing a card)
+    // or a beneficiary (the attacking player). Bind it through the event.
+    private fun penalizesHost(ability: TriggeredAbility): Boolean {
+        val trigger = ability.trigger
+        val leaves = EffectWalker.payoffLeaves(ability.effect)
+        return when (trigger) {
+            // Their draws cost them life, or feed us (Psychic Possession): on ourselves a "whenever
+            // enchanted player draws, you draw" would only be answering its own draws.
+            is EventPattern.DrawEvent -> trigger.player == Player.EnchantedPlayer && leaves.any {
+                (it is LoseLifeEffect && it.target == THAT_PLAYER) || controllerPolarity(it) == TargetPolarity.BENEFICIAL
+            }
+            // A reward for the enchanted player losing is only collectable on another player.
+            is EventPattern.PlayerLostGameEvent -> trigger.player == Player.EnchantedPlayer &&
+                leaves.any { controllerPolarity(it) == TargetPolarity.BENEFICIAL }
+            is EventPattern.AttackEvent -> when {
+                ability.binding == TriggerBinding.ATTACHED -> leaves.any {
+                    it is LoseLifeEffect && it.target == EffectTarget.ControllerOfTriggeringEntity
+                }
+                trigger.filter?.statePredicates?.contains(StatePredicate.IsAttackingEnchantedPlayer) == true ->
+                    leaves.any { leaf ->
+                        (leaf is GainLifeEffect && leaf.target == EffectTarget.ControllerOfTriggeringEntity) ||
+                            (leaf is AddCountersEffect && leaf.target == EffectTarget.TriggeringEntity &&
+                                counterPolarity(leaf.counterType) == TargetPolarity.BENEFICIAL)
+                    }
+                else -> false
+            }
+            is EventPattern.CreaturesAttackYouEvent -> trigger.attackedPlayer == Player.EnchantedPlayer &&
+                rewardsAttackingPlayer(ability.effect)
+            else -> false
+        }
+    }
+
+    private fun attacksEnchantedPlayer(effect: Effect): Boolean {
+        val gate = (effect as? GatedEffect)?.gate as? Gate.WhenCondition ?: return false
+        val exists = gate.condition as? Exists ?: return false
+        return !exists.negate && exists.player == Player.You && exists.zone == Zone.BATTLEFIELD &&
+            StatePredicate.IsAttackingEnchantedPlayer in exists.filter.statePredicates
+    }
+
+    private fun rewardsAttackingPlayer(effect: Effect): Boolean = CardIntentAnalyzer.gateInteriorLeaves(effect).any { leaf ->
+        when (leaf) {
+            is CreateTokenEffect -> leaf.controller == THAT_PLAYER
+            is ForEachEffect -> {
+                val players = (leaf.space as? IterationSpace.Players)?.players
+                val body = targetLeaves(leaf.body)
+                // An attacker receives a choice to loot or tap/untap. In the shared reward
+                // form each opponent checks whether they are attacking the enchanted player.
+                val attacker = players == Player.TriggeringPlayer ||
+                    (players == Player.EachOpponent && attacksEnchantedPlayer(leaf.body))
+                attacker && body.any { reward ->
+                    controllerPolarity(reward) == TargetPolarity.BENEFICIAL ||
+                        untapsOwnGroup(reward) || tapOrUntapTargets(reward).isNotEmpty()
+                }
+            }
+            else -> false
+        }
+    }
+
+    private val THAT_PLAYER = EffectTarget.PlayerRef(Player.TriggeringPlayer)
+
+    /**
+     * "Whenever this creature deals combat damage to a player, that player gets three poison
+     * counters" (poisonous, Snake Cult Initiation's grant): the player the holder's combat damage
+     * reaches — bound as [Player.TriggeringPlayer] — is always one it is attacking, an opponent of
+     * the trigger's controller; so is the player of "deals damage to an opponent". Damage of any
+     * kind to "a player" could be its own controller, and stays unread; so does combat damage
+     * watched on any creature but the holder (a non-[TriggerBinding.SELF] binding).
+     */
+    private fun damagesAnOpponent(trigger: EventPattern, binding: TriggerBinding): Boolean {
+        val damage = trigger as? EventPattern.DealsDamageEvent ?: return false
+        return when (val recipient = damage.recipient) {
+            is Recipient.Player -> recipient.player == Player.EachOpponent ||
+                (recipient.player == Player.Any && damage.damageType == DamageType.Combat && binding == TriggerBinding.SELF)
+            is Recipient.AnotherPlayer -> damage.damageType == DamageType.Combat && binding == TriggerBinding.SELF
+            else -> false
+        }
+    }
+
+    /**
+     * The steps of a fateseal among [payoff] ([CardIntentAnalyzer.fatesealsOpponentLibraryTop]):
+     * the opponent it names, the cards gathered off their library top, the pick, and the moves that
+     * put them back. Empty when [payoff] holds none.
+     */
+    private fun fatesealStages(payoff: List<Effect>): List<Effect> {
+        if (!CardIntentAnalyzer.fatesealsOpponentLibraryTop(payoff)) return emptyList()
+        val pile = payoff.filterIsInstance<GatherCardsEffect>()
+            .filter { ((it.source as? CardSource.TopOfLibrary)?.player in CardIntentAnalyzer.OPPONENT_PLAYERS) }
+            .mapTo(HashSet()) { it.storeAs }
+        CardIntentAnalyzer.expandDerivedCollections(payoff, pile)
+        return payoff.filter { leaf ->
+            leaf is ChooseOpponentForSourceEffect ||
+                (leaf is GatherCardsEffect && leaf.storeAs in pile) ||
+                (leaf is SelectFromCollectionEffect && leaf.from in pile) ||
+                (leaf is MoveCollectionEffect && leaf.from in pile)
+        }
+    }
 
     /**
      * Whether an attachment's own statics curse its host — a harmful static beside any ability it
@@ -3395,11 +5381,36 @@ object TargetPolarityAnalyzer {
         if (ability.isManaAbility) TargetPolarity.BENEFICIAL
         else grantedEffectPolarity(ability.effect, ability.targetRequirements)
 
-    private fun grantedEffectPolarity(effect: Effect, requirements: List<TargetRequirement>): TargetPolarity {
+    private fun grantedEffectPolarity(
+        effect: Effect,
+        requirements: List<TargetRequirement>,
+        opponents: Set<EffectTarget> = OPPONENT_PLAYERS,
+    ): TargetPolarity {
         val readings = mutableListOf<TargetPolarity>()
         val payoff = EffectWalker.payoffLeaves(effect)
+        // A granted firebending trigger gives mana to the attacking creature's controller.
+        // The bend notification is part of the same ability and does not change its recipient.
+        if (payoff.any { it is AddManaEffect } && payoff.all { it is AddManaEffect || it is EmitBendEventEffect }) {
+            return TargetPolarity.BENEFICIAL
+        }
         val milled = HashSet<String>()
+        // "All Slivers have 'When this permanent enters, you may fateseal 1'" (Mesmeric Sliver):
+        // the holder's controller picks which of an opponent's top cards to bury — scry pointed at
+        // their draws, card selection for the trigger's controller, as a granted scry is.
+        val fatesealed = fatesealStages(payoff)
+        if (fatesealed.isNotEmpty()) readings += TargetPolarity.BENEFICIAL
+        // "Copy the exiled card. You may cast the copy without paying its mana cost" (Massimo, the
+        // Magician): the spell is the payoff, and the steps that line it up are only its set-up.
+        val castsForController = payoff.any { it is CastFromCollectionWithoutPayingCostEffect && it.caster == Chooser.Controller }
         for (leaf in payoff) {
+            if (castsForController) {
+                if (leaf is CastFromCollectionWithoutPayingCostEffect) readings += TargetPolarity.BENEFICIAL
+                if (leaf is CastFromCollectionWithoutPayingCostEffect || leaf is GatherCardsEffect && leaf.source !is CardSource.TopOfLibrary ||
+                    leaf is FilterCollectionEffect || leaf is SelectFromCollectionEffect ||
+                    leaf is com.wingedsheep.sdk.scripting.effects.CopyCollectionIntoCollectionEffect
+                ) continue
+            }
+            if (fatesealed.any { it === leaf }) continue
             // "{1}{U}, {T}: Target player mills three cards" (Evanescent Intellect's grant): a mill
             // of a chosen player is aimed by whoever activates it — at an opponent, as the printed
             // ability's harmful slot is — and its move to the graveyard is the same mill.
@@ -3414,13 +5425,13 @@ object TargetPolarityAnalyzer {
             // (Invocation of Saint Traft): a delayed step that only takes back what the trigger made
             // is its price; what else it does when it fires reads like any other step.
             if (leaf is CreateDelayedTriggerEffect) {
-                readings += EffectWalker.firedLeaves(leaf, payoff).map { grantedEffectPolarity(it, requirements) }
+                readings += EffectWalker.firedLeaves(leaf, payoff).map { grantedEffectPolarity(it, requirements, opponents) }
                 continue
             }
             // "You may sacrifice Spare Dagger. When you do, it deals 1 damage to any target": the
             // optional action is a price the controller opts into, the reflexive effect the payoff.
             if (leaf is ReflexiveTriggerEffect && leaf.optional) {
-                readings += grantedEffectPolarity(leaf.reflexiveEffect, leaf.reflexiveTargetRequirements)
+                readings += grantedEffectPolarity(leaf.reflexiveEffect, leaf.reflexiveTargetRequirements, opponents)
                 continue
             }
             // "Whenever this creature attacks, it gains your choice of trample or deathtouch"
@@ -3428,7 +5439,7 @@ object TargetPolarityAnalyzer {
             // do — when they agree. Each mode's slots are its own.
             if (leaf is ModalEffect) {
                 readings += leaf.modes.map { mode ->
-                    grantedEffectPolarity(mode.effect, mode.targetRequirements)
+                    grantedEffectPolarity(mode.effect, mode.targetRequirements, opponents)
                 }
                 continue
             }
@@ -3468,10 +5479,10 @@ object TargetPolarityAnalyzer {
                     when {
                         target == EffectTarget.Self -> polarity
                         target.isSlot() -> controllersPick(target, polarity, requirements)
-                        else -> controllerPolarity(leaf) ?: TargetPolarity.UNKNOWN
+                        else -> controllerPolarity(leaf) ?: opponentHarmPolarity(leaf, opponents) ?: TargetPolarity.UNKNOWN
                     }
                 }
-                else -> listOf(controllerPolarity(leaf) ?: opponentHarmPolarity(leaf) ?: TargetPolarity.UNKNOWN)
+                else -> listOf(controllerPolarity(leaf) ?: opponentHarmPolarity(leaf, opponents) ?: TargetPolarity.UNKNOWN)
             }
             readings += reading
         }
@@ -3491,7 +5502,7 @@ object TargetPolarityAnalyzer {
         if (leaf !is CreateDelayedTriggerEffect) return null
         val watched = leaf.watchedTarget ?: return null
         val offence = when (val event = leaf.trigger?.event) {
-            is EventPattern.AttackEvent, EventPattern.BecomesUnblockedEvent -> true
+            is EventPattern.AttackEvent, is EventPattern.BecomesUnblockedEvent -> true
             is EventPattern.DealsDamageEvent -> event.recipient != Recipient.You
             else -> false
         }
@@ -3506,6 +5517,26 @@ object TargetPolarityAnalyzer {
         // On a slot kept to our own creatures, a harm the payoff sets on the watched one is its
         // price (Delif's Cone: "if you do, it assigns no combat damage"), and still ours to pick.
         return if (!harmsWatched || isOwnSide(requirements[slot])) slot else null
+    }
+
+    /**
+     * "When target creature dies this turn, return that card to the battlefield under its owner's
+     * control" (Graceful Reprieve): a delayed trigger that watches a target, fires when it dies,
+     * and brings that very card back out of the graveyard — a shield against dying, so the
+     * creature to name is one of ours.
+     */
+    private fun deathShieldSlot(leaf: Effect, requirements: List<TargetRequirement>): Int? {
+        if (leaf !is CreateDelayedTriggerEffect) return null
+        val watched = leaf.watchedTarget ?: return null
+        val dies = leaf.trigger?.event as? EventPattern.ZoneChangeEvent ?: return null
+        if (dies.from != Zone.BATTLEFIELD || dies.to != Zone.GRAVEYARD) return null
+        val fired = EffectWalker.firedLeaves(leaf)
+        val returns = fired.isNotEmpty() && fired.all {
+            it is MoveToZoneEffect && (it.target == EffectTarget.TriggeringEntity || it.target == watched) &&
+                it.fromZone == Zone.GRAVEYARD && (it.destination == Zone.BATTLEFIELD || it.destination == Zone.HAND)
+        }
+        if (!returns) return null
+        return slotOf(watched, requirements)?.takeIf { it in objectSlots(requirements) }
     }
 
     /**
@@ -3584,13 +5615,16 @@ object TargetPolarityAnalyzer {
      * player it is attacking, or on every opponent, hurts only the other side of the table — a gift
      * to the holder's controller, who controls the trigger. Null for any other leaf or player.
      */
-    private fun opponentHarmPolarity(leaf: Effect): TargetPolarity? {
+    private fun opponentHarmPolarity(leaf: Effect, opponents: Set<EffectTarget> = OPPONENT_PLAYERS): TargetPolarity? {
         val player = when (leaf) {
             is ForceSacrificeEffect -> leaf.target
             is LoseLifeEffect -> leaf.target
+            is DealDamageEffect -> leaf.target
+            // A poison counter on that player is the same clock as life loss (poisonous).
+            is AddCountersEffect -> if (leaf.counterType == CounterType.POISON) leaf.target else return null
             else -> return null
         }
-        return TargetPolarity.BENEFICIAL.takeIf { player in OPPONENT_PLAYERS }
+        return TargetPolarity.BENEFICIAL.takeIf { player in opponents }
     }
 
     private val OPPONENT_PLAYERS: Set<EffectTarget> = setOf(
@@ -3608,6 +5642,8 @@ object TargetPolarityAnalyzer {
             // "{T}: Scry 1, then draw a card" (Oracle's Insight's grant): the compact scry and
             // surveil nodes always look at their controller's own library — card selection for them.
             is ScryEffect, is SurveilEffect -> TargetPolarity.BENEFICIAL
+            // A granted mana trigger pays the host's controller, even when the Aura belongs to someone else.
+            is AddManaEffect -> TargetPolarity.BENEFICIAL
             is GainLifeEffect -> if (isController(leaf.target)) TargetPolarity.BENEFICIAL else null
             is LoseLifeEffect -> if (isController(leaf.target)) TargetPolarity.HARMFUL else null
             // "At the beginning of your upkeep, this land deals 1 damage to you" (Obsidian Fireheart's
@@ -3817,7 +5853,8 @@ object TargetPolarityAnalyzer {
      * controller — [Player.TriggeringPlayer] or [EffectTarget.ControllerOfTriggeringEntity] — when
      * it is dealt it (Ragged Veins). Draining or burning that player is a curse on the host. A
      * gain for the attachment's own controller off its host's damage (Spirit Link's "you gain that
-     * much life") pays off only while the host keeps dealing damage, so it belongs on one of ours.
+     * much life", Curiosity's "you may draw a card") pays off only while the host keeps dealing
+     * damage, so it belongs on one of ours.
      */
     private fun hostDamageTriggerReadings(ability: TriggeredAbility): List<TargetPolarity> {
         if (ability.binding != TriggerBinding.ATTACHED) return emptyList()
@@ -3830,15 +5867,62 @@ object TargetPolarityAnalyzer {
         }
         return EffectWalker.payoffLeaves(ability.effect).mapNotNull { leaf ->
             when (leaf) {
+                is CreateTokenEffect -> TargetPolarity.BENEFICIAL.takeIf {
+                    leaf.controller?.let(::hostController) == true
+                }
+                // The enchanted attacker forces the player it hit to sacrifice (Destructive Urge).
+                is ForceSacrificeEffect -> TargetPolarity.BENEFICIAL.takeIf {
+                    dealsDamage && leaf.target == THAT_PLAYER
+                }
+                is MoveToZoneEffect -> TargetPolarity.BENEFICIAL.takeIf {
+                    val victim = (ability.targetRequirement as? TargetObject)?.filter?.baseFilter?.controllerPredicate
+                    dealsDamage && leaf.destination == Zone.GRAVEYARD && leaf.byDestruction &&
+                        (leaf.target == EffectTarget.TriggeringEntity ||
+                            (leaf.target.isSlot() && victim == ControllerPredicate.ControlledByTriggeringPlayer))
+                }
                 is LoseLifeEffect -> TargetPolarity.HARMFUL.takeIf { hostController(leaf.target) }
                 is DealDamageEffect -> TargetPolarity.HARMFUL.takeIf { hostController(leaf.target) }
                 is GainLifeEffect -> TargetPolarity.BENEFICIAL.takeIf {
+                    dealsDamage && leaf.target == EffectTarget.Controller
+                }
+                // So is a card for its controller each time the host hits an opponent (Curiosity,
+                // Keen Sense): the draw only comes while one of ours keeps connecting.
+                is DrawCardsEffect -> TargetPolarity.BENEFICIAL.takeIf {
                     dealsDamage && leaf.target == EffectTarget.Controller
                 }
                 else -> null
             }
         }
     }
+
+    /**
+     * What an attachment's "when enchanted creature dies" trigger does to the dead host's controller,
+     * named [EffectTarget.ControllerOfTriggeringEntity]: burning or draining that player (Creature
+     * Bond's "this Aura deals damage equal to that creature's toughness to the creature's
+     * controller", Banewasp Affliction's "that creature's controller loses life equal to its
+     * toughness") is a curse on the host's side, so the Aura belongs on an opponent's creature —
+     * unless a gift beside it makes it that gift's price (Impending Doom).
+     */
+    private fun hostDeathCurseReadings(ability: TriggeredAbility): List<TargetPolarity> {
+        if (ability.binding != TriggerBinding.ATTACHED) return emptyList()
+        val dies = ability.trigger as? EventPattern.ZoneChangeEvent ?: return emptyList()
+        if (dies.from != Zone.BATTLEFIELD || (dies.to != null && dies.to != Zone.GRAVEYARD)) return emptyList()
+        // A leaves trigger binds "that player" to the host's last controller, even if stolen.
+        fun hostController(target: EffectTarget) = target == EffectTarget.ControllerOfTriggeringEntity || target == THAT_PLAYER
+        return EffectWalker.payoffLeaves(ability.effect).mapNotNull { leaf ->
+            when (leaf) {
+                is ForceSacrificeEffect -> TargetPolarity.HARMFUL.takeIf { hostController(leaf.target) }
+                is LoseLifeEffect -> TargetPolarity.HARMFUL.takeIf { hostController(leaf.target) }
+                is DealDamageEffect -> TargetPolarity.HARMFUL.takeIf { hostController(leaf.target) }
+                else -> null
+            }
+        }
+    }
+
+    private fun taxesPlayer(leaf: PayOrSufferEffect, player: EffectTarget): Boolean =
+        leaf.player == player && EffectWalker.payoffLeaves(leaf.suffer).any {
+            (it is DealDamageEffect && it.target == player) || (it is LoseLifeEffect && it.target == player)
+        }
 
     /**
      * What an attachment's "at the beginning of the upkeep of enchanted permanent's controller"
@@ -3853,6 +5937,12 @@ object TargetPolarityAnalyzer {
         return EffectWalker.payoffLeaves(ability.effect).mapNotNull { leaf ->
             when (leaf) {
                 is LoseLifeEffect -> TargetPolarity.HARMFUL.takeIf { leaf.target == thatPlayer }
+                is PayOrSufferEffect -> TargetPolarity.HARMFUL.takeIf {
+                    taxesPlayer(leaf, thatPlayer) || (leaf.player == thatPlayer &&
+                        EffectWalker.payoffLeaves(leaf.suffer).any { unpaid ->
+                            unpaid is SacrificeTargetEffect && unpaid.target == EffectTarget.TriggeringEntity
+                        })
+                }
                 is DealDamageEffect -> TargetPolarity.HARMFUL.takeIf { leaf.target == thatPlayer }
                 else -> null
             }
@@ -3865,19 +5955,15 @@ object TargetPolarityAnalyzer {
      * draining or burning its controller is a tax on using it — Psychic Venom, Contaminated Ground.
      * Milling that player is the same tax (Chronic Flooding's "that land's controller mills three cards"),
      * and so is a poison counter on them (Relic Putrescence's "its controller gets a poison counter").
-     * What it does to the triggering entity itself is done to the host, read as any effect on an
-     * object is: "when enchanted permanent becomes tapped, destroy it" (Brink of Disaster) is removal.
+     * What it does to the triggering entity itself is done to the host ([hostNames]).
      */
     private fun hostTapTriggerReadings(ability: TriggeredAbility): List<TargetPolarity> {
         if (ability.binding != TriggerBinding.ATTACHED || ability.trigger !is EventPattern.TapEvent) return emptyList()
         val hostController = EffectTarget.ControllerOfTriggeringEntity
-        val leaves = EffectWalker.payoffLeaves(ability.effect)
-        val onHost = leaves.flatMap { leaf ->
-            classify(leaf).filter { (target, _) -> target == EffectTarget.TriggeringEntity }.map { it.second }
-        }
-        return onHost + leaves.mapNotNull { leaf ->
+        return EffectWalker.payoffLeaves(ability.effect).mapNotNull { leaf ->
             when (leaf) {
                 is LoseLifeEffect -> TargetPolarity.HARMFUL.takeIf { leaf.target == hostController }
+                is PayOrSufferEffect -> TargetPolarity.HARMFUL.takeIf { taxesPlayer(leaf, hostController) }
                 is DealDamageEffect -> TargetPolarity.HARMFUL.takeIf { leaf.target == hostController }
                 is AddCountersEffect -> TargetPolarity.HARMFUL.takeIf {
                     leaf.counterType == CounterType.POISON && leaf.target == hostController
@@ -3907,6 +5993,10 @@ object TargetPolarityAnalyzer {
         val dies = ability.trigger as? EventPattern.ZoneChangeEvent ?: return emptyList()
         if (dies.from != Zone.BATTLEFIELD || dies.to != Zone.GRAVEYARD) return emptyList()
         val leaves = EffectWalker.payoffLeaves(ability.effect)
+        val direct = leaves.singleOrNull() as? MoveToZoneEffect
+        if (direct?.target == EffectTarget.TriggeringEntity && direct.destination == Zone.BATTLEFIELD &&
+            direct.controllerOverride == EffectTarget.Controller
+        ) return listOf(TargetPolarity.FLEXIBLE)
         val dyingCard = leaves.filterIsInstance<GatherCardsEffect>()
             .filter { (it.source as? CardSource.Entity)?.entity == EffectTarget.TriggeringEntity }
             .map { it.storeAs }.toSet()
@@ -3930,11 +6020,37 @@ object TargetPolarityAnalyzer {
      * host's controller (Creature Bond) or moves the Aura (Angelic Destiny) isn't this shape.
      */
     private fun hostDeathPayoffReadings(ability: TriggeredAbility): List<TargetPolarity> {
-        if (ability.binding != TriggerBinding.ATTACHED) return emptyList()
         val dies = ability.trigger as? EventPattern.ZoneChangeEvent ?: return emptyList()
         if (dies.from != Zone.BATTLEFIELD || dies.to != Zone.GRAVEYARD) return emptyList()
-        if (!servesController(ability.effect) && !servesDeadHostController(ability.effect)) return emptyList()
+        // Putting the Aura on our own sacrifice fodder lets us time a separate targeted payoff,
+        // whether the trigger watches the Aura itself or the creature dying under it.
+        if (ability.binding in setOf(TriggerBinding.SELF, TriggerBinding.ATTACHED) && ability.targetRequirement != null &&
+            EffectWalker.payoffLeaves(ability.effect).any {
+                (it is MoveToZoneEffect && it.byDestruction && it.target.isSlot()) ||
+                    (it is DealDamageEffect && it.target.isSlot()) ||
+                    (it is MoveCollectionEffect && it.moveType == MoveType.Discard)
+            }
+        ) return listOf(TargetPolarity.BENEFICIAL)
+        if (ability.binding != TriggerBinding.ATTACHED) return emptyList()
+        // Drawing three and discarding one of them still rewards the Aura's controller.
+        val leaves = EffectWalker.payoffLeaves(ability.effect)
+        val drawsAndDiscards = leaves.filterIsInstance<DrawCardsEffect>().any {
+            it.target == EffectTarget.Controller && (it.count as? DynamicAmount.Fixed)?.amount == 3
+        } && leaves.filterIsInstance<MoveCollectionEffect>().singleOrNull()?.moveType == MoveType.Discard
+        if (!drawsAndDiscards && !servesController(ability.effect) && !servesDeadHostController(ability.effect)) return emptyList()
         return listOf(TargetPolarity.BENEFICIAL)
+    }
+
+    private fun returnsAuraAndHost(effect: Effect): Boolean {
+        val steps = (effect as? CompositeEffect)?.effects ?: return false
+        val host = steps.firstOrNull() as? GatherCardsEffect ?: return false
+        if (host.source != CardSource.Entity(EffectTarget.EnchantedCreature)) return false
+        val gather = steps.getOrNull(1) as? GatherCardsEffect ?: return false
+        val filter = (gather.source as? CardSource.BattlefieldMatching)?.group?.baseFilter ?: return false
+        val move = steps.getOrNull(2) as? MoveCollectionEffect ?: return false
+        val both = GameObjectFilter.Any.sourceItself() or
+            GameObjectFilter.Any.withStatePredicate(StatePredicate.IsEntity(EffectTarget.PipelineTarget(host.storeAs)))
+        return filter == both && move.from == gather.storeAs && move.destination == CardDestination.ToZone(Zone.HAND)
     }
 
     /**
@@ -3948,6 +6064,11 @@ object TargetPolarityAnalyzer {
         EffectWalker.payoffLeaves(effect).let { leaves ->
             leaves.isNotEmpty() && leaves.all { leaf ->
                 when (leaf) {
+                    is ForEachEffect -> (leaf.space as? IterationSpace.Players)?.players == Player.TriggeringPlayer &&
+                        EffectWalker.payoffLeaves(leaf.body).any { step ->
+                            val zone = (step as? GatherCardsEffect)?.source as? CardSource.FromZone
+                            step is GatherCardsEffect && step.search && zone?.zone == Zone.LIBRARY && zone.player == Player.You
+                        }
                     is DrawCardsEffect -> leaf.target == EffectTarget.ControllerOfTriggeringEntity
                     is GainLifeEffect -> leaf.target == EffectTarget.ControllerOfTriggeringEntity
                     else -> false
@@ -3975,12 +6096,14 @@ object TargetPolarityAnalyzer {
      * library … put a creature card that shares a creature type with enchanted creature from among
      * them onto the battlefield" (Call to the Kindred). The host is left untouched; it names the
      * tribe the controller's own library is built around, which their own creature carries, so the
-     * Aura belongs on our side: [TargetPolarity.BENEFICIAL].
+     * Aura belongs on our side: [TargetPolarity.BENEFICIAL]. So does one that adds mana equal to its
+     * host's mana cost (Elemental Resonance): our own costly permanent is the one that stays put for it.
      */
-    private fun hostTypeReferenceReadings(ability: TriggeredAbility): List<TargetPolarity> =
+    private fun hostReferenceReadings(ability: TriggeredAbility): List<TargetPolarity> =
         EffectWalker.payoffLeaves(ability.effect).mapNotNull { leaf ->
             TargetPolarity.BENEFICIAL.takeIf {
-                leaf is SelectFromCollectionEffect && sharesTypeWithHost(leaf.filter)
+                (leaf is SelectFromCollectionEffect && sharesTypeWithHost(leaf.filter)) ||
+                    (leaf is AddManaEqualToManaCostEffect && leaf.of in HOST_TARGETS)
             }
         }
 
@@ -4007,39 +6130,80 @@ object TargetPolarityAnalyzer {
     }
 
     /**
-     * What an attachment's own combat trigger does to its host — "whenever enchanted creature
-     * attacks, it gets +X/+0 until end of turn" (Thunderous Might). An attached attack, unblocked or
-     * unfiltered becomes-blocked trigger binds the host itself as the triggering entity, so a leaf aimed at
-     * "it" lands on the creature the Aura enchants and reads as the same leaf aimed at the enchanted
-     * creature would. The token copy of the attacker (Mirror Mockery) is [hostAttackCopyReadings]'
-     * reading, not this one's.
-     */
-    private fun hostCombatTriggerReadings(ability: TriggeredAbility, definitions: CardLookup): List<TargetPolarity> {
-        if (ability.binding != TriggerBinding.ATTACHED) return emptyList()
-        val trigger = ability.trigger
-        // A blocker-filtered becomes-blocked trigger ("blocked by a Wall") binds the blocker, not the host.
-        val hostBound = trigger is EventPattern.AttackEvent || trigger == EventPattern.BecomesUnblockedEvent ||
-            (trigger is EventPattern.BecomesBlockedEvent && trigger.filter == null)
-        if (!hostBound) return emptyList()
-        return EffectWalker.payoffLeaves(ability.effect)
-            .filterNot { it is CreateTokenCopyOfTargetEffect }
-            .flatMap { leaf ->
-                classify(leaf, definitions).filter { (target, _) -> target == EffectTarget.TriggeringEntity }.map { it.second }
-            }
-    }
-
-    /**
      * What an attachment's "whenever enchanted creature blocks, you gain 3 life" trigger (Favor of
      * the Woods) does: every payoff is a gift to the attachment's own controller, collected each
      * time the host blocks. Its controller chooses its blocks, so on our creature we cash it in at
      * will, while an opponent's creature only blocks when that suits them — the slot belongs on one
      * of ours, as a gain off the host's damage does ([hostDamageTriggerReadings]). Attacking is the
      * host controller's choice too, so "whenever enchanted creature attacks or blocks, you gain 4
-     * life" (Luminous Wake, an [EventPattern.AnyOf] of the two) reads the same way.
+     * life" (Luminous Wake, an [EventPattern.AnyOf] of the two) reads the same way. When the trigger
+     * drains or burns the host's own controller instead (Contaminated Bond, Sinister Possession), it
+     * taxes every use of the creature: a curse for an opponent's.
      */
     private fun hostBlockPayoffReadings(ability: TriggeredAbility): List<TargetPolarity> {
         if (ability.binding != TriggerBinding.ATTACHED || !hostChosenCombatEvent(ability.trigger)) return emptyList()
-        return if (servesController(ability.effect)) listOf(TargetPolarity.BENEFICIAL) else emptyList()
+        val taxesHost = EffectWalker.payoffLeaves(ability.effect).any {
+            (it is LoseLifeEffect && it.target == EffectTarget.ControllerOfTriggeringEntity) ||
+                (it is DealDamageEffect && it.target == EffectTarget.ControllerOfTriggeringEntity)
+        }
+        return when {
+            taxesHost -> listOf(TargetPolarity.HARMFUL)
+            servesController(ability.effect) -> listOf(TargetPolarity.BENEFICIAL)
+            else -> emptyList()
+        }
+    }
+
+    /**
+     * What an attachment's combat trigger that turns its host into a weapon does: "whenever enchanted
+     * creature attacks, it deals 2 damage to any target" (Extra Arms), aimed by the attachment's
+     * controller, or "whenever enchanted creature blocks or becomes blocked by a creature, destroy
+     * the other creature" (Venom, Infinite Authority), at once or at end of combat. Either makes the
+     * host a better fighter for its side, so it belongs on a creature of ours. Destroying both
+     * creatures (Dead-Iron Sledge) isn't this shape.
+     */
+    private fun hostWeaponReadings(ability: TriggeredAbility): List<TargetPolarity> {
+        if (ability.binding != TriggerBinding.ATTACHED) return emptyList()
+        val armed = when (ability.trigger) {
+            is EventPattern.AttackEvent -> EffectWalker.payoffLeaves(ability.effect).any {
+                it is DealDamageEffect && it.damageSource in hostNames(ability) && it.target.isSlot()
+            }
+            is EventPattern.BlocksOrBecomesBlockedByEvent -> destroysCombatPartner(ability.effect)
+            else -> false
+        }
+        return if (armed) listOf(TargetPolarity.BENEFICIAL) else emptyList()
+    }
+
+    /** The delayed sweep destroys the watched object's combat partners, leaving it intact. */
+    private fun combatPartnerSweepSlot(leaf: Effect, requirements: List<TargetRequirement>): Int? {
+        if (leaf !is CreateDelayedTriggerEffect) return null
+        val slot = leaf.watchedTarget?.let { slotOf(it, requirements) } ?: return null
+        val fired = EffectWalker.firedLeaves(leaf)
+        val victims = fired.filterIsInstance<GatherCardsEffect>().filter { gather ->
+            val filter = (gather.source as? CardSource.BattlefieldMatching)?.filter ?: return@filter false
+            filter.statePredicates.any { it is StatePredicate.BlockPairedWithEntity && it.reference == EffectTarget.TriggeringEntity }
+        }
+        return slot.takeIf {
+            fired.any { move ->
+                move is MoveCollectionEffect && move.moveType == MoveType.Destroy && victims.any { it.storeAs == move.from }
+            }
+        }
+    }
+
+    /** Whether [effect], or a delayed trigger it sets up, destroys the triggering entity itself. */
+    private fun destroysCombatPartner(effect: Effect, gathered: Set<String> = emptySet()): Boolean {
+        val leaves = EffectWalker.leaves(effect)
+        val partner = gathered + leaves.filterIsInstance<GatherCardsEffect>()
+            .filter { (it.source as? CardSource.Entity)?.entity == EffectTarget.TriggeringEntity }
+            .map { it.storeAs }
+        return leaves.any { leaf ->
+            when (leaf) {
+                is MoveToZoneEffect -> leaf.target == EffectTarget.TriggeringEntity && leaf.destination == Zone.GRAVEYARD
+                is MoveCollectionEffect -> leaf.from in partner &&
+                    (leaf.destination as? CardDestination.ToZone)?.zone == Zone.GRAVEYARD
+                is CreateDelayedTriggerEffect -> destroysCombatPartner(leaf.effect, partner)
+                else -> false
+            }
+        }
     }
 
     /** An attack or block — or any mix of the two — whose host's controller decides whether it happens. */
@@ -4083,7 +6247,7 @@ object TargetPolarityAnalyzer {
         else -> false
     }
 
-    private fun staticPolarity(static: StaticAbility): TargetPolarity? =
+    internal fun staticPolarity(static: StaticAbility): TargetPolarity? =
         enchantedPlayerPolarity(static) ?: hostStaticPolarity(static)
 
     /**
@@ -4094,7 +6258,9 @@ object TargetPolarityAnalyzer {
      */
     private fun enchantedPlayerPolarity(static: StaticAbility): TargetPolarity? = when (static) {
         is PlayersCantActivateAbilities -> if (static.affected == Player.EnchantedPlayer) TargetPolarity.HARMFUL else null
-        is PlayersCantCastSpells -> if (static.affected == Player.EnchantedPlayer) TargetPolarity.HARMFUL else null
+        is PlayersCantCastSpells -> TargetPolarity.HARMFUL.takeIf {
+            static.affected == Player.EnchantedPlayer || (static.affected as? Player.ControllerOf)?.entity in HOST_TARGETS
+        }
         is RestrictSpellsCastPerTurn -> if (static.affected == Player.EnchantedPlayer) TargetPolarity.HARMFUL else null
         is LoseAllAbilities -> if (static.filter.reachesEnchantedPlayer()) TargetPolarity.HARMFUL else null
         is SetBasePowerToughnessStatic ->
@@ -4109,11 +6275,26 @@ object TargetPolarityAnalyzer {
         else -> null
     }
 
+    /** -X/-Y where Y is X capped at the host's toughness minus one (Snowblind). */
+    private fun shrinksToOneToughness(stats: GrantDynamicStats): Boolean {
+        val power = stats.powerBonus as? DynamicAmount.Multiply ?: return false
+        val toughness = stats.toughnessBonus as? DynamicAmount.Multiply ?: return false
+        if (power.multiplier != -1 || toughness.multiplier != -1 || AmountSign.of(power.amount) != AmountSign.GAIN) return false
+        val cap = toughness.amount as? DynamicAmount.Min ?: return false
+        val limit = cap.right as? DynamicAmount.Subtract ?: return false
+        val host = limit.left as? DynamicAmount.EntityProperty ?: return false
+        return cap.left == power.amount && (host.entity == EffectTarget.AffectedEntity || host.entity in HOST_TARGETS) &&
+            host.numericProperty == EntityNumericProperty.Toughness && limit.right == DynamicAmount.Fixed(1)
+    }
+
     private fun hostStaticPolarity(static: StaticAbility): TargetPolarity? = when (static) {
-        is ModifyStats -> if (static.filter.scope != Scope.AttachedTo) null
+        is com.wingedsheep.sdk.scripting.BlockTax ->
+            TargetPolarity.BENEFICIAL.takeIf { static.attackers?.let(::reachesHost) == true }
+        is ModifyStats -> if (static.filter.scope != Scope.AttachedTo && static.filter != ENCHANTED_CREATURES_YOU_CONTROL) null
             else statsPolarity(DynamicAmount.Fixed(static.powerBonus), DynamicAmount.Fixed(static.toughnessBonus))
                 ?: lastingTradePolarity(static.powerBonus, static.toughnessBonus)
-        is GrantKeyword -> if (!reachesHost(static.filter)) null else keywordPolarity(static.keyword)
+        is GrantKeyword -> if (reachesHost(static.filter) || static.filter == ENCHANTED_CREATURES_YOU_CONTROL)
+            keywordPolarity(static.keyword) else null
         // "Enchanted creature loses flying" (Grounded): the grant turned around — taking away a
         // keyword that helps its holder is a curse, taking away defender a gift.
         is RemoveKeywordStatic -> if (!reachesHost(static.filter)) null else keywordPolarity(static.keyword)?.let(::opposite)
@@ -4124,8 +6305,16 @@ object TargetPolarityAnalyzer {
             is UntapSelfDuringOtherUntapSteps -> TargetPolarity.BENEFICIAL
             else -> null
         }
+        is CantAttackYou -> TargetPolarity.HARMFUL.takeIf { reachesHost(static.filter) && static.protectedPlayer == Player.You }
+        is Goaded -> TargetPolarity.HARMFUL.takeIf { reachesHost(static.filter) }
+        is MustBeBlocked -> TargetPolarity.BENEFICIAL.takeIf { static.filter?.scope == Scope.AttachedTo }
         is CantAttack -> if (static.filter.scope != Scope.AttachedTo) null else TargetPolarity.HARMFUL
         is CantBlock -> if (static.filter.scope != Scope.AttachedTo) null else TargetPolarity.HARMFUL
+        // "Enchanted creature's activated abilities can't be activated" (Detainment Spell, Arrest's
+        // ability half): the host's controller loses every ability it has — the activation lock
+        // [CardIntentAnalyzer] reads as neutralizing it, and a curse on whatever wears it.
+        is PreventActivatedAbilities ->
+            if (StatePredicate.IsAttachedToBySource in static.filter.statePredicates) TargetPolarity.HARMFUL else null
         // "Enchanted creature can't attack unless its controller pays {3}" (Brainwash): a price on
         // the host's every attack. No filter: on an Aura it only ever reads the host. On a creature's
         // own script (Qal Sisma Behemoth) it reads HARMFUL too, which only matters to [cursesHost],
@@ -4144,7 +6333,7 @@ object TargetPolarityAnalyzer {
         // "Enchanted creature can't be blocked except by creatures with flying or reach" (Canopy
         // Cover): narrows who may block the host and takes nothing from it — evasion, like CantBeBlocked.
         is com.wingedsheep.sdk.scripting.CantBeBlockedExceptBy ->
-            if (static.filter.scope != Scope.AttachedTo) null else TargetPolarity.BENEFICIAL
+            TargetPolarity.BENEFICIAL.takeIf { static.filter.scope == Scope.AttachedTo || static.filter == ENCHANTED_CREATURES_YOU_CONTROL }
         // "Enchanted creature can't be the target of spells or abilities your opponents control"
         // (Canopy Cover): a zone lock scoped to the permanent this Aura is attached to — a shield
         // for the host, like hexproof or shroud. A lock on anything else isn't about the host.
@@ -4158,6 +6347,7 @@ object TargetPolarityAnalyzer {
         is CanAttackDespiteDefender -> if (!reachesHost(static.filter)) null else TargetPolarity.BENEFICIAL
         is GrantDynamicStats -> if (static.filter.scope != Scope.AttachedTo) null
             else statsPolarity(static.powerBonus, static.toughnessBonus)
+                ?: TargetPolarity.HARMFUL.takeIf { shrinksToOneToughness(static) }
         // An ability only the enchanted permanent's controller can activate, and only when they
         // choose to — Abundant Growth's mana ability, Squirrel Nest's token maker — is theirs to use.
         is GrantActivatedAbility -> if (static.filter.scope != Scope.AttachedTo) null else TargetPolarity.BENEFICIAL
@@ -4167,6 +6357,16 @@ object TargetPolarityAnalyzer {
         // loses its other land types, their colours and its printed abilities (CR 305.7) — colour
         // screw and a stripped utility land on the opponent's side of the table.
         is SetEnchantedLandType, SetEnchantedLandTypeFromChosen -> TargetPolarity.HARMFUL
+        // The same overwrite as a group static on the host ("Enchanted land is a Mountain, Forest,
+        // and Plains", Lush Growth): one type is Spreading Seas' colour screw, but several basic
+        // types tap for several colours — fixing for whoever's land it enchants, a basic only gains.
+        // "Loses all land types" (no types, Lithoform Blight) reads through what else it grants.
+        is SetLandTypesForGroup -> when {
+            !reachesHost(static.filter) || static.landTypes.isEmpty() -> null
+            static.landTypes.size == 1 -> TargetPolarity.HARMFUL
+            static.landTypes.all { it in Subtype.ALL_BASIC_LAND_TYPES } -> TargetPolarity.BENEFICIAL
+            else -> null
+        }
         // "Whenever enchanted land is tapped for mana, its controller adds an additional {G}{G}"
         // (Overgrowth, Wild Growth, Fertile Ground): the bonus goes to the land's controller, so
         // it is ramp for whoever's land it enchants. No filter: it only ever reads the host.
@@ -4177,6 +6377,10 @@ object TargetPolarityAnalyzer {
         // replaces the land's types is a different static and stays unread here.
         is GrantSubtype -> if (static.filter.scope != Scope.AttachedTo || static.subtype !in Subtype.ALL_BASIC_LAND_TYPES) null
             else TargetPolarity.BENEFICIAL
+        is GrantAdditionalTypesToGroup -> TargetPolarity.BENEFICIAL.takeIf {
+            static.filter.scope == Scope.AttachedTo && static.addCardTypes.isEmpty() &&
+                static.addSubtypes.isNotEmpty() && static.addSubtypes.all { it in Subtype.ALL_BASIC_LAND_TYPES }
+        }
         // Control Magic, Annex, Confiscate: the host changes sides.
         ControlEnchantedPermanent -> TargetPolarity.HARMFUL
         // A condition gates the ability without turning it around ("as long as enchanted creature
@@ -4197,10 +6401,40 @@ object TargetPolarityAnalyzer {
         EffectTarget.EnchantedCreature, EffectTarget.EquippedCreature, EffectTarget.EnchantedPermanent,
     )
 
+    /**
+     * Every name the attachment's triggered [ability] can give its host: [HOST_TARGETS], plus the
+     * "it" of a trigger about the host itself — "whenever enchanted creature attacks, it gets
+     * +X/+0" (Thunderous Might), "when enchanted creature is dealt damage, destroy it" (Mire
+     * Blight). That is the triggering entity, or the damage's source when the host dealt it
+     * (Guilty Conscience).
+     */
+    internal fun hostNames(ability: TriggeredAbility): Set<EffectTarget> = when {
+        ability.binding != TriggerBinding.ATTACHED -> HOST_TARGETS
+        ability.trigger is EventPattern.DealsDamageEvent -> HOST_TARGETS + EffectTarget.DamageSource
+        bindsHostAsTriggering(ability.trigger) -> HOST_TARGETS + EffectTarget.TriggeringEntity
+        else -> HOST_TARGETS
+    }
+
+    /**
+     * Whether an attached trigger's triggering entity is the host. A block filtered by the other
+     * creature ("becomes blocked by a Wall") binds that creature, and a dead host is only a card.
+     */
+    private fun bindsHostAsTriggering(trigger: EventPattern): Boolean = when (trigger) {
+        is EventPattern.AttackEvent, is EventPattern.BecomesUnblockedEvent, is EventPattern.TapEvent,
+        is EventPattern.UntapEvent, is EventPattern.TurnFaceUpEvent, is EventPattern.DamageReceivedEvent,
+        // "At the beginning of enchanted creature's controller's end step, destroy that creature" (Aggression).
+        is EventPattern.StepEvent -> true
+        is EventPattern.BlockEvent -> trigger.attackerFilter == null
+        is EventPattern.BecomesBlockedEvent -> trigger.filter == null || trigger.oncePerCombat
+        is EventPattern.AnyOf -> trigger.events.all(::bindsHostAsTriggering)
+        else -> false
+    }
+
     private val BENEFICIAL_KEYWORDS = setOf(
+        Keyword.BANDING, Keyword.FLANKING,
         Keyword.FLYING, Keyword.MENACE, Keyword.INTIMIDATE, Keyword.FEAR, Keyword.SHADOW,
         Keyword.HORSEMANSHIP, Keyword.SKULK, Keyword.SWAMPWALK, Keyword.FORESTWALK, Keyword.ISLANDWALK,
-        Keyword.MOUNTAINWALK, Keyword.PLAINSWALK, Keyword.FIRST_STRIKE, Keyword.DOUBLE_STRIKE,
+        Keyword.MOUNTAINWALK, Keyword.PLAINSWALK, Keyword.DESERTWALK, Keyword.FIRST_STRIKE, Keyword.DOUBLE_STRIKE,
         Keyword.TRAMPLE, Keyword.DEATHTOUCH, Keyword.LIFELINK, Keyword.VIGILANCE, Keyword.REACH,
         Keyword.HASTE, Keyword.INDESTRUCTIBLE, Keyword.HEXPROOF, Keyword.SHROUD, Keyword.WARD,
         Keyword.PROTECTION,
@@ -4209,6 +6443,8 @@ object TargetPolarityAnalyzer {
         // them costs the creature that gains it anything.
         Keyword.WITHER, Keyword.INFECT, Keyword.PERSIST, Keyword.UNDYING, Keyword.MYRIAD,
         Keyword.CHANGELING,
+        // N of every source's damage prevented.
+        Keyword.ABSORB,
     )
 }
 

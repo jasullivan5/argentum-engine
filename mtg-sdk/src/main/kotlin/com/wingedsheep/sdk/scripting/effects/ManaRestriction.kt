@@ -1,6 +1,9 @@
 package com.wingedsheep.sdk.scripting.effects
 
 import com.wingedsheep.sdk.core.CardType
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
+import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -10,7 +13,7 @@ import kotlinx.serialization.Serializable
  * Restricted mana is spent preferentially when the spell is eligible.
  */
 @Serializable
-sealed interface ManaRestriction {
+sealed interface ManaRestriction : TextReplaceable<ManaRestriction> {
     val description: String
 
     /**
@@ -72,6 +75,24 @@ sealed interface ManaRestriction {
             append("Spend this mana only to cast $noun with mana value $minManaValue or greater")
             if (orXInCost) append(" or $noun with {X} in their mana costs")
         }
+    }
+
+    /** A commander's designation follows the card across zones. Neither [LegendarySpellsOnly]
+     * nor [SpecificCard] identifies a player's commanders independently of the zone of casting. */
+    @SerialName("CommanderSpellsOnly")
+    @Serializable
+    data object CommanderSpellsOnly : ManaRestriction {
+        override val description: String = "Spend this mana only to cast your commander"
+    }
+
+    /**
+     * [CreatureSpellsOnly] checks type, while [SpellsWithKeywordOnly] asks about one keyword.
+     * Neither captures absence of *all* abilities. Combine with a type test using [AllOf].
+     */
+    @SerialName("SpellsWithoutAbilitiesOnly")
+    @Serializable
+    data object SpellsWithoutAbilitiesOnly : ManaRestriction {
+        override val description: String = "Spend this mana only to cast spells with no abilities"
     }
 
     /**
@@ -191,6 +212,11 @@ sealed interface ManaRestriction {
                 "Spend this mana only to cast ${includingColor.displayName.lowercase()} spells with exactly $number $colors"
             }
         }
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaRestriction {
+            val newIncludingColor = includingColor?.let(replacer::replaceColor)
+            return if (newIncludingColor != includingColor) copy(includingColor = newIncludingColor) else this
+        }
     }
 
     /**
@@ -264,6 +290,11 @@ sealed interface ManaRestriction {
         } else {
             "Spend this mana only to cast a spell of the chosen type or activate an ability of a source of the chosen type"
         }
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaRestriction {
+            val newSubtype = replacer.replaceCreatureType(subtype)
+            return if (newSubtype != subtype) copy(subtype = newSubtype) else this
+        }
     }
 
     /**
@@ -289,6 +320,13 @@ sealed interface ManaRestriction {
         } else {
             "Spend this mana only to cast a spell of the chosen type or activate an ability of a source of the chosen type"
         }
+    }
+
+    /** The recorded exile visit, so moving out of exile and back does not refresh eligibility. */
+    @SerialName("SpecificCard")
+    @Serializable
+    data class SpecificCard(val cardId: com.wingedsheep.sdk.model.EntityId?, val generation: Long?) : ManaRestriction {
+        override val description: String = "Spend this mana only to cast the linked exiled card"
     }
 
     @SerialName("CastFromExileOnly")
@@ -437,6 +475,11 @@ sealed interface ManaRestriction {
             restrictions.joinToString(", or ") {
                 it.description.removePrefix("Spend this mana only to ")
             }
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaRestriction {
+            val newRestrictions = restrictions.applyTextReplacement(replacer)
+            return if (newRestrictions !== restrictions) copy(restrictions = newRestrictions) else this
+        }
     }
 
     /**
@@ -456,6 +499,17 @@ sealed interface ManaRestriction {
         }
 
         override val description: String = restrictions.joinToString(". ") { it.description }
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaRestriction {
+            val newRestrictions = restrictions.applyTextReplacement(replacer)
+            return if (newRestrictions !== restrictions) copy(restrictions = newRestrictions) else this
+        }
+    }
+
+    @SerialName("SpellsNotOwnedByCaster")
+    @Serializable
+    data object SpellsNotOwnedByCaster : ManaRestriction {
+        override val description: String = "Spend this mana only to cast spells you don't own"
     }
 
     /**
@@ -466,6 +520,16 @@ sealed interface ManaRestriction {
     @Serializable
     data object SpellsOnly : ManaRestriction {
         override val description: String = "Spend this mana only to cast spells"
+    }
+
+    /**
+     * "Spend this mana only to pay cumulative upkeep costs" (Adarkar Unicorn). [AbilityActivationOnly] applies during activation, [CostsContainingSymbolOnly] inspects
+     * symbols. Neither identifies the resolution-time cost of a cumulative upkeep trigger.
+     */
+    @SerialName("CumulativeUpkeepOnly")
+    @Serializable
+    data object CumulativeUpkeepOnly : ManaRestriction {
+        override val description: String = "Spend this mana only to pay cumulative upkeep costs"
     }
 
     /**
@@ -511,6 +575,13 @@ sealed interface ManaRestriction {
         override val description: String = "Spend this mana only to activate equip abilities"
     }
 
+    /** The power-up (CR 702.193) sibling of [EquipAbilityActivationOnly]. */
+    @SerialName("PowerUpOnly")
+    @Serializable
+    data object PowerUpOnly : ManaRestriction {
+        override val description = "Spend this mana only to activate power-up abilities"
+    }
+
     /**
      * "Spend this mana only to … gain a Class level." Satisfied only by paying the cost of a
      * Class's level-up ability (CR 716.2c: "to gain a Class level" means to activate an ability
@@ -542,20 +613,26 @@ sealed interface ManaRestriction {
      * cost, an "unless that player pays {2}" tax, a cost demanded while something resolves,
      * turning a permanent face up. Modelling it as `AnyOf(CardTypeSpellsOrAbilitiesOnly(…),
      * AbilityActivationOnly)` covers only the first of those and silently rejects the rest.
+     *
+     * With no [cardTypes] nothing is excepted: "This mana can't be spent to cast spells" (Thran
+     * Turbine). Write that as [CannotCastSpells], so an accidentally empty set stands out.
      */
     @SerialName("CannotCastSpellsOtherThan")
     @Serializable
     data class CannotCastSpellsOtherThan(
         val cardTypes: Set<com.wingedsheep.sdk.core.CardType>
     ) : ManaRestriction {
-        init {
-            require(cardTypes.isNotEmpty()) { "CannotCastSpellsOtherThan needs at least one card type" }
-        }
-
-        override val description: String =
+        override val description: String = if (cardTypes.isEmpty())
+            "This mana can't be spent to cast spells"
+        else
             "This mana can't be spent to cast a non${
                 cardTypes.joinToString("/") { it.displayName.lowercase() }
             } spell"
+    }
+
+    companion object {
+        /** "This mana can't be spent to cast spells" (Thran Turbine). Every other spend stays legal. */
+        val CannotCastSpells: ManaRestriction = CannotCastSpellsOtherThan(emptySet())
     }
 
     /**
@@ -628,6 +705,11 @@ sealed interface ManaRestriction {
                     "$article $subtype spell"
                 }
             )
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaRestriction {
+            val newSubtypes = subtypes.mapTo(linkedSetOf(), replacer::replaceCreatureType)
+            return if (newSubtypes != subtypes) copy(subtypes = newSubtypes) else this
         }
     }
 

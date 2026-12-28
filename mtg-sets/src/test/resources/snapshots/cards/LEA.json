@@ -541,7 +541,7 @@
                                 },
                                 "storeSelected": "selected2",
                                 "storeRemainder": "remainder2",
-                                "prompt": "Choose lands to keep; the rest are sacrificed.",
+                                "prompt": "Choose lands you control to keep. Sacrifice the rest.",
                                 "selectedLabel": "Keep",
                                 "remainderLabel": "Sacrifice",
                                 "useTargetingUI": true
@@ -549,12 +549,13 @@
                         ]
                     },
                     "collectCollections": {
-                        "remainder2": "collected3"
+                        "selected2": "collected3",
+                        "remainder2": "collected4"
                     }
                 },
                 {
                     "type": "MoveCollection",
-                    "from": "collected3",
+                    "from": "collected4",
                     "destination": {
                         "type": "ToZone",
                         "zone": "Graveyard"
@@ -576,24 +577,24 @@
                                     "type": "FromZone",
                                     "zone": "Hand"
                                 },
-                                "storeAs": "gathered6"
+                                "storeAs": "gathered7"
                             },
                             {
                                 "type": "SelectFromCollection",
-                                "from": "gathered6",
+                                "from": "gathered7",
                                 "selection": {
                                     "type": "ChooseExactly",
                                     "count": {
                                         "type": "LeastAmongPlayers",
                                         "inner": {
-                                            "type": "Count",
+                                            "type": "AggregateZone",
                                             "player": "You",
                                             "zone": "Hand"
                                         }
                                     }
                                 },
-                                "storeSelected": "selected7",
-                                "storeRemainder": "remainder7",
+                                "storeSelected": "selected8",
+                                "storeRemainder": "remainder8",
                                 "prompt": "Choose cards to keep; the rest are discarded.",
                                 "selectedLabel": "Keep",
                                 "remainderLabel": "Discard"
@@ -601,12 +602,12 @@
                         ]
                     },
                     "collectCollections": {
-                        "remainder7": "collected8"
+                        "remainder8": "collected9"
                     }
                 },
                 {
                     "type": "MoveCollection",
-                    "from": "collected8",
+                    "from": "collected9",
                     "destination": {
                         "type": "ToZone",
                         "zone": "Graveyard"
@@ -628,11 +629,11 @@
                                     "type": "ControlledPermanents",
                                     "filter": "creature"
                                 },
-                                "storeAs": "gathered11"
+                                "storeAs": "gathered12"
                             },
                             {
                                 "type": "SelectFromCollection",
-                                "from": "gathered11",
+                                "from": "gathered12",
                                 "selection": {
                                     "type": "ChooseExactly",
                                     "count": {
@@ -644,9 +645,9 @@
                                         }
                                     }
                                 },
-                                "storeSelected": "selected12",
-                                "storeRemainder": "remainder12",
-                                "prompt": "Choose creatures to keep; the rest are sacrificed.",
+                                "storeSelected": "selected13",
+                                "storeRemainder": "remainder13",
+                                "prompt": "Choose creatures you control to keep. Sacrifice the rest.",
                                 "selectedLabel": "Keep",
                                 "remainderLabel": "Sacrifice",
                                 "useTargetingUI": true
@@ -654,12 +655,13 @@
                         ]
                     },
                     "collectCollections": {
-                        "remainder12": "collected13"
+                        "selected13": "collected14",
+                        "remainder13": "collected15"
                     }
                 },
                 {
                     "type": "MoveCollection",
-                    "from": "collected13",
+                    "from": "collected15",
                     "destination": {
                         "type": "ToZone",
                         "zone": "Graveyard"
@@ -1120,7 +1122,8 @@
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "gainsAbility": false
                 },
                 {
                     "type": "GrantStaticAbility",
@@ -1128,7 +1131,8 @@
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "gainsAbility": false
                 }
             ]
         },
@@ -1967,8 +1971,12 @@
                             "target": "Self"
                         },
                         "maxValue": {
-                            "type": "IfPositive",
-                            "amount": {
+                            "type": "Max",
+                            "left": {
+                                "type": "Fixed",
+                                "amount": 0
+                            },
+                            "right": {
                                 "type": "Min",
                                 "left": "XValue",
                                 "right": {
@@ -3180,7 +3188,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "land",
+                                            "group": {
+                                                "baseFilter": "land"
+                                            },
                                             "player": "You"
                                         },
                                         "storeAs": "gathered0"
@@ -3640,8 +3650,12 @@
                     "type": "StoreNumber",
                     "name": "number0",
                     "amount": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "Conditional",
                             "condition": "TargetIsPlayer",
                             "ifTrue": {
@@ -4186,19 +4200,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "IsAttackingDefenderOf",
-                                            "reference": {
-                                                "type": "BoundVariable",
-                                                "name": "t0"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "IsAttackingDefenderOf",
+                                                "reference": {
+                                                    "type": "BoundVariable",
+                                                    "name": "t0"
+                                                }
                                             }
-                                        }
-                                    ]
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "gathered0"
@@ -4626,6 +4642,7 @@
     "name": "Flashfires",
     "manaCost": "{3}{R}",
     "typeLine": "Sorcery",
+    "oracleText": "Destroy all Plains.",
     "script": {
         "spellEffect": {
             "type": "ForEach",
@@ -5087,7 +5104,8 @@
             {
                 "type": "AdditionalManaOnSourceTap",
                 "sourceFilter": "land Mountain",
-                "color": "RED"
+                "color": "RED",
+                "recipient": "PERMANENT_CONTROLLER"
             }
         ]
     },
@@ -5941,7 +5959,8 @@
                                     "amount": 1
                                 }
                             },
-                            "storeSelected": "discarded"
+                            "storeSelected": "discarded",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -6922,7 +6941,9 @@
                                             "type": "GatherCards",
                                             "source": {
                                                 "type": "BattlefieldMatching",
-                                                "filter": "land"
+                                                "group": {
+                                                    "baseFilter": "land"
+                                                }
                                             },
                                             "storeAs": "gathered0"
                                         },
@@ -7705,19 +7726,17 @@
                 "effect": {
                     "type": "Gated",
                     "gate": {
-                        "type": "Gate.WhenCondition",
-                        "condition": {
-                            "type": "Exists",
-                            "player": "You",
-                            "zone": "Battlefield",
+                        "type": "Gate.DoAction",
+                        "action": {
+                            "type": "Sacrifice",
                             "filter": "creature",
-                            "excludeSelf": true
-                        }
+                            "excludeSource": true
+                        },
+                        "successCriterion": "SuccessCriterion.PermanentsSacrificed"
                     },
                     "then": {
-                        "type": "Sacrifice",
-                        "filter": "creature",
-                        "excludeSource": true
+                        "type": "Composite",
+                        "effects": []
                     },
                     "otherwise": {
                         "type": "DealDamage",
@@ -7727,7 +7746,8 @@
                         },
                         "target": "Controller"
                     }
-                }
+                },
+                "descriptionOverride": "At the beginning of your upkeep, sacrifice a creature other than this creature. If you can't, this creature deals 7 damage to you."
             }
         ]
     },
@@ -7766,7 +7786,7 @@
         "staticAbilities": [
             {
                 "type": "MustBeBlockedStatic",
-                "allCreatures": true,
+                "quota": "EVERY",
                 "filter": {
                     "baseFilter": "permanent",
                     "scope": "AttachedTo"
@@ -8233,7 +8253,8 @@
                         "type": "Random",
                         "count": "XValue"
                     },
-                    "storeSelected": "selected1"
+                    "storeSelected": "selected1",
+                    "randomDiscard": true
                 },
                 {
                     "type": "MoveCollection",
@@ -9129,8 +9150,12 @@
                     "amount": {
                         "type": "Divide",
                         "numerator": {
-                            "type": "IfPositive",
-                            "amount": {
+                            "type": "Max",
+                            "left": {
+                                "type": "Fixed",
+                                "amount": 0
+                            },
+                            "right": {
                                 "type": "LifeTotal",
                                 "player": {
                                     "type": "OwnerOf",
@@ -9165,7 +9190,10 @@
                         "Self"
                     ],
                     "redirectTo": "Controller",
-                    "amount": 1
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 1
+                    }
                 },
                 "restrictions": [
                     {
@@ -9963,15 +9991,17 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": {
-                                                "cardPredicates": [
-                                                    "IsCreature",
-                                                    {
-                                                        "type": "NotKeyword",
-                                                        "keyword": "FLYING"
-                                                    }
-                                                ],
-                                                "controllerPredicate": "ControlledByYou"
+                                            "group": {
+                                                "baseFilter": {
+                                                    "cardPredicates": [
+                                                        "IsCreature",
+                                                        {
+                                                            "type": "NotKeyword",
+                                                            "keyword": "FLYING"
+                                                        }
+                                                    ],
+                                                    "controllerPredicate": "ControlledByYou"
+                                                }
                                             }
                                         },
                                         "storeAs": "gathered1"
@@ -10057,6 +10087,7 @@
     "name": "Raise Dead",
     "manaCost": "{B}",
     "typeLine": "Sorcery",
+    "oracleText": "Return target creature card from your graveyard to your hand.",
     "script": {
         "spellEffect": {
             "type": "MoveToZone",
@@ -11276,25 +11307,27 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            "IsCreature",
-                                            {
-                                                "type": "NotSubtype",
-                                                "subtype": "Wall"
-                                            }
-                                        ],
-                                        "statePredicates": [
-                                            {
-                                                "type": "StateNot",
-                                                "predicate": "AttackedThisTurn"
-                                            },
-                                            {
-                                                "type": "ControlledContinuouslySince",
-                                                "since": "TURN_BEGAN"
-                                            }
-                                        ],
-                                        "controllerPredicate": "ControlledByActivePlayer"
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                "IsCreature",
+                                                {
+                                                    "type": "NotSubtype",
+                                                    "subtype": "Wall"
+                                                }
+                                            ],
+                                            "statePredicates": [
+                                                {
+                                                    "type": "StateNot",
+                                                    "predicate": "AttackedThisTurn"
+                                                },
+                                                {
+                                                    "type": "ControlledContinuouslySince",
+                                                    "since": "TURN_BEGAN"
+                                                }
+                                            ],
+                                            "controllerPredicate": "ControlledByActivePlayer"
+                                        }
                                     }
                                 },
                                 "storeAs": "destroyAll_gathered"
@@ -12386,7 +12419,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "enchantment"
+                        "group": {
+                            "baseFilter": "enchantment"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -12444,7 +12479,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "land Island"
+                        "group": {
+                            "baseFilter": "land Island"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },

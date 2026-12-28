@@ -47,6 +47,8 @@ class LlmSealedDeckBuildService(
         usageSink: ((LlmUsage) -> Unit)? = null
     ): Map<String, Int> {
         val ai = gameProperties.ai
+        // Conspiracies start in the command zone, never in a deck (CR 315.3).
+        val playable = pool.filter { it.script.conspiracy == null }
         // An explicit per-tournament "LLM" choice (useLlm) overrides the server's
         // `skip-llm-deckbuilding` convenience flag — that flag only governs casual vs-AI play.
         val canLlm = useLlm && ai.enabled && ai.effectiveApiKey.isNotBlank()
@@ -58,7 +60,7 @@ class LlmSealedDeckBuildService(
         }
         if (canLlm) {
             try {
-                val deck = tryLlmSealedDeck(pool, ai, modelOverride, usageSink)
+                val deck = tryLlmSealedDeck(playable, ai, modelOverride, usageSink)
                 if (deck != null) return deck
                 logger.info("LLM sealed deckbuild returned nothing, falling back to Draftsim")
             } catch (e: Exception) {
@@ -66,7 +68,7 @@ class LlmSealedDeckBuildService(
                     modelOverride ?: ai.effectiveDeckbuildingModel, e.message)
             }
         }
-        val deck = buildLimitedDeck(pool, setCodes)
+        val deck = buildLimitedDeck(playable, setCodes)
         logger.info("Draftsim sealed deck ({} cards)", deck.values.sum())
         return deck
     }
@@ -113,7 +115,7 @@ class LlmSealedDeckBuildService(
                     val stats = if (card.creatureStats != null) " ${card.creatureStats}" else ""
                     val oracle = if (card.oracleText.isNotBlank()) " — ${card.oracleText.replace("\n", " / ")}" else ""
                     val count = if (copies.size > 1) "${copies.size}x " else ""
-                    appendLine("  $count${card.name} ${card.manaCost} — ${card.typeLine}$stats$oracle")
+                    appendLine("  $count${card.name} ${card.printedManaCost} — ${card.typeLine}$stats$oracle")
                 }
             }
             if (poolLands.isNotEmpty()) {

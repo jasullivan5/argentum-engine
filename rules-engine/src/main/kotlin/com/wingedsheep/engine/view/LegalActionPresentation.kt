@@ -29,6 +29,8 @@ data class LegalActionTargetInfo(
     val exclusiveGroups: List<List<EntityId>>? = null,
     /** Each valid target's claimable categories; picks must each claim a different one ("of each color"). */
     val distinctCategories: Map<EntityId, List<String>>? = null,
+    /** At least one of these across all filled slots with a requirement, if any are filled. */
+    val requiredTargets: List<EntityId>? = null,
     val validTargetsByPrefix: Map<String, List<EntityId>>? = null,
     val targetZone: String? = null,
     /**
@@ -52,6 +54,8 @@ data class LegalActionTargetInfo(
      * because X is unbound at legal-action enumeration time.
      */
     val xConstrainsPower: Boolean = false,
+    /** Keep only creatures with projected power at most the announced X. */
+    val xConstrainsPowerAtMost: Boolean = false,
     /**
      * True when this requirement's max-count is dynamically driven by the chosen X
      * (`TargetRequirement.dynamicMaxCount == DynamicAmount.XValue`). The client must
@@ -104,6 +108,8 @@ data class LegalActionInfo(
      * flag on [LegalActionTargetInfo.xConstrainsPower] is used instead.
      */
     val xConstrainsTargetPower: Boolean = false,
+    /** Keep only creatures with projected power at most the announced X. */
+    val xConstrainsTargetPowerAtMost: Boolean = false,
     /**
      * True when the (single) target requirement's max-count is dynamically driven by the
      * chosen X. The client must cap selectable targets at the chosen X after the cast-time
@@ -133,6 +139,8 @@ data class LegalActionInfo(
     val blockableAttackers: List<EntityId>? = null,
     val hasXCost: Boolean = false,
     val maxAffordableX: Int? = null,
+    /** The announced X is also paid in life (Bond of Agony); [maxAffordableX] is already capped by it. */
+    val xAlsoPaidInLife: Boolean = false,
     /**
      * Set when the caster may pay "any amount of mana" as an additional cost for this cast
      * (Chorus of the Conclave): the upper bound for the amount picker. The chosen amount goes out
@@ -249,7 +257,9 @@ data class LegalActionInfo(
     val modalEnumeration: ModalLegalEnumerationInfo? = null,
     val holdPriority: Boolean = false,
     /** Why activating this right now would do nothing; the client marks the option with it. */
-    val inertReason: String? = null
+    val inertReason: String? = null,
+    /** An activated ability this step is the only one for ("Activate only during your upkeep"). */
+    val onlyThisStep: Boolean = false
 )
 
 /**
@@ -349,7 +359,8 @@ data class AdditionalCostInfo(
     val discardCount: Int = 0,
     /** Upper bound of a variable discard ("discard X cards"); null means exactly [discardCount]. */
     val discardMaxCount: Int? = null,
-    /** Same-name discard (Sphinx of the Chimes): the candidates' name groups; one payment takes from one group. */
+    /** Pick once per name group for different names, or stay within one group for a matching pair. */
+    val discardDistinctNames: Boolean = false,
     val discardSelectionGroups: List<List<EntityId>>? = null,
     val validBounceTargets: List<EntityId> = emptyList(),
     val bounceCount: Int = 0,
@@ -396,6 +407,8 @@ data class AdditionalCostInfo(
     val payXLifeMaxX: Int = 0,
     /** Total counters to remove across creatures for an any-type counter-removal cost. */
     val distributedCounterRemovalTotal: Int = 0,
+    /** All counter kinds in this payment must come from the same object. */
+    val counterRemovalSingleObject: Boolean = false,
 
     /**
      * Combined battlefield + graveyard candidate pool for an `AbilityCost.Craft` sub-cost

@@ -152,7 +152,7 @@ class FreeForAllLobbyTest : FunSpec() {
                 } shouldBe true
             }
             for (client in listOf(alice, bob, charlie)) {
-                client.send(ClientMessage.KeepHand)
+                client.send(ClientMessage.KeepHand())
             }
             eventually(10.seconds) {
                 listOf(alice, bob, charlie).all { c ->
@@ -534,7 +534,7 @@ class FreeForAllLobbyTest : FunSpec() {
                 host.messages.filterIsInstance<ServerMessage.GameStarted>().any { it.players.size == 3 } shouldBe true
                 host.messages.any { it is ServerMessage.MulliganDecision } shouldBe true
             }
-            host.send(ClientMessage.KeepHand)
+            host.send(ClientMessage.KeepHand())
 
             // Both AI seats answered their own mulligans, so the game left the mulligan phase and
             // is running. A pod with an unwired AI never gets here.
@@ -626,7 +626,7 @@ class FreeForAllLobbyTest : FunSpec() {
                         c.messages.any { it is ServerMessage.MulliganDecision }
                 } shouldBe true
             }
-            for (client in pod) client.send(ClientMessage.KeepHand)
+            for (client in pod) client.send(ClientMessage.KeepHand())
 
             // Routine updates are deltas; resync for a full state to assert the pod's shape on.
             host.send(ClientMessage.RequestResync)
@@ -694,6 +694,11 @@ class FreeForAllLobbyTest : FunSpec() {
             // Commander defaults the attack rule to any opponent, not the attack-left of other pods.
             host.latestLobbyUpdate()?.settings?.attackMode shouldBe "MULTIPLE"
 
+            host.send(ClientMessage.UpdateLobbySettings(freeMulligans = 0))
+            eventually(5.seconds) {
+                pod.all { it.latestLobbyUpdate()?.settings?.freeMulligans == 0 } shouldBe true
+            }
+
             for (client in pod) {
                 client.send(ClientMessage.SubmitSealedDeck(
                     deckList = commanderDeck,
@@ -715,7 +720,10 @@ class FreeForAllLobbyTest : FunSpec() {
                         c.messages.any { it is ServerMessage.MulliganDecision }
                 } shouldBe true
             }
-            for (client in pod) client.send(ClientMessage.KeepHand)
+            for (client in pod) {
+                client.messages.filterIsInstance<ServerMessage.MulliganDecision>().last().freeMulligansRemaining shouldBe 0
+            }
+            for (client in pod) client.send(ClientMessage.KeepHand())
 
             host.send(ClientMessage.RequestResync)
             eventually(15.seconds) {

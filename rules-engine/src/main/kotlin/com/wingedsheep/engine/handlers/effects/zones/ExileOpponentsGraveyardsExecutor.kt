@@ -32,7 +32,7 @@ class ExileOpponentsGraveyardsExecutor : EffectExecutor<ExileOpponentsGraveyards
 
         // For each opponent, exile their entire graveyard
         for (playerId in state.turnOrder) {
-            if (playerId == controllerId) continue
+            if (!state.areOpponents(playerId, controllerId)) continue
 
             val graveyardZone = ZoneKey(playerId, Zone.GRAVEYARD)
             val exileZone = ZoneKey(playerId, Zone.EXILE)
@@ -50,7 +50,7 @@ class ExileOpponentsGraveyardsExecutor : EffectExecutor<ExileOpponentsGraveyards
                 // CR 610.3 "return it to its previous zone" sends these back to the graveyard
                 // rather than taking CardDestination.ToZoneExiledFrom's battlefield fallback.
                 newState = newState.updateEntity(cardId) { c ->
-                    c.with(ExiledFromZoneComponent(Zone.GRAVEYARD))
+                    c.with(ExiledFromZoneComponent(Zone.GRAVEYARD, exiledBy = context.controllerId))
                 }
                 events.add(
                     ZoneChangeEvent(

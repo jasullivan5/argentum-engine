@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { getArchetypesForSets } from './SetSynergiesOverlay'
+import { creatureTypeCountLabel, getArchetypesForSets } from './SetSynergiesOverlay'
 
 describe('Wilds of Eldraine set synergies', () => {
   it('exposes all ten limited color-pair archetypes', () => {
@@ -44,4 +44,19 @@ describe('Aetherdrift set synergies', () => {
     )
     expect(archetypes.every(({ keyCard }) => keyCard != null)).toBe(true)
   })
+})
+
+describe('creature type counts', () => {
+  it('uses the right plural', () => {
+    expect(creatureTypeCountLabel('Goblin', 1)).toBe('1 Goblin')
+    expect(creatureTypeCountLabel('Goblin', 2)).toBe('2 Goblins')
+    expect(creatureTypeCountLabel('Aurochs', 5)).toBe('5 Aurochs')
+    expect(creatureTypeCountLabel('Elf', 3)).toBe('3 Elves')
+  })
+})
+
+it.each(['CNS', 'CN2'])('%s recommends a different signpost for every colour pair', (set) => {
+  const plans = getArchetypesForSets([set])
+  expect(plans.map(plan => plan.colors.join(''))).toEqual(['WU', 'UB', 'BR', 'RG', 'GW', 'WB', 'UR', 'BG', 'RW', 'GU'])
+  expect(new Set(plans.map(plan => plan.keyCard)).size).toBe(10)
 })

@@ -66,7 +66,7 @@ Distinct implemented cards, day by day since the project began. Regenerated dail
 ### Prerequisites
 
 - JDK 25+
-- Node.js 18+
+- Node.js 22.22+
 - Docker (optional, for Redis)
 - [just](https://github.com/casey/just) command runner
 
@@ -95,7 +95,8 @@ The client runs at `http://localhost:5173` and connects to the server at `http:/
 |---------|-------------|
 | `just build` | Build the entire project |
 | `just test` | Run all tests |
-| `just test-rules` | Run rules-engine tests only |
+| `just test-suite` | Run the rules suite: every keyword and SDK building block |
+| `just test-rules` | Run rules-engine tests and every card scenario |
 | `just test-server` | Run game-server tests only |
 | `just test-gym` | Run gym tests only |
 | `just test-gym-server` | Run gym-server HTTP tests only |
@@ -260,6 +261,7 @@ argentum-engine/
 │   └── <era>/            # Card definitions, one module per release-year range (`just where <SET>`)
 │       └── tests/        # That era's card scenario tests
 ├── rules-engine/         # Core MTG rules engine (no server dependencies)
+├── rules-suite/          # Behavioural tests: every keyword and SDK building block, by rules area
 ├── gym/           # RL/MCTS environment wrapper (GameEnvironment, MultiEnvService)
 ├── gym-server/    # Spring Boot HTTP transport for gym (Python trainers)
 ├── gym-trainer/   # JVM-side MCTS + self-play SPI for AlphaZero-style projects
@@ -414,7 +416,7 @@ Models: `opus`, `sonnet`, `astra` (Codex `gpt-6-astra`), any `claude-*` ID, or `
 
 Using AI to implement cards is encouraged — most of the card catalog is data, and the project ships
 agent skills that automate the workflow correctly (Scryfall
-lookup, oracle errata, set registration, scenario tests, reprint handling). They live in
+lookup, oracle errata, set registration, reprint handling). They live in
 `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex):
 
 - **`add-card <CARD_NAME> <SET_CODE>`** — implement a specific card.

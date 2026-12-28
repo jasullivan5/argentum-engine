@@ -3,7 +3,11 @@ package com.wingedsheep.sdk.scripting.predicates
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.TapSymbolInCost
 import com.wingedsheep.sdk.scripting.events.DamageType
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
+import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -22,7 +26,7 @@ import kotlinx.serialization.Serializable
  * Combinators (`Or` / `And` / `Not`) live at the root so they can mix Entity and History.
  */
 @Serializable
-sealed interface StatePredicate {
+sealed interface StatePredicate : TextReplaceable<StatePredicate> {
     val description: String
 
     /** Predicates that read the entity's current (projected) state. */
@@ -50,7 +54,9 @@ sealed interface StatePredicate {
      * an effect, static ability or emblem grants it — whether or not any of them can be activated
      * right now, or even from this zone. Abilities a lose-all-abilities effect removed, and a face-down
      * permanent's own abilities, don't count. [excludeManaAbilities] narrows the count to "activated
-     * abilities that aren't mana abilities".
+     * abilities that aren't mana abilities"; [tapInCost] counts only the abilities whose cost includes
+     * the {T} symbol, or only those whose cost doesn't (null = either) — "has an activated ability with
+     * {T} in its cost" (Magewright's Stone). {Q} and "tap an untapped creature you control" are not {T}.
      *
      * "Has another activated ability" in an ability's own activation restriction is `atLeast = 2`:
      * the ability being activated is always one of its source's own, so a second one is "another"
@@ -66,6 +72,7 @@ sealed interface StatePredicate {
     data class HasActivatedAbilities(
         val atLeast: Int = 1,
         val excludeManaAbilities: Boolean = false,
+        val tapInCost: TapSymbolInCost? = null,
     ) : Entity {
         init {
             require(atLeast >= 1) { "atLeast must be positive, was $atLeast" }
@@ -79,7 +86,13 @@ sealed interface StatePredicate {
                     atLeast == 1 -> " that isn't a mana ability"
                     else -> " that aren't mana abilities"
                 }
-                return "with $what$nonMana"
+                val cost = if (atLeast == 1) "its cost" else "their costs"
+                val tap = when (tapInCost) {
+                    TapSymbolInCost.WITH -> " with {T} in $cost"
+                    TapSymbolInCost.WITHOUT -> " without {T} in $cost"
+                    null -> ""
+                }
+                return "with $what$tap$nonMana"
             }
     }
 
@@ -175,6 +188,12 @@ sealed interface StatePredicate {
         override val description: String = "attacking alone"
     }
 
+    @SerialName("AttackingOrBlockingAlone")
+    @Serializable
+    data object AttackingOrBlockingAlone : Entity {
+        override val description: String = "attacking or blocking alone"
+    }
+
     @SerialName("IsAttacking")
     @Serializable
     data object IsAttacking : Entity {
@@ -196,6 +215,13 @@ sealed interface StatePredicate {
     @Serializable
     data object IsAttackingAnOpponent : Entity {
         override val description: String = "attacking one of your opponents"
+    }
+
+    /** Unlike IsAttackingAnOpponent this includes their planeswalkers, but still excludes battles. */
+    @SerialName("IsAttackingAnOpponentOrTheirPlaneswalkers")
+    @Serializable
+    data object IsAttackingAnOpponentOrTheirPlaneswalkers : Entity {
+        override val description: String = "attacking your opponents or planeswalkers they control"
     }
 
     /**
@@ -233,7 +259,9 @@ sealed interface StatePredicate {
     @SerialName("IsAttackingDefenderOf")
     @Serializable
     data class IsAttackingDefenderOf(
-        val reference: com.wingedsheep.sdk.scripting.targets.EffectTarget.SingleEntity
+        val reference: com.wingedsheep.sdk.scripting.targets.EffectTarget.SingleEntity,
+        /** Include shared-turn teammates for blocking. Disable for each attacker's own defending player. */
+        val includeTeammates: Boolean = true
     ) : Entity {
         override val description: String = "attacking the defender of ${reference.description}"
     }
@@ -252,9 +280,12 @@ sealed interface StatePredicate {
     @SerialName("IsAttackingPlayer")
     @Serializable
     data class IsAttackingPlayer(
-        val player: com.wingedsheep.sdk.scripting.targets.EffectTarget
+        val player: com.wingedsheep.sdk.scripting.targets.EffectTarget,
+        /** Also a planeswalker or battle they control: "attacking its owner or a permanent its owner controls" (Become the Pilot). */
+        val orTheirPermanents: Boolean = false
     ) : Entity {
-        override val description: String = "attacking ${player.description}"
+        override val description: String =
+            "attacking ${player.description}" + if (orTheirPermanents) " or a permanent they control" else ""
     }
 
     @SerialName("IsAttackingYouOrYourPlaneswalkers")
@@ -385,9 +416,11 @@ sealed interface StatePredicate {
     @SerialName("IsBlockingEntity")
     @Serializable
     data class IsBlockingEntity(
-        val reference: com.wingedsheep.sdk.scripting.targets.EffectTarget.SingleEntity
+        val reference: com.wingedsheep.sdk.scripting.targets.EffectTarget.SingleEntity,
+        val eitherDirection: Boolean = false
     ) : Entity {
-        override val description: String = "blocking ${reference.description}"
+        override val description: String = if (eitherDirection) "blocking or blocked by ${reference.description}"
+            else "blocking ${reference.description}"
     }
 
     /**
@@ -469,10 +502,33 @@ sealed interface StatePredicate {
      */
     @SerialName("EnteredThisTurn")
     @Serializable
-    data class EnteredThisTurn(val underYourControl: Boolean = false) : Entity {
-        override val description: String =
-            if (underYourControl) "entered the battlefield under your control this turn"
-            else "entered the battlefield this turn"
+    data class EnteredThisTurn(
+        val underYourControl: Boolean = false,
+        val castByYou: Boolean = false
+    ) : Entity {
+        override val description: String = when {
+            castByYou -> "you cast this turn"
+            underYourControl -> "entered the battlefield under your control this turn"
+            else -> "entered the battlefield this turn"
+        }
+    }
+
+    /**
+     * Entered the battlefield **since your last turn ended** (Premature Burial) — during any turn
+     * after "your" most recent finished turn, this one included; "you" is the effect source's
+     * controller. A player who hasn't finished a turn yet counts every entry since the game began.
+     * A permanent that left and returned is a new object (CR 400.7), so only its latest entry counts.
+     *
+     * Closest types: [EnteredThisTurn] reads the entered-this-turn marker the next untap step
+     * clears, so it can't see a creature that entered during an opponent's turn once yours has
+     * begun; [AttackedLastTurn] is a combat record keyed to the permanent's controller, not to the
+     * asking player's turn boundary. This one compares the permanent's entry turn with the asking
+     * player's last-turn-ended record.
+     */
+    @SerialName("EnteredSinceYourLastTurnEnded")
+    @Serializable
+    data object EnteredSinceYourLastTurnEnded : Entity {
+        override val description: String = "entered since your last turn ended"
     }
 
     /**
@@ -761,6 +817,11 @@ sealed interface StatePredicate {
     @Serializable
     data class WasDealtDamageThisTurnBy(val sourceFilter: GameObjectFilter) : History {
         override val description: String = "dealt damage this turn by a ${sourceFilter.description} source"
+
+        override fun applyTextReplacement(replacer: TextReplacer): History {
+            val newSourceFilter = sourceFilter.applyTextReplacement(replacer)
+            return if (newSourceFilter !== sourceFilter) copy(sourceFilter = newSourceFilter) else this
+        }
     }
 
     /**
@@ -815,12 +876,20 @@ sealed interface StatePredicate {
         override val description: String = "attacked this turn"
     }
 
+    /** Declared as attacking you directly this turn. Attacks on battles or planeswalkers do not count. */
+    @SerialName("AttackedYouThisTurn")
+    @Serializable
+    data object AttackedYouThisTurn : History {
+        override val description: String = "attacked you this turn"
+    }
+
     /**
      * Was declared as attacking a **battle** at least once during the current turn — "as long as
      * it attacked a battle this turn" (War Historian). The battle-scoped sibling of
-     * [AttackedThisTurn], backed by the same controller-side per-turn attacker record (its
-     * `battleAttackerIds`), stamped at declaration (CR 508.1) and cleared in cleanup. Stays true
-     * after the creature leaves combat or the battle it attacked is defeated.
+     * [AttackedThisTurn], backed by the same per-turn attacker records, stamped at declaration
+     * (CR 508.1) and cleared in cleanup. Stays true after the creature leaves combat, changes
+     * controller, or the battle it attacked is defeated; false for a creature that left the
+     * battlefield and came back, which is a new object (CR 400.7).
      */
     @SerialName("AttackedABattleThisTurn")
     @Serializable
@@ -879,6 +948,13 @@ sealed interface StatePredicate {
         override val description: String = "attacked during its controller's last turn"
     }
 
+    /** Participants in a fight qualify even when they dealt no damage. */
+    @SerialName("FoughtThisTurn")
+    @Serializable
+    data object FoughtThisTurn : History {
+        override val description: String = "fought this turn"
+    }
+
     /**
      * Was declared as an attacker at least once during the current combat (CR 508.1). Backed by the
      * per-entity `AttackedThisCombatComponent` marker, stamped at attacker-declaration time and
@@ -919,6 +995,21 @@ sealed interface StatePredicate {
     }
 
     /**
+     * This very object did any of [deeds] since *your* last upkeep, across turns and whoever controls
+     * it: "attacked or blocked" (Shape of the Wiitigo), "blocked or been blocked" (Wiitigo). "You" is
+     * the asking player. During your upkeep that is everything since your previous upkeep step.
+     */
+    @SerialName("CombatSinceYourLastUpkeep")
+    @Serializable
+    data class CombatSinceYourLastUpkeep(val deeds: Set<CombatDeed>) : History {
+        init {
+            require(deeds.isNotEmpty()) { "Name what it did in combat: an empty set matches nothing" }
+        }
+
+        override val description: String = deeds.joinToString(" or ") { it.phrase } + " since your last upkeep"
+    }
+
+    /**
      * This card is currently in a graveyard *and* was put there during the current turn,
      * from any zone — the battlefield, but equally the library (mill), the hand (discard),
      * or the stack (a countered or resolved spell). Used as a target predicate on
@@ -938,6 +1029,14 @@ sealed interface StatePredicate {
     @Serializable
     data object PutIntoGraveyardThisTurn : History {
         override val description: String = "put into a graveyard this turn"
+    }
+
+    /** Like [PutIntoGraveyardThisTurn] but with a library origin, including revealing cards
+     * then putting them into the graveyard, which [MilledThisTurn] specifically excludes. */
+    @SerialName("PutIntoGraveyardFromLibraryThisTurn")
+    @Serializable
+    data object PutIntoGraveyardFromLibraryThisTurn : History {
+        override val description: String = "put into a graveyard from a library this turn"
     }
 
     /**
@@ -979,6 +1078,20 @@ sealed interface StatePredicate {
     @Serializable
     data object MilledThisTurn : History {
         override val description: String = "milled this turn"
+    }
+
+    /** The surveil route of a library-to-graveyard move. Neither mill nor arbitrary library moves qualify. */
+    @SerialName("SurveilledThisTurn")
+    @Serializable
+    data object SurveilledThisTurn : History {
+        override val description = "you surveilled this turn"
+    }
+
+    /** Status changed this turn, independent of entry time or present face. */
+    @SerialName("TurnedFaceUpThisTurn")
+    @Serializable
+    data object TurnedFaceUpThisTurn : History {
+        override val description = "turned face up this turn"
     }
 
     /**
@@ -1060,6 +1173,9 @@ sealed interface StatePredicate {
     ) : History {
         override val description: String
             get() {
+                if (direction == BlockDirection.BLOCKED_BY && partner == GameObjectFilter.Any) {
+                    return "that was blocked this turn"
+                }
                 val noun = partner.description
                 val partnerText = (if (noun.firstOrNull()?.lowercaseChar() in VOWELS) "an " else "a ") + noun
                 return when (direction) {
@@ -1071,6 +1187,11 @@ sealed interface StatePredicate {
 
         private companion object {
             val VOWELS = setOf('a', 'e', 'i', 'o', 'u')
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): History {
+            val newPartner = partner.applyTextReplacement(replacer)
+            return if (newPartner !== partner) copy(partner = newPartner) else this
         }
     }
 
@@ -1169,6 +1290,13 @@ sealed interface StatePredicate {
         override val description: String = "with a morph ability"
     }
 
+    /** The printed partnership ability, including on cards in a library. */
+    @SerialName("HasDoctorsCompanion")
+    @Serializable
+    data object HasDoctorsCompanion : Entity {
+        override val description: String = "with Doctor's companion"
+    }
+
     /**
      * Has a **disguise** ability (CR 702.168) — the printed keyword, read off the card definition,
      * so it answers the same in every zone.
@@ -1207,6 +1335,18 @@ sealed interface StatePredicate {
         override val description: String =
             if (minCount == 1) "with a ${counterType.printed} counter"
             else "with $minCount or more ${counterType.printed} counters"
+    }
+
+    /**
+     * [counterType] counters can be put on it: no "can't have counters put on it" effect, all-kinds
+     * (Solemnity) or for that kind (Blightbeetle), applies. A cost that puts a counter on something
+     * can only be paid with such an object (CR 614.17b). An effect needs no such filter: it simply
+     * places nothing.
+     */
+    @SerialName("CanReceiveCounter")
+    @Serializable
+    data class CanReceiveCounter(val counterType: CounterType) : Entity {
+        override val description: String = "that can have ${counterType.printed} counters put on it"
     }
 
     /** Has any counter of any type */
@@ -1268,6 +1408,11 @@ sealed interface StatePredicate {
         val candidates: GameObjectFilter
     ) : Entity {
         override val description: String = "with the least mana value among ${candidates.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): Entity {
+            val newCandidates = candidates.applyTextReplacement(replacer)
+            return if (newCandidates !== candidates) copy(candidates = newCandidates) else this
+        }
     }
 
     /** Has the least power among creatures its controller controls */
@@ -1316,6 +1461,11 @@ sealed interface StatePredicate {
     @Serializable
     data class IsPairedWith(val partner: GameObjectFilter) : Entity {
         override val description: String = "paired with ${partner.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): Entity {
+            val newPartner = partner.applyTextReplacement(replacer)
+            return if (newPartner !== partner) copy(partner = newPartner) else this
+        }
     }
 
     // =============================================================================
@@ -1435,6 +1585,11 @@ sealed interface StatePredicate {
     @Serializable
     data class AttachedTo(val filter: com.wingedsheep.sdk.scripting.GameObjectFilter) : Entity {
         override val description: String = "attached to ${filter.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): Entity {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -1457,6 +1612,11 @@ sealed interface StatePredicate {
     @Serializable
     data class HasAttached(val filter: com.wingedsheep.sdk.scripting.GameObjectFilter) : Entity {
         override val description: String = "with ${filter.description} attached"
+
+        override fun applyTextReplacement(replacer: TextReplacer): Entity {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -1487,6 +1647,11 @@ sealed interface StatePredicate {
                     else -> "whose controller satisfies: $text"
                 }
             }
+
+        override fun applyTextReplacement(replacer: TextReplacer): Entity {
+            val newCondition = condition.applyTextReplacement(replacer)
+            return if (newCondition !== condition) copy(condition = newCondition) else this
+        }
     }
 
     // =============================================================================
@@ -1531,6 +1696,13 @@ sealed interface StatePredicate {
     @Serializable
     data object IsSuspected : Entity {
         override val description: String = "suspected"
+    }
+
+    /** Has at least one goader, either by designation or by a continuous effect. */
+    @SerialName("IsGoaded")
+    @Serializable
+    data object IsGoaded : Entity {
+        override val description: String = "goaded"
     }
 
     // =============================================================================
@@ -1756,8 +1928,8 @@ sealed interface StatePredicate {
      * that's the second spell cast this turn" is `WasCast(nthSpellThisTurn = 2)`. A copy that
      * wasn't cast has no position, and neither does a later copy of the Nth spell.
      *
-     * Stack-only: a permanent's "was cast" history is the `WasCast` / `WasCastFromZone`
-     * [com.wingedsheep.sdk.scripting.conditions] family instead.
+     * Stack-only: a permanent's "was cast" history is the
+     * [com.wingedsheep.sdk.scripting.conditions.WasCast] condition instead.
      */
     @SerialName("WasCast")
     @Serializable
@@ -1791,6 +1963,13 @@ sealed interface StatePredicate {
     @Serializable
     data object HasSingleTarget : Entity {
         override val description: String = "with a single target"
+    }
+
+    /** A spell or ability on the stack that has at least one target ("with one or more targets", Wyll's Reversal). */
+    @SerialName("HasTargets")
+    @Serializable
+    data object HasTargets : Entity {
+        override val description: String = "with one or more targets"
     }
 
     /**
@@ -1898,6 +2077,13 @@ sealed interface StatePredicate {
         override val description: String = "exiled with this permanent"
     }
 
+    /** Membership in the cards carried into a reflexive trigger's targeting context. */
+    @SerialName("InStoredCollection")
+    @Serializable
+    data class InStoredCollection(val key: String) : Entity {
+        override val description: String = "among those cards"
+    }
+
     /**
      * The candidate card is in exile and was put there by a spell or ability controlled by the asking
      * player (the evaluation context's controller) — "a card from exile … if it was exiled by an
@@ -1924,12 +2110,22 @@ sealed interface StatePredicate {
     @Serializable
     data class Or(val predicates: List<StatePredicate>) : StatePredicate {
         override val description: String = predicates.joinToString(" or ") { it.description }
+
+        override fun applyTextReplacement(replacer: TextReplacer): StatePredicate {
+            val newPredicates = predicates.applyTextReplacement(replacer)
+            return if (newPredicates !== predicates) copy(predicates = newPredicates) else this
+        }
     }
 
     @SerialName("StateAnd")
     @Serializable
     data class And(val predicates: List<StatePredicate>) : StatePredicate {
         override val description: String = predicates.joinToString(" and ") { it.description }
+
+        override fun applyTextReplacement(replacer: TextReplacer): StatePredicate {
+            val newPredicates = predicates.applyTextReplacement(replacer)
+            return if (newPredicates !== predicates) copy(predicates = newPredicates) else this
+        }
     }
 
     @SerialName("StateNot")
@@ -1939,6 +2135,11 @@ sealed interface StatePredicate {
         // creature", never "a nonland permanent not target creature".
         override val description: String =
             if (predicate is IsEntity) "other than ${predicate.description}" else "not ${predicate.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): StatePredicate {
+            val newPredicate = predicate.applyTextReplacement(replacer)
+            return if (newPredicate !== predicate) copy(predicate = newPredicate) else this
+        }
     }
 }
 
@@ -1969,6 +2170,22 @@ enum class BlockHistoryWindow(val phrase: String) {
      * the same turn doesn't count.
      */
     THIS_COMBAT("this combat")
+}
+
+/**
+ * Something a creature did in combat, for [StatePredicate.CombatSinceYourLastUpkeep]. A creature put
+ * onto the battlefield attacking or blocking never "attacked" or "blocked" (CR 508.4, 509.4).
+ */
+@Serializable
+enum class CombatDeed(val phrase: String) {
+    /** Declared as an attacker, whether or not it was blocked. */
+    ATTACKED("attacked"),
+
+    /** Declared as a blocker, or made to block by an effect (False Orders). */
+    BLOCKED("blocked"),
+
+    /** Became blocked while attacking, however it came to be attacking or blocked. */
+    WAS_BLOCKED("was blocked")
 }
 
 /** The moment [StatePredicate.ControlledContinuouslySince] measures uninterrupted control from. */

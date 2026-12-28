@@ -23,9 +23,12 @@ import kotlinx.serialization.Serializable
 data class SpendManaAsColor(
     val fromColor: Color?,
     val toColor: Color?,
-    val players: Player = Player.You
+    val players: Player = Player.You,
+    /** Only [fromColor] may be spent as colored mana. The rest may pay generic or {C}. */
+    val otherManaOnlyAsColorless: Boolean = false
 ) : StaticAbility {
     init {
+        require(!otherManaOnlyAsColorless || fromColor != null)
         require(players == Player.You || players == Player.Each || players == Player.EachOpponent) {
             "SpendManaAsColor.players must be You, Each or EachOpponent, was $players"
         }
@@ -44,6 +47,7 @@ data class SpendManaAsColor(
         append(" as though it were ")
         append(toColor?.let { "${it.name.lowercase()} mana" } ?: "mana of any color")
         append(".")
+        if (otherManaOnlyAsColorless) append(" You may spend other mana only as though it were colorless mana.")
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
@@ -51,4 +55,19 @@ data class SpendManaAsColor(
         val newTo = toColor?.let(replacer::replaceColor)
         return if (newFrom == fromColor && newTo == toColor) this else copy(fromColor = newFrom, toColor = newTo)
     }
+}
+
+/**
+ * Spells and abilities you control add [color] mana in place of colored mana, even for
+ * another recipient. [ReplaceLandManaColor] matches a permanent tapped for mana, while
+ * [SpendManaAsColor] changes only payment permissions after mana has been produced.
+ */
+@Serializable
+@SerialName("ReplaceColoredMana")
+data class ReplaceColoredMana(val color: Color) : ProjectedStaticAbility {
+    override val description: String =
+        "Spells and abilities you control that would add colored mana instead add that much ${color.name.lowercase()} mana."
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility =
+        copy(color = replacer.replaceColor(color))
 }

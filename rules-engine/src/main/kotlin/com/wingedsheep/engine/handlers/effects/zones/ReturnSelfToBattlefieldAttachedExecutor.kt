@@ -6,11 +6,13 @@ import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.types.ensureDoubleFacedComponent
 import com.wingedsheep.engine.handlers.effects.permanent.types.prepareDfcFaceSwap
+import com.wingedsheep.engine.handlers.predicates.EnchantRestriction
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.mechanics.layers.StaticAbilityHandler
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
+import com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.DoubleFacedComponent
@@ -49,7 +51,8 @@ import kotlin.reflect.KClass
  * a quiet no-op, not an error.
  */
 class ReturnSelfToBattlefieldAttachedExecutor(
-    private val cardRegistry: CardRegistry
+    private val cardRegistry: CardRegistry,
+    private val predicateEvaluator: com.wingedsheep.engine.handlers.PredicateEvaluator,
 ) : EffectExecutor<ReturnSelfToBattlefieldAttachedEffect> {
 
     override val effectType: KClass<ReturnSelfToBattlefieldAttachedEffect> =
@@ -96,7 +99,7 @@ class ReturnSelfToBattlefieldAttachedExecutor(
 
         // An explicit "under your control" wins; otherwise a player host keeps the Aura under the
         // ability's controller and an Aura on a permanent follows its host.
-        val newControllerId = effect.controllerOverride?.let { context.resolveTarget(it, state) }
+        val wouldBeControllerId = effect.controllerOverride?.let { context.resolveTarget(it, state) }
             ?: if (hostIsPlayer) {
                 context.controllerId
             } else {
@@ -115,6 +118,22 @@ class ReturnSelfToBattlefieldAttachedExecutor(
         // The name and definition to stamp are the *entering* face's, which the swap above may
         // have just changed.
         val enteringCard = newState.getEntity(sourceId)?.get<CardComponent>() ?: cardComponent
+
+        // "If a creature would enter under an opponent's control, it enters under your control
+        // instead" (Gather Specimens) — judged on the entering face, before it leaves its zone.
+        val newControllerId = com.wingedsheep.engine.handlers.effects.EntryControllerRedirects.resolveCard(
+            newState, sourceId, wouldBeControllerId, cardRegistry, predicateEvaluator,
+        )
+
+        // CR 303.4i: an Aura that can't legally enchant the host as it would exist on the battlefield
+        // (protection, "can't be enchanted", an enchant ability the host doesn't match) stays put.
+        if (enteringCard.isAura) {
+            val preview = newState.updateEntity(sourceId) { it.with(ControllerComponent(newControllerId)) }
+            if (!EnchantRestriction.couldAttach(
+                    preview, preview.projectedState, predicateEvaluator, cardRegistry, sourceId, enteringCard,
+                    attachTargetId, newControllerId
+                )) return EffectResult.success(state)
+        }
 
         // Move from current zone to battlefield
         newState = newState.removeFromZone(currentZone, sourceId)
@@ -137,6 +156,11 @@ class ReturnSelfToBattlefieldAttachedExecutor(
 
             updated
         }
+        newState = newState.updateEntity(attachTargetId) { host ->
+            host.with(AttachmentsComponent(host.get<AttachmentsComponent>()?.attachedIds.orEmpty() + sourceId))
+        }
+        newState = com.wingedsheep.engine.handlers.effects.EntryRiderReplacements
+            .queueOnEnterRun(newState, sourceId, cardRegistry, predicateEvaluator)
 
         val events = listOf(
             ZoneChangeEvent(
@@ -147,6 +171,11 @@ class ReturnSelfToBattlefieldAttachedExecutor(
                 ownerId = ownerId,
                 oldObject = state.objectRef(sourceId),
                 newObject = newState.objectRef(sourceId)
+            ),
+            // CR 603.2e — entering attached is becoming attached.
+            com.wingedsheep.engine.core.PermanentAttachedEvent(
+                attachmentId = sourceId, attachmentName = enteringCard.name,
+                attachedToId = attachTargetId, controllerId = newControllerId,
             )
         )
 

@@ -31,7 +31,10 @@ data class DrawCardsEffect(
             is DynamicAmount.Fixed -> "Draw ${if (c.amount == 1) "a card" else "${c.amount} cards"}"
             else -> "Draw cards equal to ${c.description}"
         }
-        else -> "${target.description.replaceFirstChar { it.uppercase() }} draws cards equal to ${count.description}"
+        else -> "${target.description.replaceFirstChar { it.uppercase() }} draws " + when (val c = count) {
+            is DynamicAmount.Fixed -> if (c.amount == 1) "a card" else "${c.amount} cards"
+            else -> "cards equal to ${c.description}"
+        }
     }
 
     override fun runtimeDescription(resolver: (DynamicAmount) -> Int?): String {
@@ -62,9 +65,11 @@ data class DrawCardsEffect(
 @SerialName("LookAtTargetHand")
 @Serializable
 data class LookAtTargetHandEffect(
-    val target: EffectTarget = EffectTarget.PlayerRef(Player.TargetPlayer)
+    val target: EffectTarget = EffectTarget.PlayerRef(Player.TargetPlayer),
+    val randomCount: Int? = null
 ) : Effect {
-    override val description: String = "Look at ${target.description}'s hand"
+    override val description: String = if (randomCount == null) "Look at ${target.description}'s hand"
+        else "Look at $randomCount random card(s) in ${target.description}'s hand"
 }
 
 /**
@@ -131,6 +136,18 @@ data object EachPlayerReturnsPermanentToHandEffect : Effect {
 }
 
 /**
+ * How many of a player's draws a [ReplaceNextDrawWithEffect] shield replaces.
+ */
+@Serializable
+enum class DrawReplacementSpan {
+    /** "The next time … would draw a card this turn" — a one-shot shield, spent when it applies. */
+    NEXT_DRAW,
+
+    /** "Until end of turn, if … would draw a card" — replaces every draw for the rest of the turn. */
+    EACH_DRAW_THIS_TURN
+}
+
+/**
  * Generic draw-replacement effect for the "Words of" cycle.
  *
  * Wraps any atomic effect as a draw replacement shield:
@@ -161,21 +178,39 @@ data object EachPlayerReturnsPermanentToHandEffect : Effect {
  * player whose draw it replaced as [com.wingedsheep.sdk.scripting.references.Player.TriggeringPlayer]
  * ("that player" / "they").
  *
+ * [span] says how many draws the shield replaces: only the next one ([DrawReplacementSpan.NEXT_DRAW],
+ * the shield is spent when it applies), or every draw that player would make for the rest of the turn
+ * ([DrawReplacementSpan.EACH_DRAW_THIS_TURN] — Plagiarize: "Until end of turn, if target player would
+ * draw a card, instead that player skips that draw and you draw a card"). A turn-long shield applies
+ * to each draw separately and is never spent; it ends at the cleanup step.
+ *
  * @property replacementEffect The effect executed instead of the draw
- * @property player The player whose next draw is replaced, resolved when the shield is created
+ * @property player The player whose draw is replaced, resolved when the shield is created
+ * @property span The next draw only, or every draw for the rest of the turn
  */
 @SerialName("ReplaceNextDrawWith")
 @Serializable
 data class ReplaceNextDrawWithEffect(
     val replacementEffect: Effect,
-    val player: EffectTarget = EffectTarget.Controller
+    val player: EffectTarget = EffectTarget.Controller,
+    val span: DrawReplacementSpan = DrawReplacementSpan.NEXT_DRAW
 ) : Effect {
-    override val description: String =
-        if (player == EffectTarget.Controller) {
-            "The next time you would draw a card this turn, ${replacementEffect.description} instead"
-        } else {
-            "The next time ${player.description} would draw a card this turn, instead ${replacementEffect.description}"
-        }
+    override val description: String = describe(replacementEffect.description.replaceFirstChar { it.lowercase() })
+
+    private fun describe(instead: String): String = when (span) {
+        DrawReplacementSpan.NEXT_DRAW ->
+            if (player == EffectTarget.Controller) {
+                "The next time you would draw a card this turn, $instead instead"
+            } else {
+                "The next time ${player.description} would draw a card this turn, instead $instead"
+            }
+        DrawReplacementSpan.EACH_DRAW_THIS_TURN ->
+            if (player == EffectTarget.Controller) {
+                "Until end of turn, if you would draw a card, $instead instead"
+            } else {
+                "Until end of turn, if ${player.description} would draw a card, instead that player skips that draw and $instead"
+            }
+    }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newReplacement = replacementEffect.applyTextReplacement(replacer)
@@ -255,7 +290,8 @@ data class RevealHandEffect(
  *
  * @param target The card in hand to keep revealed.
  * @param duration How long — [Duration.UntilAffectedOwnersNextTurn] ("until that player's next
- *   turn"), [Duration.UntilYourNextTurn], [Duration.EndOfTurn] or [Duration.Permanent].
+ *   turn"), [Duration.UntilYourNextTurn], [Duration.EndOfTurn], [Duration.UntilStepOtherThan] or
+ *   [Duration.Permanent].
  */
 @SerialName("RevealCardInHand")
 @Serializable

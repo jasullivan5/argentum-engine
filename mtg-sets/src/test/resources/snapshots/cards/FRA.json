@@ -55,7 +55,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -705,7 +707,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -1068,7 +1072,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -1780,7 +1786,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -2467,7 +2475,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "token Wizard",
+                        "group": {
+                            "baseFilter": "token Wizard"
+                        },
                         "player": "You"
                     },
                     "storeAs": "gathered0"
@@ -2677,7 +2687,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -3132,7 +3144,8 @@
                                             "amount": 1
                                         }
                                     },
-                                    "storeSelected": "discarded"
+                                    "storeSelected": "discarded",
+                                    "randomDiscard": true
                                 },
                                 {
                                     "type": "MoveCollection",
@@ -3336,7 +3349,7 @@
                     "amount": {
                         "type": "Divide",
                         "numerator": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         },
@@ -4480,7 +4493,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "planeswalker",
+                                    "group": {
+                                        "baseFilter": "planeswalker"
+                                    },
                                     "player": "You"
                                 },
                                 "storeAs": "gathered0"
@@ -4814,7 +4829,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Graveyard"
                                     },
@@ -5034,7 +5049,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "planeswalker Jace token",
+                                            "group": {
+                                                "baseFilter": "planeswalker Jace token"
+                                            },
                                             "player": "You"
                                         },
                                         "storeAs": "empower_jaces"
@@ -6816,7 +6833,7 @@
                     "to": "Graveyard"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -7591,7 +7608,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -8460,7 +8479,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -8554,7 +8575,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -8638,7 +8661,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -8734,11 +8759,15 @@
                                 "source": {
                                     "type": "TopOfLibrary",
                                     "count": {
-                                        "type": "IfPositive",
-                                        "amount": {
+                                        "type": "Max",
+                                        "left": {
+                                            "type": "Fixed",
+                                            "amount": 0
+                                        },
+                                        "right": {
                                             "type": "Subtract",
                                             "left": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "You",
                                                 "zone": "Library"
                                             },
@@ -9090,7 +9119,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -9155,17 +9186,19 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        {
-                                            "type": "Not",
-                                            "predicate": {
-                                                "type": "HasSubtypeFromVariable",
-                                                "variableName": "chosen0"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "Not",
+                                                "predicate": {
+                                                    "type": "HasSubtypeFromVariable",
+                                                    "variableName": "chosen0"
+                                                }
                                             }
-                                        }
-                                    ]
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -10158,7 +10191,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard"
                             },
@@ -10389,7 +10422,7 @@
         ],
         "activatedAbilities": [
             {
-                "id": "Lyra, Tolarian Archangel:3",
+                "id": "Lyra, Tolarian Archangel:2",
                 "cost": {
                     "type": "CostAtomWrapper",
                     "atom": {
@@ -10398,26 +10431,25 @@
                     }
                 },
                 "effect": {
-                    "type": "GrantTriggeredAbility",
-                    "ability": {
-                        "id": "Lyra, Tolarian Archangel:2",
-                        "trigger": {
+                    "type": "CreateDelayedTrigger",
+                    "effect": {
+                        "type": "DrawCards",
+                        "count": {
+                            "type": "Fixed",
+                            "amount": 2
+                        }
+                    },
+                    "trigger": {
+                        "event": {
                             "type": "DealsDamageEvent",
                             "damageType": "DamageCombat",
                             "recipient": {
                                 "type": "RecipientPlayer",
                                 "player": "Any"
                             }
-                        },
-                        "effect": {
-                            "type": "DrawCards",
-                            "count": {
-                                "type": "Fixed",
-                                "amount": 2
-                            }
                         }
                     },
-                    "target": "Self"
+                    "watchedTarget": "Self"
                 },
                 "descriptionOverride": "Until end of turn, whenever Lyra deals combat damage to a player, draw two cards."
             }
@@ -11110,7 +11142,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -11301,7 +11335,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -11425,7 +11461,10 @@
                     "type": "TargetOpponent",
                     "id": "t0"
                 },
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             }
         ],
         "staticAbilities": [
@@ -11438,7 +11477,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -11520,7 +11559,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -11557,7 +11598,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -12078,7 +12121,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -12618,7 +12663,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -12756,7 +12801,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -13151,45 +13198,55 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards a card"
                 }
             }
         ]
@@ -13246,7 +13303,7 @@
                     "gate": {
                         "type": "Gate.WhenCondition",
                         "condition": {
-                            "type": "WasCastFromZone",
+                            "type": "WasCast",
                             "zone": "Graveyard"
                         }
                     },
@@ -13257,7 +13314,7 @@
                         "amount": {
                             "type": "Divide",
                             "numerator": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard"
                             },
@@ -13371,7 +13428,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -13612,7 +13671,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -14303,7 +14364,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -15022,11 +15085,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -15035,37 +15099,11 @@
                     },
                     "id": "t0"
                 }
-            },
-            {
-                "id": "Solitary Cell:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
             }
         ],
         "activatedAbilities": [
             {
-                "id": "Solitary Cell:3",
+                "id": "Solitary Cell:2",
                 "cost": {
                     "type": "CostComposite",
                     "costs": [
@@ -15197,7 +15235,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -16196,7 +16236,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -17022,7 +17064,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -17164,7 +17208,7 @@
                                 "type": "AddDynamicCounters",
                                 "counterType": "PLUS_ONE_PLUS_ONE",
                                 "amount": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Hand"
                                 },
@@ -17300,7 +17344,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -17416,7 +17462,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -17664,7 +17712,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -17688,7 +17736,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -17768,45 +17816,55 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards a card"
                 },
                 "descriptionOverride": "When Tinybones enters, each opponent discards a card."
             },
@@ -18237,7 +18295,11 @@
             "type": "Gated",
             "gate": {
                 "type": "Gate.WhenCondition",
-                "condition": "WasCastFromHand"
+                "condition": {
+                    "type": "WasCast",
+                    "zone": "Hand",
+                    "zoneOwner": "You"
+                }
             },
             "then": {
                 "type": "DrawCards",
@@ -18402,7 +18464,10 @@
                     "id": "t0",
                     "onePerCardType": true
                 },
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             }
         ]
     },
@@ -19166,7 +19231,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "planeswalker Jace token",
+                                    "group": {
+                                        "baseFilter": "planeswalker Jace token"
+                                    },
                                     "player": "You"
                                 },
                                 "storeAs": "empower_jaces"
@@ -19249,7 +19316,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -19387,7 +19454,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "planeswalker Jace token",
+                                            "group": {
+                                                "baseFilter": "planeswalker Jace token"
+                                            },
                                             "player": "You"
                                         },
                                         "storeAs": "empower_jaces"
@@ -19739,7 +19808,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -19842,7 +19913,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -19904,7 +19977,9 @@
                                             "type": "GatherCards",
                                             "source": {
                                                 "type": "BattlefieldMatching",
-                                                "filter": "creature",
+                                                "group": {
+                                                    "baseFilter": "creature"
+                                                },
                                                 "player": "You"
                                             },
                                             "storeAs": "gathered0"
@@ -20013,7 +20088,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -20136,7 +20213,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -20240,7 +20319,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -20341,7 +20422,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -20450,7 +20533,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -20561,7 +20646,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -20667,7 +20754,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -20807,7 +20896,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "planeswalker Jace token",
+                                "group": {
+                                    "baseFilter": "planeswalker Jace token"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "empower_jaces"
@@ -21646,7 +21737,7 @@
                                 "powerModifier": {
                                     "type": "Multiply",
                                     "amount": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Graveyard"
                                     },

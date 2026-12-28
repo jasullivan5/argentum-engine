@@ -61,9 +61,13 @@ class CreatePredefinedTokenExecutor(
         state: GameState,
         effect: CreatePredefinedTokenEffect,
         context: EffectContext,
-        rootEffect: com.wingedsheep.sdk.scripting.effects.Effect
+        rootEffect: com.wingedsheep.sdk.scripting.effects.Effect,
+        substituteController: EntityId? = null,
+        alreadyApplied: Set<com.wingedsheep.engine.replacement.ActiveReplacement> = emptySet()
     ): EffectResult {
-        val cardDef = cardRegistry.getCard(effect.tokenType)
+        // The board before the creation event: see CreateTokenExecutor.
+        val board = TokenEntryGroups.boardBefore(state, context)
+        val cardDef = definitionAtCreation(board, effect, context)
             ?: return EffectResult.error(state, "No CardDefinition registered for predefined token '${effect.tokenType}'")
 
         // A named controller that resolves to nobody ("its controller" after an "up to one
@@ -77,9 +81,10 @@ class CreatePredefinedTokenExecutor(
         }
         // "Created under your control instead" (Crafty Cutpurse) before any other token
         // replacement; a batch already redirected its whole event.
-        val tokenControllerId = if (TokenCreationBatch.active(context)) wouldBeControllerId
+        val tokenControllerId = substituteController ?: if (TokenCreationBatch.active(context)) wouldBeControllerId
         else when (val redirect = TokenCreationReplacementHelper.redirectController(
-            state, wouldBeControllerId, context, rootEffect, amountEvaluator.predicates
+            state, wouldBeControllerId, prospectiveToken(cardDef, effect, wouldBeControllerId),
+            context, rootEffect, amountEvaluator.predicates
         )) {
             is TokenControllerRedirect.Resolved -> redirect.controllerId
             is TokenControllerRedirect.Ask -> return redirect.result
@@ -89,23 +94,26 @@ class CreatePredefinedTokenExecutor(
         // otherwise use the fixed count. Coerced to >= 0 — a negative count would be a
         // bug elsewhere, but clamping defends against odd dynamic-amount edge cases.
         val baseTokenCount = effect.dynamicCount?.let { dyn ->
-            amountEvaluator.evaluate(state, dyn, context).coerceAtLeast(0)
+            amountEvaluator.evaluate(board, dyn, context).coerceAtLeast(0)
         } ?: effect.count
 
         // Token-count replacements (Doubling Season, Mondrak, Glory Dominus) apply to predefined
         // tokens exactly as to CreateTokenEffect tokens — before any substitution gets a look,
         // the same order CreateTokenExecutor uses.
+        val prospective = prospectiveToken(cardDef, effect, tokenControllerId)
         val tokenCount = com.wingedsheep.engine.core.GameLimits.cappedTokenCount(
-            if (TokenCreationBatch.active(context)) baseTokenCount else TokenCreationReplacementHelper.applyCountReplacements(
-                state, tokenControllerId, baseTokenCount,
-                predicateEvaluator = amountEvaluator.predicates
+            if (substituteController == null && TokenCreationBatch.active(context)) baseTokenCount else TokenCreationReplacementHelper.applyCountReplacements(
+                board, tokenControllerId, baseTokenCount, prospective,
+                predicateEvaluator = amountEvaluator.predicates, alreadyApplied = alreadyApplied
             ),
             "predefined tokens"
         )
 
         // Check for token creation replacement effects (e.g., Mirrormind Crown)
-        val replacementResult = if (TokenCreationBatch.active(context)) null else TokenCreationReplacementHelper.checkReplacement(
-            state, effect, context, tokenCount, tokenControllerId, cardRegistry, staticAbilityHandler,
+        val replacementResult = if (substituteController != null || TokenCreationBatch.active(context)) null else TokenCreationReplacementHelper.checkReplacement(
+            state, effect, context, tokenCount, tokenControllerId,
+            TokenCreationReplacementHelper.multipliersOf(board, tokenControllerId, prospective, amountEvaluator.predicates).toSet(),
+            cardRegistry, staticAbilityHandler,
             predicateEvaluator = amountEvaluator.predicates
         )
         if (replacementResult != null) return replacementResult
@@ -113,17 +121,16 @@ class CreatePredefinedTokenExecutor(
         // "If one or more artifact tokens would be created under your control, that many 5/5 red
         // Dragon creature tokens with flying are created instead" (Draconic Visitor). Treasure,
         // Clue, Food, Map and the rest are artifact tokens, so this is the path it bites hardest.
-        val prospective = prospectiveToken(cardDef, effect, tokenControllerId)
         TokenCreationReplacementHelper.findTokenSubstitution(
-            state, tokenControllerId, prospective,
+            board, tokenControllerId, prospective,
             predicateEvaluator = amountEvaluator.predicates,
-            eligibleSources = TokenCreationBatch.sources(context),
+            alreadyApplied = alreadyApplied,
             choices = context.pipeline.chosenValues,
         )?.let { lookup ->
             return when (lookup) {
                 is TokenSubstitution -> substituteExecutor.createSubstituteTokens(
-                    state, lookup, context, tokenCount, tokenControllerId,
-                    riders = TokenRiders(tapped = effect.tapped), rootEffect = rootEffect
+                    state, lookup, prospective, context, tokenCount, tokenControllerId,
+                    riders = TokenRiders(tapped = effect.tapped), rootEffect = rootEffect, alreadyApplied = alreadyApplied
                 )
                 is TokenSubstitutionChoice ->
                     TokenCreationReplacementHelper.askForSubstitution(state, lookup, rootEffect, context, tokenCount)
@@ -143,7 +150,7 @@ class CreatePredefinedTokenExecutor(
         val resolvedImageUris = effect.imageUri?.let(::listOf)
             ?: tokenArtRegistry?.resolveAll(
                 sourceCardDefinitionId = sourceCard?.cardDefinitionId,
-                tokenName = effect.tokenType,
+                tokenName = effect.nameOverride ?: effect.tokenType,
                 sourcePrintingSetCode = sourceCard?.printingSetCode,
             )?.takeIf { it.isNotEmpty() }
             ?: listOf(cardDef.metadata.imageUri)
@@ -160,9 +167,10 @@ class CreatePredefinedTokenExecutor(
 
             val tokenComponent = CardComponent(
                 cardDefinitionId = effect.tokenType,
-                name = effect.tokenType,
+                name = effect.nameOverride ?: effect.tokenType,
                 manaCost = cardDef.manaCost,
                 typeLine = cardDef.typeLine,
+                oracleText = cardDef.oracleText,
                 baseStats = cardDef.creatureStats,
                 baseKeywords = cardDef.keywords,
                 // A token has no mana cost unless its creator defines one (CR 202.1b) — the
@@ -216,9 +224,9 @@ class CreatePredefinedTokenExecutor(
 
             newState = newState.withEntity(tokenId, container)
 
-            newState = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.applyBeforeEntry(newState, tokenId, cardRegistry, amountEvaluator.predicates)
+            newState = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.applyBeforeEntry(newState, tokenId, cardRegistry, amountEvaluator.predicates, board)
             // A battlefield-entry replacement sends it elsewhere instead (Hallowed Moonlight).
-            TokenEntryRedirect.divert(newState, tokenId, state, amountEvaluator.predicates, cardRegistry)?.let { diverted ->
+            TokenEntryRedirect.divert(newState, tokenId, board, amountEvaluator.predicates, cardRegistry)?.let { diverted ->
                 newState = diverted.state
                 createdTokenIds.remove(tokenId)
                 divertedEvents.add(diverted.event)
@@ -231,7 +239,7 @@ class CreatePredefinedTokenExecutor(
             // replacements (Dauntless Dismantler taps an opponent's artifact token).
             newState = com.wingedsheep.engine.handlers.effects.EnterTappedReplacements
                 .applyCreatedTokenEntryTap(
-                    newState, tokenId, tokenControllerId, definedTapped = effect.tapped,
+                    newState, tokenId, tokenControllerId, beforeEntry = board, definedTapped = effect.tapped,
                     predicateEvaluator = amountEvaluator.predicates
                 )
         }
@@ -239,7 +247,7 @@ class CreatePredefinedTokenExecutor(
         val events = createdTokenIds.map { tokenId ->
             ZoneChangeEvent(
                 entityId = tokenId,
-                entityName = effect.tokenType,
+                entityName = effect.nameOverride ?: effect.tokenType,
                 fromZone = null,
                 toZone = Zone.BATTLEFIELD,
                 ownerId = tokenControllerId,
@@ -248,18 +256,6 @@ class CreatePredefinedTokenExecutor(
             )
         }.toMutableList<com.wingedsheep.engine.core.GameEvent>()
         events.addAll(0, divertedEvents)
-
-        // Apply "create those tokens plus an additional X token" replacements (Worldwalker
-        // Helm) once for this batch. Only the original tokens are matched against the filter,
-        // so the added token can't recursively re-trigger.
-        val (afterAdditional, additionalEvents) = if (TokenCreationBatch.active(context)) newState to emptyList() else TokenCreationReplacementHelper
-            .applyAdditionalTokenReplacements(
-                // Tokens a redirect sent elsewhere were still created (Worldwalker Helm still adds).
-                newState, tokenControllerId, createdTokenIds + divertedEvents.map { it.entityId }, effect.tapped,
-                cardRegistry, staticAbilityHandler, amountEvaluator.predicates
-            )
-        newState = afterAdditional
-        events.addAll(additionalEvents)
 
         // Publish the freshly-created token entity IDs to the pipeline so
         // sibling effects in a CompositeEffect can address them via
@@ -273,6 +269,23 @@ class CreatePredefinedTokenExecutor(
         )
     }
 
+    /** Resolve X/X before replacement effects inspect the would-be token (CR 111.3). */
+    internal fun definitionAtCreation(
+        state: GameState,
+        effect: CreatePredefinedTokenEffect,
+        context: EffectContext,
+    ): com.wingedsheep.sdk.model.CardDefinition? {
+        val definition = cardRegistry.getCard(effect.tokenType) ?: return null
+        val power = effect.dynamicPower ?: return definition
+        val toughness = effect.dynamicToughness ?: return definition
+        return definition.copy(
+            creatureStats = com.wingedsheep.sdk.model.CreatureStats(
+                amountEvaluator.evaluate(state, power, context),
+                amountEvaluator.evaluate(state, toughness, context),
+            )
+        )
+    }
+
     /** The would-be predefined token, for the replacements that test a token before it exists. */
     internal fun prospectiveToken(
         cardDef: com.wingedsheep.sdk.model.CardDefinition,
@@ -280,9 +293,10 @@ class CreatePredefinedTokenExecutor(
         tokenControllerId: EntityId
     ) = CardComponent(
         cardDefinitionId = effect.tokenType,
-        name = effect.tokenType,
+        name = effect.nameOverride ?: effect.tokenType,
         manaCost = cardDef.manaCost,
         typeLine = cardDef.typeLine,
+        oracleText = cardDef.oracleText,
         baseStats = cardDef.creatureStats,
         baseKeywords = cardDef.keywords,
         colors = cardDef.colorIdentityOverride ?: cardDef.colors,

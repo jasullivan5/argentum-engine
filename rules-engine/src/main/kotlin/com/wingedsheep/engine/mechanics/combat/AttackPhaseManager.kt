@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.mechanics.combat
 
+import com.wingedsheep.engine.mechanics.mana.pickOptions
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.engine.mechanics.mana.ManaPool
@@ -58,8 +59,9 @@ internal class AttackPhaseManager(
     private val attackRestrictionRules: List<AttackRestrictionRule>,
     private val attackDefenderRules: List<AttackDefenderRule>,
     private val manaAbilitySideEffectExecutor: com.wingedsheep.engine.mechanics.mana.ManaAbilitySideEffectExecutor,
-    private val predicateEvaluator: PredicateEvaluator
+    private val zones: com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 ) {
+    private val predicateEvaluator = zones.predicateEvaluator
     private val conditionEvaluator = predicateEvaluator.conditions
 
     /**
@@ -219,7 +221,16 @@ internal class AttackPhaseManager(
         }
         val enlistInstances = EnlistAttackCosts.instances(tappedState, attackers.keys)
         // Only a cancellable tax window needs rollback state or a routing handle.
-        val rollback = if (!calculateTotalAttackTax(tappedState, attackers, tappedState.projectedState).isEmpty()) {
+        val costs = CombatTaxes.attackCosts(tappedState, cardRegistry, attackers, tappedState.projectedState, predicateEvaluator)
+        if (costs.requiresTapping && !CombatTapCosts.canPay(tappedState, cardRegistry, predicateEvaluator, attackers.keys)) {
+            return ExecutionResult.error(state, "Not enough undeclared permanents to tap for this attack")
+        }
+        for ((player, amount) in costs.life) {
+            if (!tappedState.canPayLife(player, amount, com.wingedsheep.engine.state.LifePaymentPurpose.OTHER)) {
+                return ExecutionResult.error(state, "Can't pay $amount life to attack")
+            }
+        }
+        val rollback = if (!costs.mana.isEmpty()) {
             val (declarationId, allocated) = tappedState.newRoutingId()
             tappedState = allocated
             AttackDeclarationCheckpoint.capture(declarationId, state, tappedState, attackers.keys, events)
@@ -237,8 +248,12 @@ internal class AttackPhaseManager(
         rollback: AttackDeclarationCheckpoint? = null,
         carryEvents: List<GameEvent> = emptyList(),
     ): ExecutionResult {
+        val taps = CombatTapCosts.requirements(state, cardRegistry, predicateEvaluator, attackers.keys)
         for ((index, attacker) in remaining.withIndex()) {
-            val options = EnlistAttackCosts.eligible(state, attacker, attackers.keys, chosen)
+            val eligible = EnlistAttackCosts.eligible(state, attacker, attackers.keys, chosen)
+            val options = if (taps.isEmpty()) eligible else eligible.filter {
+                CombatTapCosts.affordable(state, predicateEvaluator, taps, attackers.keys + chosen.map { it.enlistedId } + it)
+            }
             if (options.isEmpty()) continue
             val controller = state.projectedState.getController(attacker) ?: attackingPlayer
             val name = com.wingedsheep.engine.state.nameVisibleToAll(state, attacker, state.getEntity(attacker)?.get<CardComponent>()?.name ?: "Creature")
@@ -253,10 +268,15 @@ internal class AttackPhaseManager(
                 events = carryEvents,
             )
         }
+        if (taps.isNotEmpty()) {
+            return CombatTapCosts.choose(state, predicateEvaluator, CombatTapSelectionContinuation(
+                attackingPlayer, taps, attackers = attackers, bands = bands, enlistments = chosen, rollback = rollback
+            ), carryEvents)
+        }
         return beginAttackPayments(state, attackingPlayer, attackers, chosen, bands, rollback, carryEvents)
     }
 
-    private fun beginAttackPayments(
+    internal fun beginAttackPayments(
         state: GameState,
         attackingPlayer: EntityId,
         attackers: Map<EntityId, EntityId>,
@@ -264,17 +284,20 @@ internal class AttackPhaseManager(
         bands: List<Set<EntityId>>,
         rollback: AttackDeclarationCheckpoint? = null,
         carryEvents: List<GameEvent> = emptyList(),
+        tapPayments: List<CombatTapPayment> = emptyList(),
     ): ExecutionResult {
         val projected = state.projectedState
         // Calculate (but don't pay) the attack tax. If non-zero, pause for the attacking
         // player to confirm before we tap any of their mana — otherwise auto-tapping the
         // pool would steal sources they were saving for instants/post-combat plays.
-        val totalTax = calculateTotalAttackTax(state, attackers, projected)
-        if (!totalTax.isEmpty()) {
-            return pauseForAttackTaxConfirmation(state, attackingPlayer, attackers, totalTax, bands, enlistments, rollback, carryEvents)
+        val costs = CombatTaxes.attackCosts(state, cardRegistry, attackers, projected, predicateEvaluator)
+        if (!costs.mana.isEmpty()) {
+            return pauseForAttackTaxConfirmation(
+                state, attackingPlayer, attackers, costs.mana, bands, enlistments, rollback, carryEvents, costs.life, tapPayments
+            )
         }
 
-        return payEnlistAndContinue(state, attackingPlayer, attackers, enlistments, bands, carryEvents)
+        return payEnlistAndContinue(state, attackingPlayer, attackers, enlistments, bands, carryEvents, costs.life, tapPayments)
     }
 
     internal fun payEnlistAndContinue(
@@ -284,11 +307,27 @@ internal class AttackPhaseManager(
         enlistments: List<EnlistPayment>,
         bands: List<Set<EntityId>>,
         taxEvents: List<GameEvent>,
+        lifePayments: Map<EntityId, Int>,
+        tapPayments: List<CombatTapPayment>,
     ): ExecutionResult {
-        val paid = EnlistAttackCosts.pay(state, enlistments)
-        if (paid.error != null) return paid
-        val paidState = paid.state
-        val paidEvents = taxEvents + paid.events
+        // Postpone life until the attacker has accepted any cancellable mana payment.
+        var paid = state
+        val events = taxEvents.toMutableList()
+        for ((player, amount) in lifePayments) {
+            if (!paid.canPayLife(player, amount, com.wingedsheep.engine.state.LifePaymentPurpose.OTHER)) {
+                return ExecutionResult.error(state, "Can't pay $amount life to attack")
+            }
+            val result = com.wingedsheep.engine.handlers.effects.life.LifePaymentService.pay(zones, paid, player, amount)
+                ?: return ExecutionResult.error(state, "Can't pay $amount life to attack")
+            paid = result.first
+            events.addAll(result.second)
+        }
+        val enlisted = EnlistAttackCosts.pay(paid, enlistments)
+        if (enlisted.error != null) return enlisted
+        val tapped = CombatTapCosts.pay(enlisted.state, predicateEvaluator, tapPayments)
+        if (tapped.error != null) return tapped
+        val paidState = tapped.state
+        val paidEvents = events + enlisted.events + tapped.events
         // Non-mana attack costs: "can't attack unless you sacrifice two Islands" (Leviathan), "unless
         // you return an enchantment you control to its owner's hand" (Floodtide Serpent). The
         // clause is a *restriction* checked at CR 508.1c, and the cost it names is determined and
@@ -296,7 +335,7 @@ internal class AttackPhaseManager(
         // may always decline. Affordability was already enforced by CantAttackUnlessPermanentCostRule
         // and, for every cost together, by AttackPermanentCosts.unaffordableAttacker, so reaching
         // here means the costs *can* be paid; what remains is choosing what to pay with.
-        val permanentCosts = AttackPermanentCosts.requirementsFor(paidState, attackers.keys, cardRegistry)
+        val permanentCosts = AttackPermanentCosts.requirementsFor(paidState, attackers.keys, cardRegistry, predicateEvaluator)
         if (permanentCosts.isNotEmpty()) {
             return pauseForAttackPermanentCost(paidState, attackingPlayer, attackers, permanentCosts, bands, paidEvents)
         }
@@ -406,9 +445,18 @@ internal class AttackPhaseManager(
             }
         }
 
+        // Snapshot requirements against the same board for every attacker. A requirement on
+        // the player to attack with at least one creature applies to no particular attacker.
+        val taunted = activeTaunt(state, attackingPlayer) != null
+        val goad = GoadRules(state, cardRegistry, predicateEvaluator)
+        val directed = DirectedAttackRequirements(state, cardRegistry, predicateEvaluator)
+        val joint = JointAttackRequirements(state, cardRegistry, predicateEvaluator)
         for ((attackerId, defenderId) in attackers) {
             newState = newState.updateEntity(attackerId) { container ->
-                container.with(AttackingComponent(defenderId, bandIdByAttacker[attackerId], defendingPlayerId = CombatDefenders.defendingPlayerOf(newState, defenderId)))
+                val required = taunted || joint.binds(attackerId, attackers.keys) || hasMarkedAttackRequirement(container) ||
+                    mustAttackThisCombat(state, attackerId) || goad.isGoaded(attackerId) ||
+                    (!directed.isEmpty && directed.namedDefendersOf(attackerId).isNotEmpty())
+                container.with(CombatDefenders.attackAt(newState, defenderId, bandIdByAttacker[attackerId], required))
                     .with(AttackedThisCombatComponent)
                     .with(
                         newState.objectRef(attackerId).let { current ->
@@ -431,10 +479,13 @@ internal class AttackPhaseManager(
         val attackingMembers = state.sharedTurnTeam(attackingPlayer)
         // Creature-specific first attacks span the combined team declaration, even though each
         // player's Raid and opponent history records only their own creatures.
-        val previousAttackersThisTurn = attackingMembers.flatMapTo(mutableSetOf()) { member ->
-            state.getEntity(member)?.get<PlayerAttackersThisTurnComponent>()?.attackerIds.orEmpty()
+        // A creature that attacked, left and came back is a new object attacking for the first time.
+        val previousRecords = attackingMembers.mapNotNull { member ->
+            state.getEntity(member)?.get<PlayerAttackersThisTurnComponent>()
         }
-        val firstTimeAttackers = attackers.keys - previousAttackersThisTurn
+        val firstTimeAttackers = attackers.keys.filterTo(mutableSetOf()) { attacker ->
+            previousRecords.none { it.includes(state, attacker) }
+        }
 
         // Attackers whose declared defender is a *player* (CR 508.1), not a planeswalker or
         // battle. Backs AttackPredicate.DefenderIsPlayer ("attacks an opponent"); the defender
@@ -457,6 +508,8 @@ internal class AttackPhaseManager(
         for (member in attackingMembers) {
             val memberAttackers = attackers.filterKeys { projected.getController(it) == member }
             val attackedPlayers = memberAttackers.values.filterTo(mutableSetOf()) { it in state.turnOrder }
+            val planeswalkerControllers = memberAttackers.values.filter { projected.isPlaneswalker(it) }
+                .mapNotNullTo(mutableSetOf()) { projected.getController(it) }
             newState = newState.updateEntity(member) { container ->
                 // Both markers are stamped even for an empty declaration: they record that the step
                 // happened, which is what tells "declared nothing" apart from "never got the chance".
@@ -466,27 +519,40 @@ internal class AttackPhaseManager(
                 if (memberAttackers.isNotEmpty()) {
                     updated = updated.with(PlayerAttackedThisTurnComponent)
                     val previous = container.get<PlayerAttackersThisTurnComponent>()
+                    val declared = declaredAttackerSnapshots(state, memberAttackers.keys.toList())
+                    val battleAttackerIds = attackersAgainstBattle intersect memberAttackers.keys
                     updated = updated.with(
                         PlayerAttackersThisTurnComponent(
                             attackerIds = (previous?.attackerIds ?: emptySet()) + memberAttackers.keys,
-                            battleAttackerIds = (previous?.battleAttackerIds ?: emptySet()) + (attackersAgainstBattle intersect memberAttackers.keys),
-                            declaredAs = previous?.declaredAs.orEmpty() +
-                                declaredAttackerSnapshots(state, memberAttackers.keys.toList())
+                            battleAttackerIds = (previous?.battleAttackerIds ?: emptySet()) + battleAttackerIds,
+                            declaredAs = previous?.declaredAs.orEmpty() + declared,
+                            battleAttackers = previous?.battleAttackers.orEmpty() +
+                                battleAttackerIds.mapNotNull(state::objectRef)
                         )
                     )
                     updated = updated.with(
                         com.wingedsheep.engine.state.components.combat.PlayerAttackersThisCombatComponent(
                             container.get<com.wingedsheep.engine.state.components.combat.PlayerAttackersThisCombatComponent>()
-                                ?.attackerIds.orEmpty() + memberAttackers.keys
+                                ?.attackerIds.orEmpty() + memberAttackers.keys,
+                            container.get<com.wingedsheep.engine.state.components.combat.PlayerAttackersThisCombatComponent>()
+                                ?.defendingPlayerIds.orEmpty() + attackedPlayers.filter { state.areOpponents(member, it) },
+                            directAttacks = memberAttackers.mapNotNull { (id, defender) ->
+                                if (defender in state.turnOrder) state.objectRef(id)?.let { it to defender } else null
+                            },
                         )
                     )
-                    if (attackedPlayers.isNotEmpty()) {
+                    if (attackedPlayers.isNotEmpty() || planeswalkerControllers.isNotEmpty()) {
                         val previousAttackedPlayers = container
                             .get<com.wingedsheep.engine.state.components.combat.PlayerAttackedPlayersThisTurnComponent>()
-                            ?.defendingPlayerIds ?: emptySet()
+                        val byDefender = previousAttackedPlayers?.attackersByDefender.orEmpty().toMutableMap()
+                        for (defender in attackedPlayers) {
+                            byDefender[defender] = byDefender[defender].orEmpty() +
+                                declared.filter { memberAttackers[it.entityId] == defender }
+                        }
                         updated = updated.with(
                             com.wingedsheep.engine.state.components.combat.PlayerAttackedPlayersThisTurnComponent(
-                                previousAttackedPlayers + attackedPlayers
+                                previousAttackedPlayers?.defendingPlayerIds.orEmpty() + attackedPlayers, byDefender,
+                                previousAttackedPlayers?.attackedPlaneswalkerControllers.orEmpty() + planeswalkerControllers
                             )
                         )
                     }
@@ -521,24 +587,18 @@ internal class AttackPhaseManager(
         enlistments: List<EnlistPayment> = emptyList(),
         rollback: AttackDeclarationCheckpoint? = null,
         carryEvents: List<GameEvent> = emptyList(),
+        lifePayments: Map<EntityId, Int> = emptyMap(),
+        tapPayments: List<CombatTapPayment> = emptyList(),
     ): ExecutionResult {
         val manaSolver = com.wingedsheep.engine.mechanics.mana.ManaSolver(cardRegistry, predicateEvaluator)
         val reserved = enlistments.mapTo(mutableSetOf()) { it.enlistedId }
+        tapPayments.mapTo(reserved) { it.permanent }
         // Sources with a "tap another permanent" sub-cost (Springleaf Drum, Gene Pollinator) stay
         // off the menu: the combat-tax resumer can't ask for the extra permanent. The player can
         // still activate them inside the payment window (CR 605.3a), as ManaPaymentWindow does.
         val sources = manaSolver.findAvailableManaSources(state, attackingPlayer)
             .filter { it.entityId !in reserved && it.tapPermanentsSubCost == null }
-        val sourceOptions = sources.map { source ->
-            com.wingedsheep.engine.core.ManaSourceOption(
-                entityId = source.entityId,
-                name = source.name,
-                producesColors = source.producesColors,
-                producesColorless = source.producesColorless,
-                requiresSacrifice = source.requiresSacrifice,
-                manaAmount = source.manaAmount,
-            )
-        }
+        val sourceOptions = sources.pickOptions()
         // A Phyrexian pip (Norn's Annex's {W/P}) may be paid with 2 life (CR 107.4f): suggest the
         // fewest life payments that leave the rest payable, and the sources for that rest.
         val suggestedLife = manaSolver.choosePhyrexianLifePayments(
@@ -556,13 +616,16 @@ internal class AttackPhaseManager(
             1 -> attackerNames.single()
             else -> attackerNames.dropLast(1).joinToString(", ") + " and " + attackerNames.last()
         }
+        val price = if (lifePayments.isEmpty()) manaCost.toString() else "$manaCost and ${lifePayments.values.sum()} life"
         val continuation = com.wingedsheep.engine.core.AttackTaxManaSelectionContinuation(
             attackingPlayer = attackingPlayer,
             attackers = attackers,
             manaCost = manaCost,
             availableSources = sourceOptions,
+            lifePayments = lifePayments,
             autoPaySuggestion = autoPaySuggestion,
             enlistments = enlistments,
+            tapPayments = tapPayments,
             rollback = rollback,
             bands = bands,
         )
@@ -571,7 +634,7 @@ internal class AttackPhaseManager(
                 com.wingedsheep.engine.core.SelectManaSourcesDecision(
                     id = decisionId,
                     playerId = attackingPlayer,
-                    prompt = "Pay $manaCost to attack with $attackerListing",
+                    prompt = "Pay $price to attack with $attackerListing",
                     context = com.wingedsheep.engine.core.DecisionContext(
                         sourceId = null,
                         sourceName = "Attack tax",
@@ -608,8 +671,9 @@ internal class AttackPhaseManager(
         val (payingAttacker, requirement) = costs.first()
         return pauseForNextAttackPermanentCost(
             state, attackingPlayer, attackers, payingAttacker, requirement.count,
+            fixedRequirement = requirement,
             remaining = costs.drop(1).map { (id, req) ->
-                com.wingedsheep.engine.core.PendingAttackPermanentCost(id, req.count)
+                com.wingedsheep.engine.core.PendingAttackPermanentCost(id, req.count, req)
             },
             bands = bands,
             carryEvents = carryEvents,
@@ -632,8 +696,9 @@ internal class AttackPhaseManager(
         remaining: List<com.wingedsheep.engine.core.PendingAttackPermanentCost>,
         bands: List<Set<EntityId>>,
         carryEvents: List<com.wingedsheep.engine.core.GameEvent>,
+        fixedRequirement: com.wingedsheep.sdk.scripting.CantAttackUnlessPermanentCost? = null,
     ): ExecutionResult {
-        val requirement = AttackPermanentCosts.requirementFor(state, payingAttacker, cardRegistry)
+        val requirement = fixedRequirement ?: AttackPermanentCosts.requirementFor(state, payingAttacker, cardRegistry, predicateEvaluator)
             ?.takeIf { payingAttacker in state.getBattlefield() }
         if (requirement == null) {
             val next = remaining.firstOrNull()
@@ -641,7 +706,7 @@ internal class AttackPhaseManager(
                     state, attackingPlayer, attackers, state.projectedState, carryEvents, bands
                 )
             return pauseForNextAttackPermanentCost(
-                state, attackingPlayer, attackers, next.attackerId, next.count, remaining.drop(1), bands, carryEvents
+                state, attackingPlayer, attackers, next.attackerId, next.count, remaining.drop(1), bands, carryEvents, next.requirement
             )
         }
         val options = AttackPermanentCosts.payableOptions(
@@ -654,6 +719,7 @@ internal class AttackPhaseManager(
             payingAttacker = payingAttacker,
             count = count,
             action = requirement.action,
+            requirement = requirement,
             remaining = remaining,
             bands = bands,
         )
@@ -816,11 +882,11 @@ internal class AttackPhaseManager(
         restriction: CantAttackUnlessCoAttacker,
         candidates: Collection<EntityId>
     ): Boolean {
-        val context = PredicateContext(controllerId = projected.getController(attackerId) ?: attackerId)
-        return candidates.any { otherId ->
+        val context = PredicateContext(sourceId = attackerId, controllerId = projected.getController(attackerId) ?: attackerId)
+        return candidates.count { otherId ->
             otherId != attackerId &&
                 predicateEvaluator.matches(state, projected, otherId, restriction.coAttackerFilter, context)
-        }
+        } >= restriction.minimum
     }
 
     /**
@@ -1205,6 +1271,18 @@ internal class AttackPhaseManager(
         val requiring = OpponentsMustAttackYouRequirement.requiringPlayers(
             state, cardRegistry, predicateEvaluator, attackingPlayer
         )
+        if (attackers.isEmpty() && OpponentsMustAttackYouRequirement.requiringPlayers(
+                state, cardRegistry, predicateEvaluator, attackingPlayer, anyDefender = true
+            ).isNotEmpty()) {
+            val candidates = getValidAttackers(state, attackingPlayer)
+            val taxed = attackersOnlyAtACost(state, attackingPlayer, candidates)
+            val coAttackers = coAttackerScan(state)
+            if (candidates.any { id ->
+                    id !in taxed && coAttackerRestrictions(state, id, coAttackers).all {
+                        coAttackerAvailable(state, projected, id, it, candidates - taxed)
+                    }
+                }) return "At least one creature must attack this combat"
+        }
         if (requiring.isEmpty()) return null
         val taunt = activeTaunt(state, attackingPlayer)
         val opponents = state.getOpponents(attackingPlayer)
@@ -1251,7 +1329,7 @@ internal class AttackPhaseManager(
         goadRules: GoadRules,
         coAttackers: List<CombatStaticScan.Entry<CantAttackUnlessCoAttacker>>,
     ): Boolean {
-        if (AttackPermanentCosts.requirementFor(state, attackerId, cardRegistry) != null) return false
+        if (AttackPermanentCosts.requirementFor(state, attackerId, cardRegistry, predicateEvaluator) != null) return false
         if (coAttackerRestrictions(state, attackerId, coAttackers).any {
                 !coAttackerAvailable(state, projected, attackerId, it, validAttackers)
             }) return false
@@ -1280,14 +1358,16 @@ internal class AttackPhaseManager(
     /**
      * Whether [attackerId] is required to attack this combat by a "must attack" static — either the
      * projected one (printed `MustAttack`: Valley Dasher, Grand Melee) or an entity-scoped
-     * `MustAttack` granted at runtime and stored in [GameState.grantedStaticAbilities] (Carnage's
+     * `MustAttack` granted at runtime and stored in `GameState.grantedStaticAbilities` (Carnage's
      * reanimated target: "attacks each combat if able"). Granted statics never reach projection, so
      * they must be consulted here at the point of use, alongside the projected value.
      */
     private fun mustAttackThisCombat(state: GameState, attackerId: EntityId): Boolean {
         if (state.projectedState.mustAttack(attackerId)) return true
-        return state.grantedStaticAbilities.any {
+        return state.projectedState.liveStaticGrants.any {
             it.entityId == attackerId && it.ability is MustAttack &&
+                it.ability.defender != MustAttackDefender.NotedPlayer &&
+                it.ability.defender != MustAttackDefender.OpponentWithMostLife &&
                 it.ability.defender != MustAttackDefender.EnchantedCreatureController &&
                 it.ability.filter.scope is Scope.Self
         }
@@ -1301,7 +1381,7 @@ internal class AttackPhaseManager(
      */
     private fun mustAttackAPlayer(state: GameState, attackerId: EntityId): Boolean {
         if (state.projectedState.mustAttackPlayer(attackerId)) return true
-        return state.grantedStaticAbilities.any {
+        return state.projectedState.liveStaticGrants.any {
             it.entityId == attackerId && it.ability is MustAttack &&
                 it.ability.defender == MustAttackDefender.APlayer && it.ability.filter.scope is Scope.Self
         }
@@ -1345,9 +1425,12 @@ internal class AttackPhaseManager(
         excused: Set<EntityId>
     ): String? {
         val validAttackers = getValidAttackers(state, attackingPlayer)
+        val joint = JointAttackRequirements(state, cardRegistry, predicateEvaluator)
 
         for (attackerId in validAttackers) {
-            if (!mustAttackThisCombat(state, attackerId)) continue
+            if (!mustAttackThisCombat(state, attackerId) &&
+                requiredToJoinAttack(state, attackingPlayer, attackerId, attackers, joint) == null
+            ) continue
 
             if (attackerId !in attackers.keys && attackerId !in excused) {
                 val cardName = state.getEntity(attackerId)?.get<CardComponent>()?.name ?: "Creature"
@@ -1356,6 +1439,26 @@ internal class AttackPhaseManager(
         }
 
         return null
+    }
+
+    /**
+     * The defender [attackerId] could freely attack beside [attackers] when a
+     * [JointAttackRequirements] binds it to them, or null when it isn't required to join.
+     */
+    private fun requiredToJoinAttack(
+        state: GameState,
+        attackingPlayer: EntityId,
+        attackerId: EntityId,
+        attackers: Map<EntityId, EntityId>,
+        joint: JointAttackRequirements,
+    ): EntityId? {
+        val projected = state.projectedState
+        if (attackerId in attackers || !joint.binds(attackerId, attackers.keys)) return null
+        if (LoneAttackers.of(state, attackers.keys + attackerId, cardRegistry, projected).isNotEmpty()) return null
+        return CombatDefenders.attackTargets(state, projected, attackingPlayer).firstOrNull { defender ->
+            attacksFreely(state, projected, attackingPlayer, attackerId, defender) &&
+                validateAttackerCountLimits(state, projected, attackers + (attackerId to defender)) == null
+        }
     }
 
     /**
@@ -1387,7 +1490,28 @@ internal class AttackPhaseManager(
     fun getMandatoryAttackers(state: GameState, attackingPlayer: EntityId): List<EntityId> {
         val required = requiredAttackers(state, attackingPlayer)
         if (required.isEmpty()) return emptyList()
-        return LoneAttackers.mandatory(required, LoneAttackers.of(state, required.keys, cardRegistry).toSet())
+        val mandatory = LoneAttackers.mandatory(required, LoneAttackers.of(state, required.keys, cardRegistry).toSet())
+        return mandatory + joiningMandatory(state, attackingPlayer, mandatory)
+    }
+
+    /** The creatures [mandatory] attackers drag along with them ([requiredToJoinAttack]). */
+    private fun joiningMandatory(
+        state: GameState,
+        attackingPlayer: EntityId,
+        mandatory: List<EntityId>,
+    ): List<EntityId> {
+        if (mandatory.isEmpty()) return emptyList()
+        val joint = JointAttackRequirements(state, cardRegistry, predicateEvaluator)
+        val projected = state.projectedState
+        val candidates = getValidAttackers(state, attackingPlayer).filter { it !in mandatory && joint.mayBind(it) }
+        if (candidates.isEmpty()) return emptyList()
+        val defenders = CombatDefenders.attackTargets(state, projected, attackingPlayer)
+        val declared = mandatory.mapNotNull { attacker ->
+            defenders.firstOrNull { attacksFreely(state, projected, attackingPlayer, attacker, it) }?.let { attacker to it }
+        }.toMap(linkedMapOf())
+        return candidates.filter { candidate ->
+            requiredToJoinAttack(state, attackingPlayer, candidate, declared, joint)?.also { declared[candidate] = it } != null
+        }
     }
 
     /**
@@ -1467,10 +1591,10 @@ internal class AttackPhaseManager(
         val projected = state.projectedState
         val defenders = CombatDefenders.attackTargets(state, projected, attackingPlayer)
         return candidates.filterTo(mutableSetOf()) { attackerId ->
-            if (AttackPermanentCosts.requirementFor(state, attackerId, cardRegistry) != null) return@filterTo true
+            if (AttackPermanentCosts.requirementFor(state, attackerId, cardRegistry, predicateEvaluator) != null) return@filterTo true
             val ctx = AttackCheckContext(state, projected, attackerId, attackingPlayer, cardRegistry)
             val legal = defenders.filter { defenderId -> attackDefenderRules.all { it.check(ctx, defenderId) == null } }
-            legal.isNotEmpty() && legal.none { calculateTotalAttackTax(state, mapOf(attackerId to it), projected).isEmpty() }
+            legal.isNotEmpty() && legal.none { CombatTaxes.attackCosts(state, cardRegistry, mapOf(attackerId to it), projected, predicateEvaluator).isEmpty() }
         }
     }
 
@@ -1487,10 +1611,10 @@ internal class AttackPhaseManager(
         attackerId: EntityId,
         defenderId: EntityId,
     ): Boolean {
-        if (AttackPermanentCosts.requirementFor(state, attackerId, cardRegistry) != null) return false
+        if (AttackPermanentCosts.requirementFor(state, attackerId, cardRegistry, predicateEvaluator) != null) return false
         val ctx = AttackCheckContext(state, projected, attackerId, attackingPlayer, cardRegistry)
         return attackDefenderRules.all { it.check(ctx, defenderId) == null } &&
-            calculateTotalAttackTax(state, mapOf(attackerId to defenderId), projected).isEmpty()
+            CombatTaxes.attackCosts(state, cardRegistry, mapOf(attackerId to defenderId), projected, predicateEvaluator).isEmpty()
     }
 
     // =========================================================================

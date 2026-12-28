@@ -8683,27 +8683,29 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "anyOf": [
-                                        {
-                                            "cardPredicates": [
-                                                "IsCreature"
-                                            ],
-                                            "statePredicates": [
-                                                "IsAttachedToBySource"
-                                            ]
-                                        },
-                                        {
-                                            "cardPredicates": [
-                                                "IsCreature",
-                                                {
-                                                    "type": "NameEquals",
-                                                    "name": "Vecna"
-                                                }
-                                            ],
-                                            "controllerPredicate": "ControlledByYou"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "anyOf": [
+                                            {
+                                                "cardPredicates": [
+                                                    "IsCreature"
+                                                ],
+                                                "statePredicates": [
+                                                    "IsAttachedToBySource"
+                                                ]
+                                            },
+                                            {
+                                                "cardPredicates": [
+                                                    "IsCreature",
+                                                    {
+                                                        "type": "NameEquals",
+                                                        "name": "Vecna"
+                                                    }
+                                                ],
+                                                "controllerPredicate": "ControlledByYou"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "gathered0"
@@ -8731,12 +8733,12 @@
                             "body": {
                                 "type": "ModifyStats",
                                 "powerModifier": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Hand"
                                 },
                                 "toughnessModifier": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Hand"
                                 },
@@ -8756,7 +8758,7 @@
                     "atom": {
                         "type": "AtomPayLife",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -10344,15 +10346,19 @@
                         {
                             "type": "DrawCards",
                             "count": {
-                                "type": "IfPositive",
-                                "amount": {
+                                "type": "Max",
+                                "left": {
+                                    "type": "Fixed",
+                                    "amount": 0
+                                },
+                                "right": {
                                     "type": "Subtract",
                                     "left": {
                                         "type": "Fixed",
                                         "amount": 3
                                     },
                                     "right": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Hand"
                                     }
@@ -10574,7 +10580,8 @@
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "gainsAbility": false
                 },
                 "VentureIntoTheDungeon"
             ]
@@ -12396,7 +12403,7 @@
                             "power": {
                                 "type": "Multiply",
                                 "amount": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Hand"
                                 },
@@ -12405,7 +12412,7 @@
                             "toughness": {
                                 "type": "Multiply",
                                 "amount": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Hand"
                                 },
@@ -13695,11 +13702,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -13707,32 +13715,6 @@
                         "baseFilter": "nonland permanent mv<=2 ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Portable Hole:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -16249,25 +16231,27 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        {
-                                            "type": "Or",
-                                            "predicates": [
-                                                "IsCreature",
-                                                "IsPlaneswalker"
-                                            ]
-                                        },
-                                        {
-                                            "type": "ManaValueAtMostDynamic",
-                                            "amount": {
-                                                "type": "VariableReference",
-                                                "variableName": "voids"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            {
+                                                "type": "Or",
+                                                "predicates": [
+                                                    "IsCreature",
+                                                    "IsPlaneswalker"
+                                                ]
+                                            },
+                                            {
+                                                "type": "ManaValueAtMostDynamic",
+                                                "amount": {
+                                                    "type": "VariableReference",
+                                                    "variableName": "voids"
+                                                }
                                             }
-                                        }
-                                    ]
-                                },
-                                "excludeSelf": true
+                                        ]
+                                    },
+                                    "excludeSelf": true
+                                }
                             },
                             "storeAs": "gathered2"
                         },
@@ -17649,7 +17633,7 @@
                             "modifier": {
                                 "type": "Multiply",
                                 "amount": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Hand"
                                 },
@@ -18165,7 +18149,10 @@
                         "EmitLibrarySearchedEvent"
                     ]
                 },
-                "interveningIf": "WasCast",
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                },
                 "descriptionOverride": "When Tiamat enters, if you cast it, search your library for up to five Dragon cards not named Tiamat that each have different names, reveal them, put them into your hand, then shuffle."
             }
         ]

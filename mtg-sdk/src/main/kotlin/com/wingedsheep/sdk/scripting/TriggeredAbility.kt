@@ -8,6 +8,7 @@ import com.wingedsheep.sdk.scripting.targets.TargetChooser
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import kotlinx.serialization.Serializable
 
 /**
@@ -175,8 +176,27 @@ data class TriggeredAbility(
      * backup ability too (CR 707.2 — the copy copies the ability's text).
      */
     val isBackup: Boolean = false,
+    /**
+     * "This ability still resolves if its target becomes illegal" (Gilded Drake): an exception to
+     * CR 608.2b, under which an ability all of whose targets are illegal doesn't resolve. The
+     * illegal target is still not affected, so a part of [effect] that reads it does nothing.
+     */
+    val resolvesWithIllegalTargets: Boolean = false,
+    /**
+     * The player this ability targets is remembered for the linked ability printed beside it
+     * (CR 607.1), which names them as
+     * [com.wingedsheep.sdk.scripting.references.Player.TargetedByLinkedAbility]: "When this creature
+     * enters, target player loses 6 life. When this creature leaves the battlefield, **that player**
+     * gains 6 life" (Laquatus's Champion). They are remembered from the moment the ability goes on
+     * the stack, so it needn't resolve.
+     */
+    val linksTargetedPlayer: Boolean = false,
     /** Optional human-readable description that overrides the auto-generated one. */
-    val descriptionOverride: String? = null
+    val descriptionOverride: String? = null,
+    /** Keyword represented by this ability, independent of the permanent's other keywords. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val keyword: com.wingedsheep.sdk.core.Keyword? = null
 ) : TextReplaceable<TriggeredAbility> {
     init {
         require(triggersPerTurn == null || triggersPerTurn >= 2) {
@@ -189,6 +209,20 @@ data class TriggeredAbility(
         // beside other targets the controller would silently pick it instead.
         require(allTargetRequirements.none { it.chooser == TargetChooser.Random } || allTargetRequirements.size == 1) {
             "A TargetChooser.Random target must be the triggered ability's only target requirement"
+        }
+        // One decision covers all of a trigger's targets, and a mode's targets are always asked of the
+        // controller: in either place the controller would silently make the opponent's choice.
+        val modeTargets = (effect as? com.wingedsheep.sdk.scripting.effects.ModalEffect)
+            ?.modes?.flatMap { it.targetRequirements }.orEmpty()
+        require((allTargetRequirements + modeTargets).none { it.chooser == TargetChooser.OpponentControllingFirstTarget }) {
+            "Choosing through an earlier target's controller requires spell or activated ability announcement"
+        }
+        require(modeTargets.none { it.chooser == TargetChooser.ControllingOpponent } &&
+            (allTargetRequirements.none { it.chooser == TargetChooser.ControllingOpponent } || allTargetRequirements.size == 1)) {
+            "A TargetChooser.ControllingOpponent target must be a triggered ability's only target, and never on a mode"
+        }
+        require(!linksTargetedPlayer || (allTargetRequirements + modeTargets).isNotEmpty()) {
+            "linksTargetedPlayer remembers the player this ability targets, so it needs a target"
         }
     }
 
@@ -247,17 +281,12 @@ data class TriggeredAbility(
         val newTrigger = trigger.applyTextReplacement(replacer)
         val newEffect = effect.applyTextReplacement(replacer)
         val newTargetReq = targetRequirement?.applyTextReplacement(replacer)
-        var addlChanged = false
-        val newAddlTargetReqs = additionalTargetRequirements.map {
-            val n = it.applyTextReplacement(replacer)
-            if (n !== it) addlChanged = true
-            n
-        }
+        val newAddlTargetReqs = additionalTargetRequirements.applyTextReplacement(replacer)
         val newElseEffect = elseEffect?.applyTextReplacement(replacer)
         val newInterveningIf = interveningIf?.applyTextReplacement(replacer)
         val newRestriction = triggerRestriction?.applyTextReplacement(replacer)
         return if (newTrigger !== trigger || newEffect !== effect ||
-                   newTargetReq !== targetRequirement || addlChanged ||
+                   newTargetReq !== targetRequirement || newAddlTargetReqs !== additionalTargetRequirements ||
                    newElseEffect !== elseEffect || newInterveningIf !== interveningIf ||
                    newRestriction !== triggerRestriction)
             copy(trigger = newTrigger, effect = newEffect,
@@ -289,6 +318,8 @@ data class TriggeredAbility(
             effectOncePerTurn: Boolean = false,
             triggersOnce: Boolean = false,
             isBackup: Boolean = false,
+            resolvesWithIllegalTargets: Boolean = false,
+            linksTargetedPlayer: Boolean = false,
             descriptionOverride: String? = null,
             id: AbilityId = AbilityId.next(),
         ): TriggeredAbility =
@@ -309,6 +340,8 @@ data class TriggeredAbility(
                 effectOncePerTurn = effectOncePerTurn,
                 triggersOnce = triggersOnce,
                 isBackup = isBackup,
+                resolvesWithIllegalTargets = resolvesWithIllegalTargets,
+                linksTargetedPlayer = linksTargetedPlayer,
                 descriptionOverride = descriptionOverride
             )
 
@@ -331,6 +364,8 @@ data class TriggeredAbility(
             effectOncePerTurn: Boolean = false,
             triggersOnce: Boolean = false,
             isBackup: Boolean = false,
+            resolvesWithIllegalTargets: Boolean = false,
+            linksTargetedPlayer: Boolean = false,
             descriptionOverride: String? = null,
             id: AbilityId = AbilityId.next(),
         ): TriggeredAbility = create(
@@ -349,6 +384,8 @@ data class TriggeredAbility(
             effectOncePerTurn = effectOncePerTurn,
             triggersOnce = triggersOnce,
             isBackup = isBackup,
+            resolvesWithIllegalTargets = resolvesWithIllegalTargets,
+            linksTargetedPlayer = linksTargetedPlayer,
             descriptionOverride = descriptionOverride,
             id = id,
         )

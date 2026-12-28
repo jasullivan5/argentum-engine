@@ -26,6 +26,7 @@ import com.wingedsheep.engine.core.DamageAssignmentResponse
 import com.wingedsheep.engine.core.DecisionResponse
 import com.wingedsheep.engine.core.DistributeDecision
 import com.wingedsheep.engine.core.DistributionResponse
+import com.wingedsheep.engine.core.LethalDamageTally
 import com.wingedsheep.engine.core.ModesChosenResponse
 import com.wingedsheep.engine.core.NumberChosenResponse
 import com.wingedsheep.engine.core.OptionChosenResponse
@@ -87,7 +88,7 @@ object DecisionValidators {
             is CombatResolutionDecision -> validateCombatResolution(decision, response)
             is SearchLibraryDecision -> validateLibrarySearch(decision, response)
             is ReorderLibraryDecision -> validateLibraryReorder(decision, response)
-            is SelectManaSourcesDecision -> validateManaSourcesSelection(response)
+            is SelectManaSourcesDecision -> validateManaSourcesSelection(decision, response)
             is BatchYesNoDecision -> validateBatchYesNo(response)
         }
     }
@@ -95,17 +96,21 @@ object DecisionValidators {
     /**
      * Validate a [CombatResolutionResponse] against its [CombatResolutionDecision].
      *
-     * Geometric checks only (the resumer enforces per-edge ownership by filtering to the current
-     * chooser's [DamageEdge.editableBy], so this stays submitter-agnostic):
+     * Checked on what the resumer will keep: the chooser's own edges ([DamageEdge.editableBy]) as
+     * submitted, and every other edge, or one left out, at the amount already on the board.
      * - Each submitted amount lies in `[0, maximum]` for its edge.
-     * - Per source, the total assigned across its edges doesn't exceed its power.
+     * - Each source the chooser assigns for assigns all its damage (CR 510.1a, c–e): the total
+     *   across its edges is its `maximum`. Every edge leads to something it can be assigned to, and a
+     *   source with nothing left to assign to, or no damage to assign, has none.
      * - No damage-assignment order: CR 510.1c/d let a creature blocked by (or blocking) two or more
      *   creatures divide its combat damage "as its controller chooses among them" — the old
      *   lethal-in-order requirement was removed from the rules, so leaving several blockers below
      *   lethal is legal (e.g. 1 + 1 from a 2/2 onto two 3/3s).
-     * - CR 702.19b trample lethal-first: a trample drain may carry damage only once every blocker
-     *   the trampling attacker assigns to is at lethal (aggregated across the step). Banding never
-     *   relaxes it.
+     * - CR 702.19b trample lethal-first: the chooser's trample drain may carry damage only once every
+     *   blocker the trampling attacker assigns to is assigned lethal damage, counting what the step's
+     *   other sources assign to it, one with deathtouch included ([LethalDamageTally]), but
+     *   not what a later chooser has yet to divide ([CombatResolutionDecision.undecidedSourceIds]). Another player's drain was, or will be,
+     *   judged on their own answer. Banding never relaxes it.
      */
     private fun validateCombatResolution(
         decision: CombatResolutionDecision,
@@ -124,32 +129,52 @@ object DecisionValidators {
             if (entry.amount > edge.maximum) return "Edge $edgeId: amount ${entry.amount} exceeds maximum ${edge.maximum}"
         }
 
-        fun amountOf(edge: DamageEdge): Int = submitted[edge.id]?.amount ?: edge.amount
+        fun amountOf(edge: DamageEdge): Int =
+            submitted[edge.id]?.amount?.takeIf { edge.editableBy == decision.playerId } ?: edge.amount
 
-        // Per-source budget — every edge from a source caps at that source's power (its `maximum`).
-        val edgesBySource = decision.edges.groupBy { it.sourceId }
-        for ((sourceId, sourceEdges) in edgesBySource) {
-            val total = sourceEdges.sumOf { amountOf(it) }
-            val power = sourceEdges.maxOf { it.maximum }
+        // Per-source budget — every edge from a source caps at the damage it assigns (its `maximum`).
+        val totals = decision.edges.filter { it.editableBy == decision.playerId }.groupBy { it.sourceId }
+            .mapValues { (_, sourceEdges) -> sourceEdges.sumOf { amountOf(it) } to sourceEdges.maxOf { it.maximum } }
+        for ((sourceId, budget) in totals) {
+            val (total, power) = budget
             if (total > power) return "Source $sourceId: damage total $total exceeds available power $power"
         }
 
         // CR 702.19b trample lethal-first.
-        val damageToBlocker = mutableMapOf<EntityId, Int>()
+        val tally = decision.lethalTally()
         for (edge in decision.edges) {
-            if (edge.direction != DamageEdgeDirection.ATTACKER_TO_BLOCKER) continue
-            damageToBlocker.merge(edge.targetId, amountOf(edge), Int::plus)
+            if (edge.direction != DamageEdgeDirection.ATTACKER_TO_BLOCKER || edge.sourceId in decision.undecidedSourceIds) continue
+            tally.assign(edge.sourceId, edge.targetId, amountOf(edge))
         }
         for (drain in decision.edges) {
-            if (!drain.isTrampleDrain) continue
+            if (!drain.isTrampleDrain || drain.editableBy != decision.playerId) continue
             if (amountOf(drain) <= 0) continue
+            // CR 702.19c counts damage assigned simultaneously by other attackers too.
+            if (drain.direction == DamageEdgeDirection.ATTACKER_TO_PLAYER) {
+                val walker = decision.attackers.find { it.id == drain.sourceId }?.attackedDefenderId
+                    ?.takeIf { id -> decision.defenders.any {
+                        it.id == id && it.kind == com.wingedsheep.engine.core.ResolutionTargetKind.PLANESWALKER
+                    } }
+                if (walker != null) {
+                    val loyalty = decision.defenders.find { it.id == walker }?.lifeOrLoyaltyOrDefense ?: 0
+                    val assigned = decision.edges.filter {
+                        it.targetId == walker && it.sourceId !in decision.undecidedSourceIds
+                    }.sumOf { amountOf(it) }
+                    if (assigned < loyalty) return "Assign at least $loyalty damage to the planeswalker first"
+                }
+            }
             for (blockerEdge in decision.edges) {
                 if (blockerEdge.sourceId != drain.sourceId) continue
                 if (blockerEdge.direction != DamageEdgeDirection.ATTACKER_TO_BLOCKER) continue
-                if ((damageToBlocker[blockerEdge.targetId] ?: 0) < blockerEdge.lethal) {
+                if (!tally.isLethal(blockerEdge.targetId)) {
                     return "Trample drain ${drain.id}: preceding blocker not at lethal"
                 }
             }
+        }
+
+        for ((sourceId, budget) in totals) {
+            val (total, power) = budget
+            if (total < power) return "Source $sourceId: assigns $total of its $power combat damage"
         }
 
         return null
@@ -224,7 +249,7 @@ object DecisionValidators {
             ) return "Targets for requirement $reqIndex must be selected from one compatible group"
             if (req.exclusiveGroups != null && selectedIds.any { id ->
                 req.exclusiveGroups.any { group -> id in group && selectedIds.count { it in group } > 1 }
-            }) return "Targets for requirement $reqIndex must come from different owner groups"
+            }) return "Targets for requirement $reqIndex must each come from a different group, as the ability says"
             // "... from a single graveyard" — every chosen card target must share an owner.
             if (req.sameOwner && selectedIds.size > 1 && state != null) {
                 val owners = selectedIds.mapNotNull { id ->
@@ -318,6 +343,14 @@ object DecisionValidators {
         if (response.selectedCards.size > decision.maxSelections) {
             return "Too many cards selected: maximum is ${decision.maxSelections}"
         }
+        // Selection groups ("reveal two cards that share a color"): some one group must hold every
+        // pick. A multicolored card sits in several groups, so every group is checked.
+        val groups = decision.selectionGroups
+        if (groups != null && response.selectedCards.isNotEmpty() &&
+            groups.none { group -> response.selectedCards.all { it in group } }
+        ) {
+            return "Invalid selection: the chosen cards must all come from one group"
+        }
         // "... with total mana value N or greater" — collect evidence N (CR 701.59a). Unlike the
         // `maxTotalManaValue` cap, an under-total selection can't be trimmed into legality, so it
         // is rejected outright: there is no correct way to complete an insufficient payment, and
@@ -334,6 +367,24 @@ object DecisionValidators {
             if (totalManaValue < manaFloor) {
                 return "Selected cards total mana value $totalManaValue, need at least $manaFloor"
             }
+        }
+        // A mandatory pick for each distinct power cannot lose a duplicate during normalization.
+        if (decision.onePerPower && decision.minSelections > 0 && state != null &&
+            !com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality.isDistinct(
+                state, response.selectedCards, com.wingedsheep.sdk.scripting.values.CardNumericProperty.POWER
+            )
+        ) return "Choose creatures with different powers"
+        val typeFloor = decision.minDistinctCardTypes?.takeIf { response.selectedCards.isNotEmpty() }
+        if (typeFloor != null && state != null) {
+            val types = response.selectedCards.flatMapTo(mutableSetOf()) {
+                state.getEntity(it)?.get<CardComponent>()?.typeLine?.cardTypes.orEmpty()
+            }
+            if (types.size < typeFloor) return "Choose cards with at least $typeFloor card types among them"
+        }
+        val powerFloor = decision.minTotalPower?.takeIf { response.selectedCards.isNotEmpty() }
+        if (powerFloor != null && state != null) {
+            val totalPower = response.selectedCards.distinct().sumOf { state.projectedState.getPower(it) ?: 0 }
+            if (totalPower < powerFloor) return "Selected creatures total power $totalPower, need at least $powerFloor"
         }
         val unmetConditionalMinimums = decision.conditionalMinimums.filter {
             response.selectedCards.size < it.requiredSelections
@@ -669,9 +720,15 @@ object DecisionValidators {
         return null
     }
 
-    private fun validateManaSourcesSelection(response: DecisionResponse): String? {
+    private fun validateManaSourcesSelection(decision: SelectManaSourcesDecision, response: DecisionResponse): String? {
         if (response !is ManaSourcesSelectedResponse) {
             return "Expected mana sources selected response"
+        }
+        if (!response.autoPay && !response.declined && response.selectedSources.isNotEmpty()) {
+            val offered = decision.availableSources.mapTo(mutableSetOf()) { it.entityId }
+            if (response.selectedSources.any { !offered.remove(it) }) {
+                return "Select each available source at most once. Activate other mana abilities directly."
+            }
         }
         return null
     }

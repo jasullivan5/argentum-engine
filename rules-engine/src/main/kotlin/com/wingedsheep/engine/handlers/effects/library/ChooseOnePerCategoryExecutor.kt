@@ -8,6 +8,7 @@ import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
+import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
@@ -66,7 +67,8 @@ class ChooseOnePerCategoryExecutor(
             state = state,
             effect = effect,
             storedCollections = collections,
-            pendingPlayers = choosersInApnapOrder(state, pool),
+            pendingPlayers = effect.chooser?.let { listOfNotNull(TargetResolutionUtils.resolvePlayerRef(it, context, state)) }
+                ?: choosersInApnapOrder(state, pool),
             startCategory = 0,
             picks = emptyList(),
             sourceId = context.sourceId,
@@ -97,7 +99,10 @@ class ChooseOnePerCategoryExecutor(
         for ((offset, playerId) in pendingPlayers.withIndex()) {
             val firstCategory = if (offset == 0) startCategory else 0
             for (categoryIndex in firstCategory until effect.categories.size) {
-                val candidates = if (effect.distinctPicks) {
+                val candidates = if (effect.distinctPicks && effect.optional) {
+                    // Nobody has to maximise picks they may decline.
+                    candidatesFor(state, pool, playerId, effect, categoryIndex, sourceId).filter { it !in accumulated }
+                } else if (effect.distinctPicks) {
                     allowedDistinct(state, pool, playerId, effect, categoryIndex, accumulated, sourceId)
                 } else {
                     candidatesFor(state, pool, playerId, effect, categoryIndex, sourceId)
@@ -107,7 +112,7 @@ class ChooseOnePerCategoryExecutor(
                 // forced, so don't ask.
                 if (candidates.all { it in accumulated }) continue
 
-                if (candidates.size == 1) {
+                if (candidates.size == 1 && !effect.optional) {
                     accumulated += candidates
                     continue
                 }
@@ -160,7 +165,7 @@ class ChooseOnePerCategoryExecutor(
         val projected = state.projectedState
         val predicateContext = PredicateContext(controllerId = playerId, sourceId = sourceId)
         return pool.filter { id ->
-            controllerOf(state, id) == playerId &&
+            (effect.chooser != null || controllerOf(state, id) == playerId) &&
                 predicateEvaluator.matches(state, projected, id, category, predicateContext)
         }
     }
@@ -217,6 +222,7 @@ class ChooseOnePerCategoryExecutor(
     private fun controllerOf(state: GameState, entityId: EntityId): EntityId? =
         state.projectedState.getController(entityId)
             ?: state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
+            ?: state.getEntity(entityId)?.get<CardComponent>()?.ownerId
 
     private fun pauseForChoice(
         state: GameState,
@@ -231,12 +237,7 @@ class ChooseOnePerCategoryExecutor(
         objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment()
     ): EffectResult {
         val sourceName = sourceId?.let { state.getEntity(it)?.get<CardComponent>()?.name }
-        val noun = effect.categories[categoryIndex].description
-        val article = if (noun.firstOrNull()?.lowercaseChar() in setOf('a', 'e', 'i', 'o', 'u')) {
-            "an"
-        } else {
-            "a"
-        }
+        val category = effect.categories[categoryIndex]
 
         val continuation = ChooseOnePerCategoryContinuation(
             effect = effect,
@@ -254,15 +255,15 @@ class ChooseOnePerCategoryExecutor(
             playerId = playerId,
             sourceId = sourceId,
             sourceName = sourceName,
-            prompt = "Choose $article $noun to ${effect.purpose.verb}",
+            prompt = (if (effect.optional) "Choose up to one " else "Choose ${category.indefiniteArticle} ") +
+                "${category.description} to ${effect.purpose.verb}",
             options = candidates,
-            minSelections = 1,
+            minSelections = if (effect.optional) 0 else 1,
             maxSelections = 1,
             ordered = false,
             phase = DecisionPhase.RESOLUTION,
-            // On-battlefield selection: the chooser is picking among permanents already in play,
-            // where counters, auras and duplicates matter (see the UX rules in AGENTS.md).
-            useTargetingUI = true,
+            // Revealed library cards need the card picker, permanents use the battlefield.
+            useTargetingUI = candidates.all { it in state.getBattlefield() },
             answer = continuation
         )
 

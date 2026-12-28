@@ -2228,7 +2228,7 @@
                         {
                             "type": "LoseLife",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
@@ -3078,7 +3078,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "WHITE"
+                                "color": "WHITE",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -3090,7 +3091,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "BLUE"
+                                "color": "BLUE",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -3102,7 +3104,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "BLACK"
+                                "color": "BLACK",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -3114,7 +3117,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "RED"
+                                "color": "RED",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -3126,7 +3130,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "GREEN"
+                                "color": "GREEN",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -3940,7 +3945,7 @@
                                         {
                                             "type": "ManaValueAtMostDynamic",
                                             "amount": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "Candidate",
                                                 "zone": "Graveyard"
                                             }
@@ -3974,7 +3979,7 @@
                                         {
                                             "type": "ManaValueAtMostDynamic",
                                             "amount": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "Candidate",
                                                 "zone": "Graveyard"
                                             }
@@ -5360,7 +5365,12 @@
                     "tokenType": "Food",
                     "count": 3
                 },
-                "interveningIf": "WasCastFromHand"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "zone": "Hand",
+                    "caster": "You",
+                    "zoneOwner": "You"
+                }
             }
         ],
         "activatedAbilities": [
@@ -5601,7 +5611,7 @@
             "powerModifier": {
                 "type": "Multiply",
                 "amount": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard"
                 },
@@ -5610,7 +5620,7 @@
             "toughnessModifier": {
                 "type": "Multiply",
                 "amount": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard"
                 },
@@ -6029,7 +6039,7 @@
                                 "source": {
                                     "type": "TopOfLibrary",
                                     "count": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Hand"
                                     },
@@ -7266,11 +7276,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -7278,32 +7289,6 @@
                         "baseFilter": "creature mv<=3 ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Glass Casket:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -7902,7 +7887,10 @@
                         },
                         {
                             "type": "Compare",
-                            "left": "YourLifeTotal",
+                            "left": {
+                                "type": "LifeTotal",
+                                "player": "You"
+                            },
                             "operator": "GTE",
                             "right": {
                                 "type": "StartingLifeTotal",
@@ -8058,7 +8046,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "WHITE"
+                                "color": "WHITE",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -8070,7 +8059,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "BLUE"
+                                "color": "BLUE",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -8082,7 +8072,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "BLACK"
+                                "color": "BLACK",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -8094,7 +8085,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "RED"
+                                "color": "RED",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -8106,7 +8098,8 @@
                             "type": "Compare",
                             "left": {
                                 "type": "ManaOfColorSpent",
-                                "color": "GREEN"
+                                "color": "GREEN",
+                                "fixedColor": true
                             },
                             "operator": "GTE",
                             "right": {
@@ -8655,14 +8648,18 @@
                                     "amount": 1
                                 },
                                 "right": {
-                                    "type": "IfPositive",
-                                    "amount": {
+                                    "type": "Max",
+                                    "left": {
+                                        "type": "Fixed",
+                                        "amount": 0
+                                    },
+                                    "right": {
                                         "type": "Subtract",
                                         "left": {
                                             "type": "GreatestAmongPlayers",
                                             "players": "EachOpponent",
                                             "inner": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "You",
                                                 "zone": "Graveyard"
                                             }
@@ -8867,7 +8864,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -12890,7 +12895,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -13671,14 +13684,16 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        {
-                                            "type": "NotSubtype",
-                                            "subtype": "Giant"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "NotSubtype",
+                                                "subtype": "Giant"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -13722,7 +13737,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "DefendingPlayer",
                         "zone": "Hand"
                     },
@@ -13900,17 +13915,19 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": {
-                                            "cardPredicates": [
-                                                "IsCreature",
-                                                {
-                                                    "type": "NotSubtype",
-                                                    "subtype": "Human"
-                                                }
-                                            ],
-                                            "statePredicates": [
-                                                "IsUntapped"
-                                            ]
+                                        "group": {
+                                            "baseFilter": {
+                                                "cardPredicates": [
+                                                    "IsCreature",
+                                                    {
+                                                        "type": "NotSubtype",
+                                                        "subtype": "Human"
+                                                    }
+                                                ],
+                                                "statePredicates": [
+                                                    "IsUntapped"
+                                                ]
+                                            }
                                         },
                                         "player": "You"
                                     },
@@ -14304,13 +14321,13 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "DefendingPlayer",
                         "zone": "Hand"
                     },
                     "operator": "GT",
                     "right": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     }
@@ -16008,7 +16025,8 @@
                                             "amount": 1
                                         }
                                     },
-                                    "storeSelected": "discarded"
+                                    "storeSelected": "discarded",
+                                    "randomDiscard": true
                                 },
                                 {
                                     "type": "MoveCollection",
@@ -16153,18 +16171,16 @@
                         {
                             "type": "GainLife",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateBattlefield",
                                 "player": "You",
-                                "zone": "Battlefield",
                                 "filter": "permanent Knight"
                             }
                         },
                         {
                             "type": "LoseLife",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateBattlefield",
                                 "player": "You",
-                                "zone": "Battlefield",
                                 "filter": "permanent Knight"
                             },
                             "target": {
@@ -16211,11 +16227,15 @@
                                 "amount": 1
                             },
                             "right": {
-                                "type": "IfPositive",
-                                "amount": {
+                                "type": "Max",
+                                "left": {
+                                    "type": "Fixed",
+                                    "amount": 0
+                                },
+                                "right": {
                                     "type": "Subtract",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "ControllerOfAffectedEntity",
                                         "zone": "Graveyard"
                                     },
@@ -17198,7 +17218,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Hand"
             }
@@ -17278,16 +17298,24 @@
                 "effect": {
                     "type": "ModifyStats",
                     "powerModifier": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "EntityProperty",
                             "entity": "Self",
                             "numericProperty": "Power"
                         }
                     },
                     "toughnessModifier": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "EntityProperty",
                             "entity": "Self",
                             "numericProperty": "Power"
@@ -18391,7 +18419,7 @@
                                 "reflexiveEffect": {
                                     "type": "DealDamage",
                                     "amount": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Hand"
                                     },
@@ -19355,7 +19383,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -19686,9 +19714,11 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "creature",
-                                            "player": "You",
-                                            "excludeSelf": true
+                                            "group": {
+                                                "baseFilter": "creature",
+                                                "excludeSelf": true
+                                            },
+                                            "player": "You"
                                         },
                                         "storeAs": "gathered0"
                                     },
@@ -19792,7 +19822,15 @@
                     "type": "TargetObject",
                     "optional": true,
                     "filter": {
-                        "baseFilter": "creature ctrl:opponent"
+                        "baseFilter": {
+                            "cardPredicates": [
+                                "IsCreature"
+                            ],
+                            "controllerPredicate": {
+                                "type": "ControllerNot",
+                                "predicate": "ControlledByYou"
+                            }
+                        }
                     },
                     "id": "t0"
                 },

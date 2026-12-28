@@ -1145,7 +1145,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
@@ -3905,11 +3905,11 @@
                                                         },
                                                         "filter": "nonland"
                                                     },
-                                                    "storeAs": "chosenCardCandidates"
+                                                    "storeAs": "gathered0"
                                                 },
                                                 {
                                                     "type": "SelectFromCollection",
-                                                    "from": "chosenCardCandidates",
+                                                    "from": "gathered0",
                                                     "selection": {
                                                         "type": "ChooseExactly",
                                                         "count": {
@@ -3917,21 +3917,16 @@
                                                             "amount": 1
                                                         }
                                                     },
-                                                    "storeSelected": "chosenCard",
+                                                    "storeSelected": "selected1",
                                                     "prompt": "Choose a nonland card to exile"
                                                 },
                                                 {
-                                                    "type": "MoveCollection",
-                                                    "from": "chosenCard",
-                                                    "destination": {
-                                                        "type": "ToZone",
-                                                        "zone": "Exile",
-                                                        "player": {
-                                                            "type": "BoundVariable",
-                                                            "name": "t0"
-                                                        }
+                                                    "type": "MoveUntilSourceLeaves",
+                                                    "target": {
+                                                        "type": "PipelineTarget",
+                                                        "collectionName": "selected1"
                                                     },
-                                                    "linkToSource": true
+                                                    "destination": "Exile"
                                                 }
                                             ]
                                         }
@@ -3939,11 +3934,12 @@
                                     {
                                         "label": "Exile the chosen creature",
                                         "effect": {
-                                            "type": "ExileUntilLeaves",
+                                            "type": "MoveUntilSourceLeaves",
                                             "target": {
                                                 "type": "BoundVariable",
                                                 "name": "t1"
-                                            }
+                                            },
+                                            "destination": "Exile"
                                         }
                                     }
                                 ]
@@ -3966,30 +3962,6 @@
                     }
                 ],
                 "descriptionOverride": "When Cloak and Dagger enter, choose target opponent and up to one target creature they control. They reveal their hand. You may exile a nonland card from their hand or the chosen creature until Cloak and Dagger leave the battlefield."
-            },
-            {
-                "id": "Cloak and Dagger, Entwined:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return_origin"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return_origin",
-                            "destination": "ToZoneExiledFrom",
-                            "underOwnersControl": true
-                        }
-                    ]
-                },
-                "descriptionOverride": "When Cloak and Dagger leave the battlefield, return the exiled card to the zone it was exiled from."
             }
         ]
     },
@@ -7151,7 +7123,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
@@ -7241,7 +7213,7 @@
                         "type": "PlayerRef",
                         "player": "EachOpponent"
                     },
-                    "damageSource": "EquippedCreature"
+                    "damageSource": "TriggeringEntity"
                 }
             }
         ],
@@ -8738,15 +8710,13 @@
                             "ARTIFACT"
                         ],
                         "dynamicPower": {
-                            "type": "Count",
+                            "type": "AggregateBattlefield",
                             "player": "You",
-                            "zone": "Battlefield",
                             "filter": "artifact"
                         },
                         "dynamicToughness": {
-                            "type": "Count",
+                            "type": "AggregateBattlefield",
                             "player": "You",
-                            "zone": "Battlefield",
                             "filter": "artifact"
                         }
                     }
@@ -9652,7 +9622,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -9906,7 +9876,7 @@
                                         "amount": 1
                                     },
                                     "right": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Graveyard",
                                         "filter": "creature"
@@ -11068,11 +11038,13 @@
                                         "predicates": [
                                             {
                                                 "type": "HasColor",
-                                                "color": "RED"
+                                                "color": "RED",
+                                                "fixedColor": true
                                             },
                                             {
                                                 "type": "HasColor",
-                                                "color": "WHITE"
+                                                "color": "WHITE",
+                                                "fixedColor": true
                                             }
                                         ]
                                     }
@@ -11509,11 +11481,20 @@
                                 "destination": {
                                     "type": "ToZone",
                                     "zone": "Exile"
+                                },
+                                "storeMovedAs": "moved1",
+                                "filter": {
+                                    "statePredicates": [
+                                        {
+                                            "type": "InZone",
+                                            "zone": "Graveyard"
+                                        }
+                                    ]
                                 }
                             },
                             {
                                 "type": "GrantMayPlayFromExile",
-                                "from": "gathered0",
+                                "from": "moved1",
                                 "expiry": {
                                     "type": "UntilControllerStep",
                                     "step": "CLEANUP",
@@ -11581,7 +11562,7 @@
                             "type": "SetBaseStats",
                             "target": "Self",
                             "power": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
@@ -12060,45 +12041,55 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "GatherCards",
-                                        "source": {
-                                            "type": "FromZone",
-                                            "zone": "Hand"
-                                        },
-                                        "storeAs": "hand"
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "ForEach",
+                                    "space": {
+                                        "type": "IterationSpace.Players",
+                                        "players": "EachOpponent"
                                     },
-                                    {
-                                        "type": "SelectFromCollection",
-                                        "from": "hand",
-                                        "selection": {
-                                            "type": "ChooseExactly",
-                                            "count": {
-                                                "type": "Fixed",
-                                                "amount": 1
+                                    "body": {
+                                        "type": "Composite",
+                                        "effects": [
+                                            {
+                                                "type": "GatherCards",
+                                                "source": {
+                                                    "type": "FromZone",
+                                                    "zone": "Hand"
+                                                },
+                                                "storeAs": "gathered1"
+                                            },
+                                            {
+                                                "type": "SelectFromCollection",
+                                                "from": "gathered1",
+                                                "selection": {
+                                                    "type": "ChooseExactly",
+                                                    "count": {
+                                                        "type": "Fixed",
+                                                        "amount": 1
+                                                    }
+                                                },
+                                                "storeSelected": "selected2",
+                                                "prompt": "Choose a card to discard"
                                             }
-                                        },
-                                        "storeSelected": "discarded"
+                                        ]
                                     },
-                                    {
-                                        "type": "MoveCollection",
-                                        "from": "discarded",
-                                        "destination": {
-                                            "type": "ToZone",
-                                            "zone": "Graveyard"
-                                        },
-                                        "moveType": "Discard"
+                                    "collectCollections": {
+                                        "selected2": "collected3"
                                     }
-                                ]
-                            }
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "collected3",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard"
+                                    },
+                                    "moveType": "Discard"
+                                }
+                            ],
+                            "descriptionOverride": "Each opponent discards a card"
                         },
                         {
                             "type": "AddCounters",
@@ -12810,7 +12801,7 @@
                     "condition": {
                         "type": "Compare",
                         "left": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "creature"
@@ -14437,7 +14428,7 @@
                     "effects": [
                         {
                             "type": "TapUntap",
-                            "target": "EquippedCreature",
+                            "target": "TriggeringEntity",
                             "tap": false
                         },
                         {
@@ -14628,11 +14619,12 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "ExileUntilLeaves",
+                            "type": "MoveUntilSourceLeaves",
                             "target": {
                                 "type": "BoundVariable",
                                 "name": "t0"
-                            }
+                            },
+                            "destination": "Exile"
                         },
                         {
                             "type": "BecomeCopyOfLinkedExile",
@@ -14657,32 +14649,6 @@
                         }
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Secret Invasion:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ],
@@ -15920,11 +15886,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -15934,32 +15901,6 @@
                     "id": "t0"
                 },
                 "descriptionOverride": "When this enchantment enters, exile target tapped creature an opponent controls until this enchantment leaves the battlefield."
-            },
-            {
-                "id": "Super Villain Lockup:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
             }
         ]
     },
@@ -16936,7 +16877,7 @@
                     "space": "IterationSpace.Targets",
                     "body": {
                         "type": "AttachTargetEquipmentToCreature",
-                        "creatureTarget": "EnchantedCreature"
+                        "creatureTarget": "TriggeringEntity"
                     }
                 },
                 "targetRequirement": {
@@ -17396,17 +17337,19 @@
                                                 "type": "GatherCards",
                                                 "source": {
                                                     "type": "BattlefieldMatching",
-                                                    "filter": {
-                                                        "cardPredicates": [
-                                                            "IsCreature",
-                                                            "ManaValueIsOdd"
-                                                        ],
-                                                        "statePredicates": [
-                                                            {
-                                                                "type": "StateNot",
-                                                                "predicate": "IsSource"
-                                                            }
-                                                        ]
+                                                    "group": {
+                                                        "baseFilter": {
+                                                            "cardPredicates": [
+                                                                "IsCreature",
+                                                                "ManaValueIsOdd"
+                                                            ],
+                                                            "statePredicates": [
+                                                                {
+                                                                    "type": "StateNot",
+                                                                    "predicate": "IsSource"
+                                                                }
+                                                            ]
+                                                        }
                                                     }
                                                 },
                                                 "storeAs": "destroyAll_gathered"
@@ -17432,17 +17375,19 @@
                                                 "type": "GatherCards",
                                                 "source": {
                                                     "type": "BattlefieldMatching",
-                                                    "filter": {
-                                                        "cardPredicates": [
-                                                            "IsCreature",
-                                                            "ManaValueIsEven"
-                                                        ],
-                                                        "statePredicates": [
-                                                            {
-                                                                "type": "StateNot",
-                                                                "predicate": "IsSource"
-                                                            }
-                                                        ]
+                                                    "group": {
+                                                        "baseFilter": {
+                                                            "cardPredicates": [
+                                                                "IsCreature",
+                                                                "ManaValueIsEven"
+                                                            ],
+                                                            "statePredicates": [
+                                                                {
+                                                                    "type": "StateNot",
+                                                                    "predicate": "IsSource"
+                                                                }
+                                                            ]
+                                                        }
                                                     }
                                                 },
                                                 "storeAs": "destroyAll_gathered"
@@ -17699,7 +17644,8 @@
                                 "baseFilter": "creature ctrl:you"
                             }
                         },
-                        "target": "Self"
+                        "target": "Self",
+                        "gainsAbility": false
                     },
                     "descriptionOverride": "You may pay 2 life. If you do, until end of turn, creatures you control with toughness greater than their power assign combat damage equal to their toughness rather than their power."
                 },
@@ -18466,7 +18412,7 @@
                             "amount": 10
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -18475,7 +18421,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -18994,24 +18940,19 @@
                 },
                 "binding": "ANY",
                 "effect": {
-                    "type": "Composite",
-                    "effects": [
+                    "type": "MoveToZone",
+                    "target": "TriggeringEntity",
+                    "destination": "Battlefield",
+                    "entryCounters": [
                         {
-                            "type": "MoveToZone",
-                            "target": "TriggeringEntity",
-                            "destination": "Battlefield",
-                            "entryCounters": [
-                                {
-                                    "counterType": "FINALITY"
-                                }
-                            ]
-                        },
-                        {
-                            "type": "AddCreatureType",
-                            "subtype": "Hero",
-                            "target": "TriggeringEntity"
+                            "counterType": "FINALITY"
                         }
-                    ]
+                    ],
+                    "entersWith": {
+                        "addedSubtypes": [
+                            "Hero"
+                        ]
+                    }
                 }
             }
         ]
@@ -19958,7 +19899,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -21560,7 +21501,7 @@
             {
                 "chapter": 1,
                 "effect": {
-                    "type": "GrantFreeCastThisTurn",
+                    "type": "GrantAlternativeCastThisTurn",
                     "spellFilter": {
                         "cardPredicates": [
                             {
@@ -21673,7 +21614,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "gathered0"
                 },

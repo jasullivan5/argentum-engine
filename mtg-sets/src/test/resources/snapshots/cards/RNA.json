@@ -413,7 +413,10 @@
                         "condition": {
                             "type": "All",
                             "conditions": [
-                                "WasCast",
+                                {
+                                    "type": "WasCast",
+                                    "caster": "You"
+                                },
                                 {
                                     "type": "IsInPhase",
                                     "phases": [
@@ -487,7 +490,10 @@
                         "condition": {
                             "type": "All",
                             "conditions": [
-                                "WasCast",
+                                {
+                                    "type": "WasCast",
+                                    "caster": "You"
+                                },
                                 {
                                     "type": "IsInPhase",
                                     "phases": [
@@ -813,45 +819,55 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "GatherCards",
-                                        "source": {
-                                            "type": "FromZone",
-                                            "zone": "Hand"
-                                        },
-                                        "storeAs": "hand"
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "ForEach",
+                                    "space": {
+                                        "type": "IterationSpace.Players",
+                                        "players": "EachOpponent"
                                     },
-                                    {
-                                        "type": "SelectFromCollection",
-                                        "from": "hand",
-                                        "selection": {
-                                            "type": "ChooseExactly",
-                                            "count": {
-                                                "type": "Fixed",
-                                                "amount": 1
+                                    "body": {
+                                        "type": "Composite",
+                                        "effects": [
+                                            {
+                                                "type": "GatherCards",
+                                                "source": {
+                                                    "type": "FromZone",
+                                                    "zone": "Hand"
+                                                },
+                                                "storeAs": "gathered1"
+                                            },
+                                            {
+                                                "type": "SelectFromCollection",
+                                                "from": "gathered1",
+                                                "selection": {
+                                                    "type": "ChooseExactly",
+                                                    "count": {
+                                                        "type": "Fixed",
+                                                        "amount": 1
+                                                    }
+                                                },
+                                                "storeSelected": "selected2",
+                                                "prompt": "Choose a card to discard"
                                             }
-                                        },
-                                        "storeSelected": "discarded"
+                                        ]
                                     },
-                                    {
-                                        "type": "MoveCollection",
-                                        "from": "discarded",
-                                        "destination": {
-                                            "type": "ToZone",
-                                            "zone": "Graveyard"
-                                        },
-                                        "moveType": "Discard"
+                                    "collectCollections": {
+                                        "selected2": "collected3"
                                     }
-                                ]
-                            }
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "collected3",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard"
+                                    },
+                                    "moveType": "Discard"
+                                }
+                            ],
+                            "descriptionOverride": "Each opponent discards a card"
                         },
                         {
                             "type": "GainLife",
@@ -881,7 +897,7 @@
 // Bedeck // Bedazzle
 {
     "name": "Bedeck // Bedazzle",
-    "manaCost": "",
+    "manaCost": "{B/R}{B/R}{4}{B}{R}",
     "typeLine": "Instant",
     "oracleText": "Target creature gets +3/-3 until end of turn.\n//\nDestroy target nonbasic land. Bedazzle deals 2 damage to target opponent or planeswalker.",
     "metadata": {
@@ -988,8 +1004,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Bedevil
@@ -1909,8 +1924,8 @@
 // Carnival // Carnage
 {
     "name": "Carnival // Carnage",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{B/R}{2}{B}{R}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Carnival deals 1 damage to target creature or planeswalker and 1 damage to that permanent's controller.\n//\nCarnage deals 3 damage to target opponent. That player discards two cards.",
     "metadata": {
         "collectorNumber": "222",
@@ -2046,8 +2061,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Carrion Imp
@@ -2864,7 +2878,10 @@
                         "condition": {
                             "type": "All",
                             "conditions": [
-                                "WasCast",
+                                {
+                                    "type": "WasCast",
+                                    "caster": "You"
+                                },
                                 {
                                     "type": "IsInPhase",
                                     "phases": [
@@ -2923,7 +2940,7 @@
 // Collision // Colossus
 {
     "name": "Collision // Colossus",
-    "manaCost": "",
+    "manaCost": "{1}{R/G}{R}{G}",
     "typeLine": "Instant",
     "oracleText": "Collision deals 6 damage to target creature with flying.\n//\nTarget creature gets +4/+2 and gains trample until end of turn.",
     "metadata": {
@@ -3011,8 +3028,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Combine Guildmage
@@ -3120,8 +3136,8 @@
 // Consecrate // Consume
 {
     "name": "Consecrate // Consume",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{1}{W/B}{2}{W}{B}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Exile target card from a graveyard.\nDraw a card.\n//\nTarget player sacrifices a creature with the greatest power among creatures they control. You gain life equal to its power.",
     "metadata": {
         "collectorNumber": "224",
@@ -3215,8 +3231,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Consign to the Pit
@@ -3685,7 +3700,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 2 (When this creature dies, create two 1/1 white and black Spirit creature tokens with flying.)"
             }
@@ -3777,7 +3793,7 @@
 // Depose // Deploy
 {
     "name": "Depose // Deploy",
-    "manaCost": "",
+    "manaCost": "{1}{W/U}{2}{W}{U}",
     "typeLine": "Instant",
     "oracleText": "Tap target creature.\nDraw a card.\n//\nCreate two 1/1 colorless Thopter artifact creature tokens with flying, then you gain 1 life for each creature you control.",
     "metadata": {
@@ -3877,8 +3893,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Deputy of Detention
@@ -3926,15 +3941,17 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsNonland",
-                                        "IsPermanent",
-                                        {
-                                            "type": "NameEqualsChosen",
-                                            "variableName": "cardName2"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsNonland",
+                                            "IsPermanent",
+                                            {
+                                                "type": "NameEqualsChosen",
+                                                "variableName": "cardName2"
+                                            }
+                                        ]
+                                    }
                                 },
                                 "player": {
                                     "type": "ControllerOf",
@@ -5473,7 +5490,10 @@
                         "condition": {
                             "type": "All",
                             "conditions": [
-                                "WasCast",
+                                {
+                                    "type": "WasCast",
+                                    "caster": "You"
+                                },
                                 {
                                     "type": "IsInPhase",
                                     "phases": [
@@ -6744,15 +6764,13 @@
                     "scope": "Self"
                 },
                 "powerBonus": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "permanent Gate ctrl:you"
                 },
                 "toughnessBonus": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "permanent Gate ctrl:you"
                 }
             },
@@ -7078,7 +7096,7 @@
                     "amount": 2
                 },
                 "right": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "name:Goblin Gathering"
@@ -7448,8 +7466,12 @@
                 "effect": {
                     "type": "ModifyStats",
                     "powerModifier": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "EntityProperty",
                             "entity": "Self",
                             "numericProperty": "Power"
@@ -8542,7 +8564,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 1 (When this creature dies, create a 1/1 white and black Spirit creature token with flying.)"
             }
@@ -8563,8 +8586,8 @@
 // Incubation // Incongruity
 {
     "name": "Incubation // Incongruity",
-    "manaCost": "",
-    "typeLine": "Sorcery",
+    "manaCost": "{G/U}{1}{G}{U}",
+    "typeLine": "Sorcery Instant",
     "oracleText": "Look at the top five cards of your library. You may reveal a creature card from among them and put it into your hand. Put the rest on the bottom of your library in a random order.\n//\nExile target creature. That creature's controller creates a 3/3 green Frog Lizard creature token.",
     "metadata": {
         "collectorNumber": "226",
@@ -8687,8 +8710,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Incubation Druid
@@ -8986,7 +9008,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -9004,7 +9028,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -9253,7 +9279,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 1 (When this creature dies, create a 1/1 white and black Spirit creature token with flying.)"
             }
@@ -9322,7 +9349,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 3 (When this creature dies, create three 1/1 white and black Spirit creature tokens with flying.)"
             }
@@ -9649,39 +9677,14 @@
                                 "collection": "selected1"
                             },
                             "body": {
-                                "type": "ExileUntilLeaves",
-                                "target": "IterationEntity"
+                                "type": "MoveUntilSourceLeaves",
+                                "target": "IterationEntity",
+                                "destination": "Exile"
                             }
                         }
                     ]
                 },
                 "descriptionOverride": "When this creature enters, exile any number of other nontoken creatures you control until it leaves the battlefield."
-            },
-            {
-                "id": "Lumbering Battlement:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
             }
         ],
         "staticAbilities": [
@@ -9694,7 +9697,7 @@
                 "powerBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "Each",
                         "zone": "Exile",
                         "filter": {
@@ -9708,7 +9711,7 @@
                 "toughnessBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "Each",
                         "zone": "Exile",
                         "filter": {
@@ -10002,7 +10005,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 2 (When this creature dies, create two 1/1 white and black Spirit creature tokens with flying.)"
             }
@@ -10285,7 +10289,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 1 (When this creature dies, create a 1/1 white and black Spirit creature token with flying.)"
             }
@@ -10462,7 +10467,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 2 (When this creature dies, create two 1/1 white and black Spirit creature tokens with flying.)"
             }
@@ -10881,7 +10887,10 @@
                 "condition": {
                     "type": "All",
                     "conditions": [
-                        "WasCast",
+                        {
+                            "type": "WasCast",
+                            "caster": "You"
+                        },
                         {
                             "type": "IsInPhase",
                             "phases": [
@@ -11269,7 +11278,7 @@
                 },
                 "descriptionOverride": "{7}{U}: Adapt 4. This ability costs {1} less to activate for each instant and sorcery card in your graveyard.",
                 "genericCostReduction": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "instant|sorcery"
@@ -11357,45 +11366,55 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards a card"
                 },
                 "interveningIf": {
                     "type": "CastChoiceMade",
@@ -11907,7 +11926,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "artifact|enchantment"
+                                "group": {
+                                    "baseFilter": "artifact|enchantment"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -12109,8 +12130,13 @@
                                     "filter": {
                                         "baseFilter": {
                                             "cardPredicates": [
-                                                "IsLand",
-                                                "HasNonManaActivatedAbility"
+                                                "IsLand"
+                                            ],
+                                            "statePredicates": [
+                                                {
+                                                    "type": "HasActivatedAbilities",
+                                                    "excludeManaAbilities": true
+                                                }
                                             ]
                                         }
                                     },
@@ -12229,8 +12255,8 @@
 // Repudiate // Replicate
 {
     "name": "Repudiate // Replicate",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{G/U}{G/U}{1}{G}{U}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Counter target activated or triggered ability. (Mana abilities can't be targeted.)\n//\nCreate a token that's a copy of target creature you control.",
     "metadata": {
         "collectorNumber": "227",
@@ -12304,8 +12330,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Resolute Watchdog
@@ -12373,7 +12398,7 @@
 // Revival // Revenge
 {
     "name": "Revival // Revenge",
-    "manaCost": "",
+    "manaCost": "{W/B}{W/B}{4}{W}{B}",
     "typeLine": "Sorcery",
     "oracleText": "Return target creature card with mana value 3 or less from your graveyard to the battlefield.\n//\nDouble your life total. Target opponent loses half their life, rounded up.",
     "metadata": {
@@ -12475,8 +12500,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Rhythm of the Wild
@@ -13596,7 +13620,10 @@
                 "interveningIf": {
                     "type": "All",
                     "conditions": [
-                        "WasCast",
+                        {
+                            "type": "WasCast",
+                            "caster": "You"
+                        },
                         {
                             "type": "IsInPhase",
                             "phases": [
@@ -13678,7 +13705,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 2 (When this creature dies, create two 1/1 white and black Spirit creature tokens with flying.)"
             }
@@ -14310,10 +14338,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "FLYING",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -15029,7 +15069,10 @@
                         "condition": {
                             "type": "All",
                             "conditions": [
-                                "WasCast",
+                                {
+                                    "type": "WasCast",
+                                    "caster": "You"
+                                },
                                 {
                                     "type": "IsInPhase",
                                     "phases": [
@@ -15364,7 +15407,10 @@
                 "condition": {
                     "type": "All",
                     "conditions": [
-                        "WasCast",
+                        {
+                            "type": "WasCast",
+                            "caster": "You"
+                        },
                         {
                             "type": "IsInPhase",
                             "phases": [
@@ -15703,7 +15749,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 1 (When this creature dies, create a 1/1 white and black Spirit creature token with flying.)"
             }
@@ -16248,8 +16295,8 @@
 // Thrash // Threat
 {
     "name": "Thrash // Threat",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{R/G}{R/G}{2}{R}{G}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Target creature you control deals damage equal to its power to target creature or planeswalker you don't control.\n//\nCreate a 4/4 red and green Beast creature token with trample.",
     "metadata": {
         "collectorNumber": "229",
@@ -16305,7 +16352,21 @@
                     {
                         "type": "TargetObject",
                         "filter": {
-                            "baseFilter": "creature|planeswalker ctrl:opponent"
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    {
+                                        "type": "Or",
+                                        "predicates": [
+                                            "IsCreature",
+                                            "IsPlaneswalker"
+                                        ]
+                                    }
+                                ],
+                                "controllerPredicate": {
+                                    "type": "ControllerNot",
+                                    "predicate": "ControlledByYou"
+                                }
+                            }
                         },
                         "id": "t1"
                     }
@@ -16336,8 +16397,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Tin Street Dodger
@@ -16504,7 +16564,8 @@
                     "keywords": [
                         "FLYING"
                     ],
-                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602"
+                    "imageUri": "https://cards.scryfall.io/normal/front/4/5/45b3bdd7-b093-4bfd-8a9a-965e72bfefb3.jpg?1783933602",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Afterlife 1 (When this creature dies, create a 1/1 white and black Spirit creature token with flying.)"
             }
@@ -16643,10 +16704,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "TRAMPLE",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -16744,7 +16817,10 @@
                         "condition": {
                             "type": "All",
                             "conditions": [
-                                "WasCast",
+                                {
+                                    "type": "WasCast",
+                                    "caster": "You"
+                                },
                                 {
                                     "type": "IsInPhase",
                                     "phases": [
@@ -17159,8 +17235,8 @@
 // Warrant // Warden
 {
     "name": "Warrant // Warden",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{W/U}{W/U}{3}{W}{U}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Put target attacking or blocking creature on top of its owner's library.\n//\nCreate a 4/4 white and blue Sphinx creature token with flying and vigilance.",
     "metadata": {
         "collectorNumber": "230",
@@ -17244,8 +17320,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Watchful Giant
@@ -17507,10 +17582,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "TRAMPLE",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },

@@ -1,28 +1,25 @@
 package com.wingedsheep.engine.legalactions.utils
 
-import com.wingedsheep.engine.handlers.SourceTypeTargeting
-import com.wingedsheep.engine.mechanics.targeting.HexproofFromRules
+import com.wingedsheep.engine.mechanics.targeting.CreatureTypeTargets
+import com.wingedsheep.engine.mechanics.targeting.RequiredTargets
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.PipelineState
+import com.wingedsheep.engine.state.components.stack.ChosenTarget
+import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.legalactions.TargetInfo
-import com.wingedsheep.engine.mechanics.targeting.ColorProtection
 import com.wingedsheep.engine.mechanics.targeting.ControllerHexproof
 import com.wingedsheep.engine.mechanics.targeting.ControllerShroud
 import com.wingedsheep.engine.mechanics.targeting.DynamicTargetCount
-import com.wingedsheep.engine.mechanics.targeting.HexproofSuppression
 import com.wingedsheep.engine.mechanics.targeting.PlayerTargetRestriction
-import com.wingedsheep.engine.mechanics.targeting.OpponentCardTypeProtection
-import com.wingedsheep.engine.mechanics.targeting.SourceKindProtection
 import com.wingedsheep.engine.mechanics.targeting.StackObjectTargeting
+import com.wingedsheep.engine.mechanics.targeting.TargetingRestrictions
 import com.wingedsheep.engine.mechanics.targeting.UntargetableByRules
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
-import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GameObjectFilter
@@ -33,6 +30,7 @@ import com.wingedsheep.sdk.scripting.targets.*
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.values.CardNumericProperty
 import com.wingedsheep.sdk.scripting.conditions.ComparisonOperator
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 
 /**
  * Extracted target-finding helpers from LegalActionsCalculator.
@@ -41,6 +39,8 @@ import com.wingedsheep.sdk.scripting.conditions.ComparisonOperator
 class TargetEnumerationUtils(
     private val predicateEvaluator: PredicateEvaluator
 ) {
+    private val restrictions = TargetingRestrictions(predicateEvaluator)
+
     fun findValidTargets(
         state: GameState,
         playerId: EntityId,
@@ -50,11 +50,11 @@ class TargetEnumerationUtils(
         /** The cast face's subtypes when it isn't the entity's own face (a disturb Aura back). */
         spellSubtypes: Set<String>? = null
     ): List<EntityId> {
-        val candidates = findCandidateTargets(state, playerId, requirement, sourceId, targetingSourceType)
-        // CantBeTargetedBy: keyed on the source and this requirement, so computed once.
-        val untargetableKeywords = UntargetableByRules.blockingKeywords(state, sourceId, targetingSourceType, requirement, spellSubtypes)
-        val unblocked = if (untargetableKeywords.isEmpty()) candidates
-        else candidates.filterNot { UntargetableByRules.isBlocked(state, it, untargetableKeywords) }
+        val all = findCandidateTargets(state, playerId, requirement, sourceId, targetingSourceType)
+        val candidates = if (UntargetableByRules.targetingProhibited(state, targetingSourceType, sourceId)) {
+            all.filterNot { it in state.turnOrder || it in state.getBattlefield() }
+        } else all
+        val unblocked = restrictions.targetable(state, candidates, requirement, playerId, sourceId, targetingSourceType, spellSubtypes)
         // CardsInZonesCantBeTargeted (Ground Seal; Tomik, Distinguished Advokist).
         val zoneLocks = UntargetableByRules.zoneLocks(state)
         return if (zoneLocks.isEmpty()) unblocked
@@ -71,12 +71,9 @@ class TargetEnumerationUtils(
         targetingSourceType: TargetingSourceType
     ): List<EntityId> {
         return when (requirement) {
-            is TargetPlayer -> state.turnOrder.filter { state.hasEntity(it) && !playerHasShroud(state, it) &&
+            is TargetPlayer, is TargetOpponent -> state.turnOrder.filter { state.hasEntity(it) && !playerHasShroud(state, it) &&
                 !playerHasHexproofAgainst(state, it, playerId) && !playerHasProtectionFrom(state, it, sourceId, playerId) &&
-                PlayerTargetRestriction.isSatisfied(state, requirement.restriction, it, playerId, sourceId, predicateEvaluator = predicateEvaluator) }
-            is TargetOpponent -> state.turnOrder.filter { it != playerId && state.hasEntity(it) && !playerHasShroud(state, it) &&
-                !playerHasHexproofAgainst(state, it, playerId) && !playerHasProtectionFrom(state, it, sourceId, playerId) &&
-                PlayerTargetRestriction.isSatisfied(state, requirement.restriction, it, playerId, sourceId, predicateEvaluator = predicateEvaluator) }
+                PlayerTargetRestriction.admits(state, requirement, it, playerId, sourceId, predicateEvaluator = predicateEvaluator) }
             is AnyTarget -> {
                 val projected = state.projectedState
                 val permanents = findValidPermanentTargets(state, playerId, TargetFilter(GameObjectFilter.Any), sourceId, targetingSourceType)
@@ -109,7 +106,7 @@ class TargetEnumerationUtils(
                 players + planeswalkers
             }
             is TargetOpponentOrPlaneswalker -> {
-                val opponents = state.turnOrder.filter { it != playerId && state.hasEntity(it) && !playerHasShroud(state, it) &&
+                val opponents = state.turnOrder.filter { state.isOpponentOf(it, playerId) && state.hasEntity(it) && !playerHasShroud(state, it) &&
                     !playerHasHexproofAgainst(state, it, playerId) && !playerHasProtectionFrom(state, it, sourceId, playerId) }
                 val planeswalkers = findValidPermanentTargets(state, playerId, TargetFilter.Planeswalker, sourceId, targetingSourceType)
                 opponents + planeswalkers
@@ -133,19 +130,7 @@ class TargetEnumerationUtils(
                     val projected = state.projectedState
                     val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
                     state.getBattlefield().filter { entityId ->
-                        val container = state.getEntity(entityId) ?: return@filter false
-                        val entityController = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
-                        if (projected.hasKeyword(entityId, Keyword.HEXPROOF) &&
-                            entityController != playerId &&
-                            !HexproofSuppression.isSuppressedForCaster(state, projected, entityId, playerId, predicateEvaluator = predicateEvaluator)
-                        ) return@filter false
-                        if (projected.hasKeyword(entityId, Keyword.SHROUD)) return@filter false
-                        if (sourceId != null && hasColorProtectionFromSource(state, entityId, sourceId)) return@filter false
-                        if (SourceKindProtection.targetingError(
-                                state, entityId, sourceId, playerId, targetingSourceType, predicateEvaluator
-                            ) != null
-                        ) return@filter false
-                        if (OpponentCardTypeProtection.targetingError(state, entityId, sourceId, playerId) != null) return@filter false
+                        if (!state.hasEntity(entityId)) return@filter false
                         predicateEvaluator.matches(state, projected, entityId, permanentFilter, context)
                     }
                 }
@@ -192,49 +177,8 @@ class TargetEnumerationUtils(
         val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
         return battlefield.filter { entityId ->
             if (filter.excludeSelf && entityId == sourceId) return@filter false
-            val entityController = projected.getController(entityId)
-                ?: state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
-            if (projected.hasKeyword(entityId, Keyword.HEXPROOF) && entityController != playerId &&
-                !HexproofSuppression.isSuppressedForCaster(state, projected, entityId, playerId, predicateEvaluator = predicateEvaluator)
-            ) return@filter false
-            if (entityController != playerId && sourceId != null &&
-                hasHexproofFromSource(state, entityId, sourceId) &&
-                // CR 702.11e: a hexproof suppressor looks through "hexproof from" as well.
-                !HexproofSuppression.isSuppressedForCaster(state, projected, entityId, playerId, predicateEvaluator = predicateEvaluator)
-            ) return@filter false
-            if (projected.hasKeyword(entityId, Keyword.SHROUD)) return@filter false
-            if (sourceId != null && hasColorProtectionFromSource(state, entityId, sourceId)) return@filter false
-            if (SourceKindProtection.targetingError(
-                    state, entityId, sourceId, playerId, targetingSourceType, predicateEvaluator
-                ) != null
-            ) return@filter false
-            if (OpponentCardTypeProtection.targetingError(state, entityId, sourceId, playerId) != null) return@filter false
             predicateEvaluator.matches(state, projected, entityId, filter.baseFilter, context)
         }
-    }
-
-    /**
-     * Protection's colour axis (CR 702.16b) — the same [ColorProtection] question the targeting
-     * validator asks, so a protected permanent isn't offered only to be rejected on submit.
-     */
-    private fun hasColorProtectionFromSource(state: GameState, targetId: EntityId, sourceId: EntityId): Boolean {
-        if (state.getEntity(sourceId) == null) return false
-        return ColorProtection.isProtected(state.projectedState, targetId, sourceColorNames(state, sourceId))
-    }
-
-    private fun sourceColorNames(state: GameState, sourceId: EntityId): Set<String> =
-        state.projectedState.colorsOf(sourceId)
-
-    private fun hasHexproofFromSource(state: GameState, targetId: EntityId, sourceId: EntityId): Boolean {
-        val projected = state.projectedState
-        val sourceColors = sourceColorNames(state, sourceId)
-        return HexproofFromRules.blockingQuality(
-            projected,
-            targetId,
-            sourceColors = sourceColors,
-            sourceCardTypes = SourceTypeTargeting.sourceCardTypes(state, sourceId),
-            sourceKnown = state.getEntity(sourceId) != null
-        ) != null
     }
 
     fun findValidGraveyardTargets(
@@ -276,7 +220,7 @@ class TargetEnumerationUtils(
             Zone.GRAVEYARD -> findValidGraveyardTargets(state, playerId, filter, sourceId)
             Zone.EXILE -> findValidExileTargets(state, playerId, filter, sourceId)
             Zone.ANTE -> findValidOwnerKeyedZoneTargets(state, playerId, filter, sourceId)
-            Zone.STACK -> findValidSpellTargets(state, playerId, filter)
+            Zone.STACK -> findValidSpellTargets(state, playerId, filter, sourceId)
             else -> emptyList()
         }
     }
@@ -321,9 +265,12 @@ class TargetEnumerationUtils(
     fun findValidSpellTargets(
         state: GameState,
         playerId: EntityId,
-        filter: TargetFilter
+        filter: TargetFilter,
+        sourceId: EntityId? = null
     ): List<EntityId> {
-        val context = PredicateContext(controllerId = playerId)
+        // The source rides along so a source-relative filter sees it ("target spell with the chosen
+        // name" — Declaration of Naught), as TargetFinder's authoritative spell-target scan does.
+        val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
         // "Target spell" only matches actual spells — never triggered/activated abilities on the
         // stack. A spell is a card on the stack (CR 112.1); an ability on the stack is an ability,
         // not a spell (CR 113.3b/c, 113.7a). The base filter is `Any` (zone = STACK) and would
@@ -383,11 +330,13 @@ class TargetEnumerationUtils(
         cardId: EntityId,
         declaredCostSlot: com.wingedsheep.sdk.scripting.ChoiceSlot? = null,
         declaredCostTimes: Int = 1,
+        wholeAnnouncement: Boolean = true,
     ): List<TargetInfo> {
         val text = com.wingedsheep.engine.state.components.identity.TextChanges.forSpell(state, cardId)
-        val effective = if (text == null) targetReqs else targetReqs.map { it.applyTextReplacement(text) }
+        val effective = targetReqs.applyTextReplacement(text)
         return buildTargetInfos(state, playerId, effective, cardId, TargetingSourceType.SPELL,
-            declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes)
+            declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes,
+            wholeAnnouncement = wholeAnnouncement)
     }
 
     fun buildTargetInfos(
@@ -399,19 +348,30 @@ class TargetEnumerationUtils(
         spellSubtypes: Set<String>? = null,
         declaredCostSlot: com.wingedsheep.sdk.scripting.ChoiceSlot? = null,
         declaredCostTimes: Int = 1,
+        wholeAnnouncement: Boolean = true,
     ): List<TargetInfo> {
         if (com.wingedsheep.engine.handlers.DependentTargetSelection.isRequired(targetReqs)) {
-            return dependentTargetInfos(state, playerId, targetReqs, sourceId, targetingSourceType)
+            return withRequiredTargets(state, playerId, targetReqs, targetingSourceType,
+                dependentTargetInfos(state, playerId, targetReqs, sourceId, targetingSourceType), wholeAnnouncement)
         }
-        return targetReqs.mapIndexed { index, req ->
+        val infos = targetReqs.mapIndexed { index, req ->
             // A board-state count ("X target creatures, where X is …") is knowable now; an X from
             // the cost is not, and stays at the static bounds until the player announces it.
             val candidates = findValidTargets(state, playerId, req, sourceId, targetingSourceType, spellSubtypes)
             val bounds = com.wingedsheep.engine.mechanics.targeting.OwnerTargetDistribution.bounds(state, req, candidates)
                 ?: DynamicTargetCount.bounds(req, xValue = null) { amount ->
-                predicateEvaluator.amounts.evaluate(state, amount, EffectContext(sourceId = sourceId, controllerId = playerId,
-                    declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes))
-            }
+                    val context = EffectContext(sourceId = sourceId, controllerId = playerId,
+                        declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes)
+                    // Before the opponent has been picked, offer the largest legal group. The
+                    // validator evaluates the same expression against the actual choice.
+                    val bound = (amount as? DynamicAmount.AggregateBattlefield)?.player as? Player.BoundVariable
+                    if (bound != null && targetReqs.take(index).any { it.id == bound.name && it is TargetOpponent }) {
+                        state.getOpponents(playerId).maxOfOrNull { opponent ->
+                            val bindings = PipelineState(namedTargets = mapOf(bound.name to ChosenTarget.Player(opponent)))
+                            predicateEvaluator.amounts.evaluate(state, amount, context.copy(pipeline = bindings))
+                        } ?: 0
+                    } else predicateEvaluator.amounts.evaluate(state, amount, context)
+                }
             // "Up to one target … of each card type / color": a candidate with no category to claim
             // (a colourless card) can never be chosen, so it isn't offered.
             val distinctCategories = com.wingedsheep.engine.mechanics.targeting.OnePerCategoryTargets
@@ -419,6 +379,9 @@ class TargetEnumerationUtils(
             val validTargets = candidates
                 .let { all -> if (distinctCategories == null) all else all.filter { it in distinctCategories } }
                 .takeIf { satisfiesControllerSpread(state, req, it) }
+                // "… that share no creature types" (Rivals' Duel): no set of the required size
+                // without a shared type leaves no legal choice (CR 601.2c).
+                ?.takeIf { CreatureTypeTargets.noSharedOf(req) == null || CreatureTypeTargets.canChoose(state, it, bounds.min) }
                 // Too few distinct legal objects for the required count leaves no legal choice
                 // (CR 601.2c, 115.3), so the requirement reports none and the action isn't offered.
                 ?.takeIf { it.size >= bounds.min }
@@ -435,7 +398,8 @@ class TargetEnumerationUtils(
             TargetInfo(
                 exclusiveGroups = if ((req as? TargetObject)?.ownerDistribution != null)
                     com.wingedsheep.engine.mechanics.targeting.OwnerTargetDistribution.groups(state, req, validTargets)
-                    else differentValueGroups,
+                    else differentValueGroups
+                        ?: CreatureTypeTargets.noSharedOf(req)?.let { CreatureTypeTargets.exclusiveGroups(state, offered) },
                 selectionGroups = equalityGroups,
                 index = index,
                 description = req.description,
@@ -467,11 +431,64 @@ class TargetEnumerationUtils(
                 xConstrainsManaValue = requirementComparesToX(req, CardNumericProperty.MANA_VALUE, ComparisonOperator.LTE),
                 xConstrainsManaValueExactly = requirementComparesToX(req, CardNumericProperty.MANA_VALUE, ComparisonOperator.EQ),
                 xConstrainsPower = requirementComparesToX(req, CardNumericProperty.POWER, ComparisonOperator.EQ),
+                xConstrainsPowerAtMost = requirementComparesToX(req, CardNumericProperty.POWER, ComparisonOperator.LTE),
                 xConstrainsCount = requirementXConstrainsCount(req),
                 xConstrainsCountExactly = requirementXConstrainsCountExactly(req),
                 differentControllers = (req as? TargetObject)?.differentControllers == true,
                 distinctCategories = distinctCategories?.filterKeys { it in validTargets },
             )
+        }
+        return withRequiredTargets(state, playerId, targetReqs, targetingSourceType, infos, wholeAnnouncement)
+    }
+
+    /** Point an announcement's [infos] at the permanents a required-target rule asks for (CR 601.2c). */
+    private fun withRequiredTargets(
+        state: GameState,
+        playerId: EntityId,
+        targetReqs: List<TargetRequirement>,
+        targetingSourceType: TargetingSourceType,
+        infos: List<TargetInfo>,
+        wholeAnnouncement: Boolean,
+    ): List<TargetInfo> {
+        if (infos.isEmpty() ||
+            targetingSourceType != TargetingSourceType.SPELL && targetingSourceType != TargetingSourceType.ACTIVATED_ABILITY
+        ) return infos
+        val types = RequiredTargets.subtypes(state, playerId)
+        if (types.isEmpty()) return infos
+        val projected = state.projectedState
+        // Single-target offers narrow outright. Multiple targets share one obligation, so
+        // preserve every legal order and mark the eligible picks for the UI and AI.
+        val ownSlots = targetReqs.indices.filter { targetReqs[it].chooser == TargetChooser.Controller }
+        return infos.mapIndexed { i, info ->
+            if (i !in ownSlots) return@mapIndexed info
+            val required = info.validTargets.filter { id ->
+                id in state.getBattlefield() && types.any { projected.hasSubtype(id, it) }
+            }
+            if (required.isEmpty()) return@mapIndexed info
+            val single = wholeAnnouncement && ownSlots.size == 1 && info.maxTargets == 1 && !info.xConstrainsCount &&
+                !info.xConstrainsManaValue && !info.xConstrainsManaValueExactly && !info.xConstrainsPower && !info.xConstrainsPowerAtMost
+            if (single) {
+                val best = RequiredTargets.best(state, types, required)
+                info.copy(
+                    validTargets = best,
+                    requiredTargets = best,
+                    description = (if (info.minTargets == 0) "up to one " else "one ") + types.distinct().joinToString(" or ")
+                )
+            } else {
+                val objectReq = DynamicTargetCount.objectOf(targetReqs[i])
+                // Same-controller groups need a whole pool, e.g. a lone Flagbearer cannot be
+                // chosen as one of two creatures controlled by the same player.
+                val groups = if (objectReq?.sameController == true && info.minTargets > 1) {
+                    (info.selectionGroups ?: listOf(info.validTargets)).flatMap { pool ->
+                        pool.groupBy(projected::getController).values
+                    }.filter { it.size >= info.minTargets && it.any(required::contains) }
+                } else null
+                if (groups != null && groups.isEmpty()) return@mapIndexed info
+                val restricted = if (groups != null && wholeAnnouncement && ownSlots.size == 1)
+                    info.copy(validTargets = groups.flatten(), selectionGroups = groups) else info
+                restricted.copy(requiredTargets = required.filter { it in restricted.validTargets },
+                    description = info.description + RequiredTargets.acrossTargets(types))
+            }
         }
     }
 
@@ -488,9 +505,8 @@ class TargetEnumerationUtils(
         )
         return requirements.mapIndexed { index, req ->
             val legal = tables[index].values.flatten().distinct()
-            val groups = (req as? TargetObject)?.sameNumericProperty?.let {
-                com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality.groups(state, legal, it)
-            }
+            val groups = com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality
+                .compatibleGroups(state, legal, req)
             TargetInfo(
                 index = index,
                 description = req.description,
@@ -561,7 +577,20 @@ class TargetEnumerationUtils(
     }
 
     fun allRequirementsSatisfied(targetInfos: List<TargetInfo>): Boolean {
-        return targetInfos.all { it.validTargets.isNotEmpty() || it.minTargets == 0 }
+        for ((index, info) in targetInfos.withIndex()) {
+            if (info.minTargets == 0) continue
+            if (info.validTargets.isEmpty()) return false
+            if (!info.mustDifferFromEarlier) continue
+            // "Another target" and a required earlier slot must have enough different candidates
+            // between them. A lone creature in both lists doesn't let a player cast that branch.
+            for (i in 0 until index) {
+                val earlier = targetInfos[i]
+                val required = info.minTargets + earlier.minTargets
+                if (earlier.minTargets == 0 || maxOf(info.validTargets.size, earlier.validTargets.size) >= required) continue
+                if (info.validTargets.size + earlier.validTargets.count { it !in info.validTargets } < required) return false
+            }
+        }
+        return true
     }
 
     // Player protection checks

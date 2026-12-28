@@ -8,6 +8,7 @@ import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils
 import com.wingedsheep.engine.handlers.effects.DamageUtils
+import com.wingedsheep.engine.handlers.effects.ZoneEntryOptions
 import com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
 import com.wingedsheep.engine.handlers.effects.ReplacementEffectUtils
 import com.wingedsheep.engine.handlers.effects.BattlefieldFilterUtils
@@ -103,7 +104,7 @@ class ExileFromTopRepeatingExecutor(private val zones: ZoneTransitionService) : 
             }
 
             for (cardId in cardsToExile) {
-                val exileResult = ZoneMovementUtils.moveCardToZone(zones, currentState, cardId, Zone.EXILE)
+                val exileResult = ZoneMovementUtils.moveCardToZone(zones, currentState, cardId, Zone.EXILE, ZoneEntryOptions(exiledBy = context.controllerId))
                 if (exileResult.outcome is Outcome.Done) {
                     currentState = exileResult.state
                     allEvents.addAll(exileResult.events)
@@ -135,7 +136,8 @@ class ExileFromTopRepeatingExecutor(private val zones: ZoneTransitionService) : 
             val totalDamage = cardsToHand * effect.damagePerCard
             val damageResult = DamageUtils.dealDamageToTarget(
                 zones,
-                currentState, controllerId, totalDamage, sourceId, damageSourceRef = context.objectReferences.origin ?: sourceId?.let(state::objectRef)
+                currentState, controllerId, totalDamage, sourceId, damageSourceRef = context.objectReferences.origin ?: sourceId?.let(state::objectRef),
+                causeControllerId = context.causeControllerId
             )
             if (damageResult.outcome is Outcome.Paused) return damageResult.copy(events = allEvents + damageResult.events)
             currentState = damageResult.state

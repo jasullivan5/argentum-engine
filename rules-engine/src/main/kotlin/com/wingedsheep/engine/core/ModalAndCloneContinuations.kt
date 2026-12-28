@@ -298,6 +298,8 @@ data class CloneEntersContinuation(
     val powerOverride: Int? = null,
     val toughnessOverride: Int? = null,
     val exileCopiedCard: Boolean = false,
+    val whenCopied: com.wingedsheep.sdk.scripting.effects.Effect? = null,
+    val exilePair: CopyExilePair? = null,
     val entersWithCounters: List<com.wingedsheep.sdk.scripting.CopyEntryCounters> = emptyList(),
     /** [com.wingedsheep.sdk.scripting.EntersAsCopy.duration] — `EndOfTurn` tags the copy to revert at cleanup. */
     val duration: com.wingedsheep.sdk.scripting.Duration = com.wingedsheep.sdk.scripting.Duration.Permanent
@@ -338,6 +340,8 @@ data class CloneEntersOnBattlefieldContinuation(
     val powerOverride: Int? = null,
     val toughnessOverride: Int? = null,
     val exileCopiedCard: Boolean = false,
+    val whenCopied: com.wingedsheep.sdk.scripting.effects.Effect? = null,
+    val exilePair: CopyExilePair? = null,
     val tappedIfCopied: Boolean = false,
     val entersWithCounters: List<com.wingedsheep.sdk.scripting.CopyEntryCounters> = emptyList(),
     /** See [CloneEntersContinuation.duration]. */
@@ -380,6 +384,7 @@ data class EntersWithChoiceSpellContinuation(
      * resulting [com.wingedsheep.engine.state.components.battlefield.CastChoicesComponent].
      */
     val modeOptionIds: List<String> = emptyList(),
+    val playerModes: EntryModeChoices? = null,
     /**
      * For [com.wingedsheep.sdk.scripting.ChoiceType.BASIC_LAND_TYPE] choices, the
      * positionally aligned list of basic land type options presented. The response's
@@ -395,6 +400,7 @@ data class EntersWithChoiceSpellContinuation(
      * [com.wingedsheep.sdk.scripting.ChoiceSlot.PLAYER].
      */
     val playerIds: List<EntityId> = emptyList(),
+    val playerPairs: List<List<EntityId>> = emptyList(),
     /**
      * Set on an [com.wingedsheep.sdk.scripting.ChoiceType.OPPONENT] question that is not itself a
      * printed choice but the controller picking *which* opponent makes this [forChoice] choice — "an
@@ -454,12 +460,14 @@ data class EntersWithChoiceOnBattlefieldContinuation(
     /** For [com.wingedsheep.sdk.scripting.ChoiceType.MODE] choices, see
      *  [EntersWithChoiceSpellContinuation.modeOptionIds]. */
     val modeOptionIds: List<String> = emptyList(),
+    val playerModes: EntryModeChoices? = null,
     /** For [com.wingedsheep.sdk.scripting.ChoiceType.BASIC_LAND_TYPE] choices, see
      *  [EntersWithChoiceSpellContinuation.landTypes]. */
     val landTypes: List<String> = emptyList(),
     /** For [com.wingedsheep.sdk.scripting.ChoiceType.OPPONENT] / [com.wingedsheep.sdk.scripting.ChoiceType.PLAYER]
      *  choices, see [EntersWithChoiceSpellContinuation.playerIds]. */
     val playerIds: List<EntityId> = emptyList(),
+    val playerPairs: List<List<EntityId>> = emptyList(),
     /** See [EntersWithChoiceSpellContinuation.forChoice]. */
     val forChoice: com.wingedsheep.sdk.scripting.ChoiceType? = null,
     /** For [com.wingedsheep.sdk.scripting.ChoiceType.CARD_NAME] choices, the land card names
@@ -567,24 +575,28 @@ data class ExileCountersContinuation(
  *
  * When a permanent with [com.wingedsheep.sdk.scripting.EntersWithDevour] is resolving
  * from the stack, the controller is prompted to pick any number of own permanents
- * matching the devour sacrifice filter. After they choose, this resumer sacrifices
- * those permanents, places `multiplier × count` counters on the entering spell entity,
- * then completes the permanent entry to the battlefield.
+ * matching the devour sacrifice filter, once for each instance of devour. After the last
+ * choice, this resumer sacrifices those permanents, places each instance's `multiplier × count`
+ * counters on the entering spell entity, then completes the permanent entry to the battlefield.
  *
  * @property spellId The spell entity being resolved
  * @property controllerId The player who cast the spell
  * @property ownerId The card's owner
- * @property multiplier Counters placed per sacrificed permanent
- * @property counterType The kind of counter devour places
+ * @property instances The instances of devour still to choose for, the one being asked about first
+ * @property chosen What was chosen for the earlier instances
  */
 @Serializable
 data class DevourEntersContinuation(
     val spellId: EntityId,
     val controllerId: EntityId,
     val ownerId: EntityId,
-    val multiplier: Int,
-    val counterType: CounterType
+    val instances: List<com.wingedsheep.sdk.scripting.EntersWithDevour>,
+    val chosen: List<DevourChoice> = emptyList()
 ) : AnswerContinuation
+
+/** The [permanents] sacrificed to one instance of [devour]. */
+@Serializable
+data class DevourChoice(val devour: com.wingedsheep.sdk.scripting.EntersWithDevour, val permanents: List<EntityId>)
 
 /**
  * Resume after the player selects permanents to sacrifice for Devour on a token minted from a
@@ -602,13 +614,15 @@ data class DevourEntersContinuation(
  * @property controllerId The player creating (and controlling) the token
  * @property multiplier Counters placed per sacrificed permanent
  * @property counterType The kind of counter devour places
+ * @property entryGroup The creation event the token belongs to, shared by all its tokens
  */
 @Serializable
 data class DevourMintedTokenContinuation(
     val cardDefinitionId: String,
     val controllerId: EntityId,
-    val multiplier: Int,
-    val counterType: CounterType
+    val multiplier: Int?,
+    val counterType: CounterType,
+    val entryGroup: String? = null
 ) : AnswerContinuation
 
 /**
@@ -673,8 +687,6 @@ data class CreateTokenCopyOfChosenContinuation(
  * @property effect The original create-token-copy effect, re-executed for one token per pick
  * @property context The resolution context, so the effect's target still resolves on resume
  * @property controllerId The player creating (and choosing for) the token
- * @property auraDefinitionId Card definition of the copied Aura, for re-deriving legal hosts
- * @property auraName The copied Aura's name, for the next prompt
  * @property remaining How many Aura tokens are still owed, including the one this pick creates
  */
 @Serializable
@@ -682,8 +694,6 @@ data class CreateTokenCopyAuraHostContinuation(
     val effect: com.wingedsheep.sdk.scripting.effects.CreateTokenCopyOfTargetEffect,
     val context: com.wingedsheep.engine.handlers.EffectContext,
     val controllerId: EntityId,
-    val auraDefinitionId: String,
-    val auraName: String,
     val remaining: Int
 ) : AnswerContinuation
 
@@ -703,9 +713,8 @@ data class CreateTokenCopyAuraHostContinuation(
  * "push a tail frame below the nested decision" pattern; the copy analogue of
  * [CreateTokenCopyAuraHostContinuation]'s per-token re-entry.
  *
- * [effect] is the original create-token-copy effect (a
- * [com.wingedsheep.sdk.scripting.effects.CreateTokenCopyOfTargetEffect] or
- * [com.wingedsheep.sdk.scripting.effects.CreateTokenCopyOfSourceEffect]) and [context] the resolution
+ * [effect] is the original create-token-copy effect (of a target, the source, the equipped creature,
+ * a chosen permanent or a randomly picked creature card) and [context] the resolution
  * context, both re-used so the copy's source/target still resolves on resume — mirroring
  * [CreateTokenCopyAuraHostContinuation].
  *

@@ -1,6 +1,15 @@
 package com.wingedsheep.engine.legalactions
 
+import com.wingedsheep.engine.legality.LegalityKernel
+import com.wingedsheep.sdk.core.Phase
+import com.wingedsheep.sdk.core.Step
+import com.wingedsheep.sdk.dsl.Conditions
+import com.wingedsheep.sdk.dsl.Effects
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.AbilityCost
+import com.wingedsheep.sdk.scripting.AbilityId
+import com.wingedsheep.sdk.scripting.ActivatedAbility
+import com.wingedsheep.sdk.scripting.ActivationRestriction
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 
@@ -51,6 +60,15 @@ class MeaningfulActionFilterTest : FunSpec({
         MeaningfulActionFilter.isMeaningful(
             action("ActivateAbility", manaAbility = true, costType = "SacrificePermanent")
         ) shouldBe true
+    }
+
+    test("a payable Aura opt-out can free a blocker at instant speed") {
+        val type = "IgnoreStaticEffect"
+        (type in MeaningfulActionFilter.INSTANT_RESPONSE_ACTION_TYPES) shouldBe true
+        MeaningfulActionFilter.isMeaningful(action(type)) shouldBe false
+        MeaningfulActionFilter.isMeaningful(action(type, costType = "SacrificePermanent")) shouldBe true
+        MeaningfulActionFilter.isMeaningful(action(type, costType = "ExileFromGraveyard")) shouldBe true
+        MeaningfulActionFilter.isMeaningful(action(type, affordable = false, costType = "ExileFromGraveyard")) shouldBe false
     }
 
     test("a targeted spell with no legal target is not a candidate") {
@@ -113,8 +131,11 @@ class MeaningfulActionFilterTest : FunSpec({
         MeaningfulActionFilter.isMeaningful(action("DeclareBlockers", validBlockers = listOf(someone))) shouldBe true
     }
 
-    test("a land drop is always meaningful") {
+    test("a land drop is meaningful whenever it can be made, and a response outside a main phase") {
         MeaningfulActionFilter.isMeaningful(action("PlayLand")) shouldBe true
+        // A land playable from exile is offered greyed out outside its window.
+        MeaningfulActionFilter.isMeaningful(action("PlayLand", affordable = false)) shouldBe false
+        ("PlayLand" in MeaningfulActionFilter.INSTANT_RESPONSE_ACTION_TYPES) shouldBe true
     }
 
     test("filterMeaningful preserves the caller's own action type and order") {
@@ -126,5 +147,27 @@ class MeaningfulActionFilterTest : FunSpec({
         )
         MeaningfulActionFilter.filterMeaningful(actions).map { it.actionType } shouldBe
             listOf("PlayLand", "ActivateAbility")
+    }
+
+    test("an ability belongs to one step only when its restrictions rule out every other") {
+        fun onlyInUpkeep(vararg restrictions: ActivationRestriction) = LegalityKernel.usableOnlyIn(
+            ActivatedAbility(
+                id = AbilityId("ability"), cost = AbilityCost.Free, effect = Effects.GainLife(1),
+                restrictions = restrictions.toList()
+            ),
+            Step.UPKEEP
+        )
+        val yours = ActivationRestriction.OnlyDuringYourTurn
+        onlyInUpkeep(yours, ActivationRestriction.DuringStep(Step.UPKEEP), ActivationRestriction.OncePerTurn) shouldBe true
+        onlyInUpkeep(ActivationRestriction.All(yours, ActivationRestriction.DuringStep(Step.UPKEEP))) shouldBe true
+        onlyInUpkeep(ActivationRestriction.OnlyIfCondition(Conditions.IsInStep(Step.UPKEEP))) shouldBe true
+        // No one has priority in the untap step, so "before your draw step" is the upkeep.
+        onlyInUpkeep(yours, ActivationRestriction.BeforeStep(Step.DRAW)) shouldBe true
+
+        onlyInUpkeep() shouldBe false
+        onlyInUpkeep(yours, ActivationRestriction.OncePerTurn) shouldBe false
+        onlyInUpkeep(ActivationRestriction.DuringPhase(Phase.BEGINNING)) shouldBe false
+        onlyInUpkeep(ActivationRestriction.DuringStep(Step.END)) shouldBe false
+        onlyInUpkeep(ActivationRestriction.OnlyIfCondition(Conditions.IsInStep(Step.UPKEEP, Step.DRAW))) shouldBe false
     }
 })

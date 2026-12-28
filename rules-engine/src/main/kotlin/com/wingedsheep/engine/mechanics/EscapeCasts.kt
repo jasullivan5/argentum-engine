@@ -3,7 +3,6 @@ package com.wingedsheep.engine.mechanics
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GraveyardCardsHaveEscape
@@ -11,9 +10,6 @@ import com.wingedsheep.sdk.scripting.KeywordAbility
 
 /** Escape costs available from printed abilities, individual grants, and battlefield statics. */
 object EscapeCasts {
-    fun printedEscape(cardDef: CardDefinition?): KeywordAbility.Escape? =
-        cardDef?.keywordAbilities?.filterIsInstance<KeywordAbility.Escape>()?.firstOrNull()
-
     fun availableEscape(
         state: GameState,
         cardId: EntityId,
@@ -21,18 +17,26 @@ object EscapeCasts {
         controllerId: EntityId,
         cardRegistry: CardRegistry,
         predicateEvaluator: PredicateEvaluator,
+        castAs: CardDefinition? = null,
     ): List<KeywordAbility.Escape> = buildList {
-        addAll(cardDef?.keywordAbilities?.filterIsInstance<KeywordAbility.Escape>().orEmpty())
-        for (grant in state.grantedKeywordAbilities) {
-            if (grant.entityId == cardId && grant.ability is KeywordAbility.Escape) add(grant.ability)
+        // "Cards in graveyards lose all abilities" (Yixlid Jailer) takes the printed ones, and any
+        // grant it postdates (CR 613.7).
+        val projected = state.projectedState
+        if (!projected.hasLostAbilitiesInGraveyard(cardId)) {
+            addAll(cardDef?.keywordAbilities?.filterIsInstance<KeywordAbility.Escape>().orEmpty())
         }
-        val cardComponent = state.getEntity(cardId)?.get<CardComponent>() ?: return@buildList
+        for (grant in state.grantedKeywordAbilities) {
+            if (grant.entityId == cardId && grant.ability is KeywordAbility.Escape &&
+                !projected.graveyardGrantLost(cardId, grant.timestamp)) {
+                grant.abilityFor(state, cardDef, castAs)?.let { add(it as KeywordAbility.Escape) }
+            }
+        }
         val grants = GraveyardCastGrants.reaching<GraveyardCardsHaveEscape>(
             state, cardId, controllerId, cardRegistry, predicateEvaluator,
-            filterOf = { it.filter }, yourTurnOnly = { it.duringYourTurnOnly },
+            filterOf = { it.filter }, yourTurnOnly = { it.duringYourTurnOnly }, castAs = castAs,
         )
         for ((_, grant) in grants) {
-            val cost = grant.cost ?: if (cardDef?.hasNoManaCost == true) continue else cardComponent.manaCost
+            val cost = grant.cost ?: state.grantedManaCost(cardId, cardDef, castAs) ?: continue
             add(KeywordAbility.Escape(cost, grant.additionalCost))
         }
     }.distinct()

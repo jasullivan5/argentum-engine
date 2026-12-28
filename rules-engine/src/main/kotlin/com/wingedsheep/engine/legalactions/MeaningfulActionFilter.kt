@@ -66,6 +66,13 @@ interface PriorityAction {
      * marks it with this text.
      */
     val inertReason: String? get() = null
+
+    /**
+     * Whether this is an activated ability whose own restrictions allow it in the current step and in
+     * no other ("Activate only during your upkeep"): letting the step go by gives the chance up, so
+     * it is worth a stop in a step that otherwise passes without asking.
+     */
+    val onlyThisStep: Boolean get() = false
 }
 
 /**
@@ -116,7 +123,8 @@ enum class OwnStackStop {
  *   paying ~0.40 ms to find that out, and a rollout crosses ~20-30 windows per playout.
  *
  * The third is a strict subset of the second by construction — it fires only on the
- * (turn, step) combinations where [autoPassVerdict] ignores the action list entirely — and
+ * (turn, step) combinations where [autoPassVerdict] ignores the action list entirely, and leaves
+ * your own upkeep to the full check while you may hold an ability only usable there — and
  * `AutoPassParityTest` holds that invariant over a corpus of real game states.
  */
 object MeaningfulActionFilter {
@@ -166,6 +174,14 @@ object MeaningfulActionFilter {
         // Paying to stop a waiting delayed trigger (CR 116.2c, Quenchable Fire's {U}) is a special
         // action taken any time you have priority, and its window closes when the trigger fires.
         "StopDelayedTrigger",
+        // CR 116.2: turning a card face up, including a hidden agenda, can be a player's
+        // only way to act before an opposing spell resolves.
+        "TurnFaceUp",
+        // An Aura may be keeping a needed blocker or an activated ability unavailable.
+        "IgnoreStaticEffect",
+        // A land is offered outside a main phase with an empty stack only while it may be played as
+        // though it had flash (Scout's Warning over Dryad Arbor), so it is a response there.
+        "PlayLand",
     )
 
     /** Combat steps the engine auto-skips when no creatures are attacking (CR 508.8). */
@@ -179,6 +195,8 @@ object MeaningfulActionFilter {
      * Steps on the player's **own** turn where [autoPassVerdict] passes no matter what actions are
      * available — the basis of [canAutoPassWithoutEnumerating]. Derived from
      * [shouldAutoPassOnMyTurn]: every branch there that ignores its `meaningfulActions` argument.
+     * The upkeep has two exceptions, checked before either gets here: [isLastWindowBeforeDeckingDraw]
+     * and an ability usable in no other step ([PriorityAction.onlyThisStep]).
      */
     private val UNCONDITIONAL_PASS_ON_MY_TURN = setOf(
         Step.UNTAP, Step.UPKEEP, Step.DRAW,
@@ -215,13 +233,13 @@ object MeaningfulActionFilter {
         if (action.actionType == "DeclareAttackers") return !action.validAttackers.isNullOrEmpty()
         if (action.actionType == "DeclareBlockers") return !action.validBlockers.isNullOrEmpty()
 
-        // A land drop is always meaningful when it's offered.
-        if (action.actionType == "PlayLand") return true
+        // A land drop is meaningful whenever it can be made. A land playable from exile is offered
+        // greyed out outside its window, and that is no reason to stop.
+        if (action.actionType == "PlayLand") return action.isAffordableAction
 
-        // Paying to ignore a static effect (CR 116.2d, Leonin Arbiter's {2}) only prepares another
-        // play — the search it lets through is its own action — so on its own it is never a reason
-        // to stop. The AI weighs it as the first half of that play (`Strategist.optOutFollowUps`).
-        if (action.actionType == "IgnoreStaticEffect") return false
+        // Mana-only opt-outs prepare another play, such as a search. A card payment on an Aura
+        // may be the only way to open an activation or free a blocker before the next step.
+        if (action.actionType == "IgnoreStaticEffect" && action.additionalCostType == null) return false
 
         // A targeted spell that cannot be legally targeted is invisible — casting it isn't
         // possible. Both shapes count: the single-requirement one whose `validTargets` is empty,
@@ -249,6 +267,46 @@ object MeaningfulActionFilter {
     // ─────────────────────────────────────────────────────────────────────────
     // The whole-window decision
     // ─────────────────────────────────────────────────────────────────────────
+
+    /** Fast is opt-in for human seats. Keep this separate from the AI's Auto shortcuts. */
+    fun fastPassVerdict(
+        state: GameState,
+        playerId: EntityId,
+        legalActions: List<PriorityAction>,
+        myTurnStops: Set<Step> = emptySet(),
+        opponentTurnStops: Set<Step> = emptySet(),
+        ownStackStops: Set<OwnStackStop> = emptySet(),
+    ): AutoPassVerdict {
+        if (state.priorityPlayerId != playerId) return STOP_NO_PRIORITY
+        if (state.pendingDecision != null) return STOP_PENDING_DECISION
+
+        val myTurn = state.isActiveTurnFor(playerId)
+        // A marked step holds every window, even over a yielded ability or our own spell.
+        if (state.step in (if (myTurn) myTurnStops else opponentTurnStops)) {
+            return AutoPassVerdict(false, "STOP: Fast step override for ${state.step}")
+        }
+        if (state.stack.isNotEmpty()) {
+            if (stackItemController(state, state.stack.last()) == playerId) {
+                return stackVerdict(state, playerId, legalActions.filter(::isMeaningful), false, null, ownStackStops)
+            }
+            return PASS_FAST
+        }
+        if (myTurn && (state.step == Step.PRECOMBAT_MAIN || state.step == Step.POSTCOMBAT_MAIN)) {
+            return AutoPassVerdict(false, "STOP: Fast main phase")
+        }
+        // A server auto-pass can submit an empty declaration. Never do that for a real choice.
+        if (legalActions.any { (it.actionType == "DeclareAttackers" || it.actionType == "DeclareBlockers") && isMeaningful(it) }) {
+            return AutoPassVerdict(false, "STOP: Fast combat declaration")
+        }
+        return PASS_FAST
+    }
+
+    /** Next response excludes our own objects and a teammate's, even in shared turns. */
+    fun opponentOnStack(state: GameState, playerId: EntityId): Boolean {
+        val top = state.stack.lastOrNull() ?: return false
+        val controller = stackItemController(state, top) ?: return false
+        return state.isOpponentOf(controller, playerId)
+    }
 
     /** [autoPassVerdict]'s boolean, for callers that don't want the reason. */
     fun shouldAutoPass(
@@ -361,6 +419,10 @@ object MeaningfulActionFilter {
             return respondOrPass(meaningfulActions, "My upkeep with an empty library")
         }
 
+        if (isMyTurn && state.step == Step.UPKEEP && meaningfulActions.any { it.onlyThisStep }) {
+            return STOP_UPKEEP_ONLY_ABILITY
+        }
+
         return if (isMyTurn) {
             shouldAutoPassOnMyTurn(state.step, meaningfulActions)
         } else {
@@ -380,8 +442,12 @@ object MeaningfulActionFilter {
      * opponent's end step. It also requires an empty stack (a non-empty one routes through the
      * stack rules, which read `holdPriority`) and no stop overrides, which is why the human-facing
      * server never calls it.
+     *
+     * In the player's own upkeep it first looks for an ability usable only there
+     * ([StepOnlyAbilities.mayBeHeld]) — a walk over the card definitions in play and in hand, far
+     * cheaper than enumerating. Without a [cardRegistry] it can't look, so that step isn't skipped.
      */
-    fun canAutoPassWithoutEnumerating(state: GameState, playerId: EntityId): Boolean {
+    fun canAutoPassWithoutEnumerating(state: GameState, playerId: EntityId, cardRegistry: CardRegistry?): Boolean {
         if (state.priorityPlayerId != playerId) return false
         if (state.pendingDecision != null) return false
         if (state.stack.isNotEmpty()) return false
@@ -390,11 +456,27 @@ object MeaningfulActionFilter {
         if (isLastWindowBeforeDeckingDraw(state, playerId)) return false
         val unconditional =
             if (isMyTurn) UNCONDITIONAL_PASS_ON_MY_TURN else UNCONDITIONAL_PASS_ON_OPPONENT_TURN
-        if (state.step in unconditional) return true
+        if (state.step in unconditional) {
+            return !isMyTurn || state.step != Step.UPKEEP ||
+                (cardRegistry != null && !StepOnlyAbilities.mayBeHeld(state, playerId, Step.UPKEEP, cardRegistry))
+        }
 
         // The one action-independent window left: the opponent declared attackers and there are
         // none, so there is nothing to respond to. Cheap — `getBattlefield()` is memoized.
         return !isMyTurn && state.step == Step.DECLARE_ATTACKERS && !hasAttackers(state)
+    }
+
+    /**
+     * The [actions] a player who only takes windows auto-pass would stop in should weigh. In your own
+     * upkeep a stop is for the abilities usable only there, so nothing else is kept beside them: an
+     * instant is better held than spent because the window happened to open. Everywhere else, and with
+     * a stack to answer or an empty library ahead, the list comes back as it is.
+     */
+    fun <T : PriorityAction> actionsForWindow(state: GameState, playerId: EntityId, actions: List<T>): List<T> {
+        if (state.step != Step.UPKEEP || !state.isActiveTurnFor(playerId) || state.stack.isNotEmpty() ||
+            state.pendingDecision != null || isLastWindowBeforeDeckingDraw(state, playerId)
+        ) return actions
+        return actions.filter { it.onlyThisStep || it.actionType == "PassPriority" || it.isManaAbility }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -502,7 +584,8 @@ object MeaningfulActionFilter {
 
     /**
      * Rule 3 — your own turn. Arena is very aggressive here: you stop at main phases and at
-     * declare attackers, and speed through everything else unless a combat trick is live.
+     * declare attackers, and speed through everything else unless a combat trick is live. (An ability
+     * usable only in the upkeep has already stopped there, in [autoPassVerdict].)
      *
      * Every branch that ignores [meaningfulActions] is listed in [UNCONDITIONAL_PASS_ON_MY_TURN];
      * keep the two in step.
@@ -619,11 +702,14 @@ object MeaningfulActionFilter {
     // Verdicts with no interpolated detail, hoisted so the hot path allocates nothing.
     private val STOP_NO_PRIORITY = AutoPassVerdict(false, "STOP: Player does not hold priority")
     private val STOP_PENDING_DECISION = AutoPassVerdict(false, "STOP: A decision is pending")
+    private val STOP_UPKEEP_ONLY_ABILITY =
+        AutoPassVerdict(false, "STOP: My upkeep (have an ability usable only now)")
     private val PASS_NOTHING_MEANINGFUL = AutoPassVerdict(true, "AUTO-PASS: No meaningful actions available")
     private val PASS_ORPHANED_TURN =
         AutoPassVerdict(true, "AUTO-PASS: Main phase of a turn whose player has left the game (CR 800.4j)")
     private val PASS_NO_ATTACKERS_DECLARED =
         AutoPassVerdict(true, "AUTO-PASS: Opponent's declare attackers (no attackers declared)")
+    private val PASS_FAST = AutoPassVerdict(true, "AUTO-PASS: Fast optional window")
     private val PASS_OWN_STACK_ITEM = AutoPassVerdict(true, "AUTO-PASS: Own spell/ability on top of stack")
     private val STOP_OWN_STACK_ITEM_BUT_HOLDING =
         AutoPassVerdict(false, "STOP: Own spell/ability on top of stack but player has holdPriority action")

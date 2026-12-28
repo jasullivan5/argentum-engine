@@ -4,6 +4,7 @@ import com.wingedsheep.ai.engine.knowledge.DeckSynergy
 import com.wingedsheep.ai.engine.knowledge.SynergyAxes
 import com.wingedsheep.ai.engine.knowledge.SynergyAxis
 import com.wingedsheep.mtg.sets.definitions.arb.cards.KnotvinePaladin
+import com.wingedsheep.mtg.sets.definitions.nem.cards.StrongholdDiscipline
 import com.wingedsheep.mtg.sets.definitions.roe.cards.PennonBlade
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.dsl.Conditions
@@ -57,7 +58,7 @@ class CreatureCountSynergyAxesTest : FunSpec({
         SynergyAxes.of(drawPer(DynamicAmounts.creaturesYouControl(), "Test Census")).rewards shouldContain
             SynergyAxis.CREATURES_ENTER
         SynergyAxes.of(
-            drawPer(DynamicAmount.Count(Player.You, Zone.BATTLEFIELD, GameObjectFilter.Creature), "Test Roll Call")
+            drawPer(DynamicAmount.AggregateBattlefield(Player.You, GameObjectFilter.Creature), "Test Roll Call")
         ).rewards shouldContain SynergyAxis.CREATURES_ENTER
     }
 
@@ -110,6 +111,10 @@ class CreatureCountSynergyAxesTest : FunSpec({
         listOf(tribal, theirs, lonely, outnumbered).forEach {
             SynergyAxes.of(it).rewards shouldNotContain SynergyAxis.CREATURES_ENTER
         }
+    }
+
+    test("a count inside a loop over every player (Stronghold Discipline) is each visited board's, no payoff") {
+        SynergyAxes.of(StrongholdDiscipline).rewards shouldNotContain SynergyAxis.CREATURES_ENTER
     }
 
     test("the deck scorer counts Pennon Blade fed beside creatures, unfed beside spells") {

@@ -259,23 +259,13 @@
                         "intoBackFace": true
                     },
                     "effect": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "AddMana",
-                                "color": "RED",
-                                "amount": {
-                                    "type": "Fixed",
-                                    "amount": 2
-                                }
-                            },
-                            {
-                                "type": "RetainUnspentMana",
-                                "colors": [
-                                    "RED"
-                                ]
-                            }
-                        ]
+                        "type": "AddMana",
+                        "color": "RED",
+                        "amount": {
+                            "type": "Fixed",
+                            "amount": 2
+                        },
+                        "expiry": "KEPT_UNTIL_END_OF_TURN"
                     },
                     "descriptionOverride": "When this creature transforms into Deadly Dancer, add {R}{R}. Until end of turn, you don't lose this mana as steps and phases end."
                 }
@@ -395,7 +385,7 @@
                             "amount": 1
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "name:Ancestral Anger"
@@ -1871,7 +1861,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Graveyard",
                                         "filter": "creature"
@@ -1941,13 +1931,13 @@
                 {
                     "type": "SetBasePowerToughnessDynamicStatic",
                     "power": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
                     },
                     "toughness": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -4214,11 +4204,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -4230,32 +4221,6 @@
             },
             {
                 "id": "Circle of Confinement:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
-            },
-            {
-                "id": "Circle of Confinement:3",
                 "trigger": {
                     "type": "SpellCastEvent",
                     "spellFilter": {
@@ -4604,7 +4569,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "nonland permanent"
+                        "group": {
+                            "baseFilter": "nonland permanent"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -4646,13 +4613,13 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
                             "operator": "GT",
                             "right": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "ControllerOfSource",
                                 "zone": "Hand"
                             }
@@ -6602,14 +6569,16 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": {
-                                            "cardPredicates": [
-                                                "IsCreature",
-                                                {
-                                                    "type": "NotSubtype",
-                                                    "subtype": "Demon"
-                                                }
-                                            ]
+                                        "group": {
+                                            "baseFilter": {
+                                                "cardPredicates": [
+                                                    "IsCreature",
+                                                    {
+                                                        "type": "NotSubtype",
+                                                        "subtype": "Demon"
+                                                    }
+                                                ]
+                                            }
                                         },
                                         "player": "You"
                                     },
@@ -7722,7 +7691,7 @@
                 "powerBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -8486,8 +8455,9 @@
                     "toughnessBonus": 2
                 },
                 "condition": {
-                    "type": "EnchantedCreatureHasSubtype",
-                    "subtype": "Vampire"
+                    "type": "EntityMatches",
+                    "entity": "EnchantedPermanent",
+                    "filter": "Vampire"
                 }
             },
             {
@@ -8500,8 +8470,9 @@
                 "condition": {
                     "type": "Not",
                     "condition": {
-                        "type": "EnchantedCreatureHasSubtype",
-                        "subtype": "Vampire"
+                        "type": "EntityMatches",
+                        "entity": "EnchantedPermanent",
+                        "filter": "Vampire"
                     }
                 }
             }
@@ -10713,7 +10684,12 @@
                                 {
                                     "type": "TargetObject",
                                     "filter": {
-                                        "baseFilter": "ctrl:opponent",
+                                        "baseFilter": {
+                                            "controllerPredicate": {
+                                                "type": "ControllerNot",
+                                                "predicate": "ControlledByYou"
+                                            }
+                                        },
                                         "zone": "Stack"
                                     }
                                 }
@@ -13789,7 +13765,7 @@
                             "type": "AddDynamicCounters",
                             "counterType": "PLUS_ONE_PLUS_ONE",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
@@ -15265,7 +15241,7 @@
                     "to": "Graveyard"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -15401,7 +15377,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature mv<=2"
+                        "group": {
+                            "baseFilter": "creature mv<=2"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -15423,7 +15401,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -15942,7 +15922,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -16497,9 +16477,8 @@
                 "effect": {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": {
                             "cardPredicates": [
                                 {
@@ -17382,24 +17361,45 @@
     "oracleText": "Until end of turn, target creature becomes a blue Serpent with base power and toughness 5/5.",
     "script": {
         "spellEffect": {
-            "type": "BecomeCreature",
-            "target": {
-                "type": "BoundVariable",
-                "name": "t0"
-            },
-            "power": {
-                "type": "Fixed",
-                "amount": 5
-            },
-            "toughness": {
-                "type": "Fixed",
-                "amount": 5
-            },
-            "creatureTypes": [
-                "Serpent"
-            ],
-            "colors": [
-                "BLUE"
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "SetCreatureSubtypes",
+                    "subtypes": [
+                        "Serpent"
+                    ],
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "duration": "EndOfTurn"
+                },
+                {
+                    "type": "ChangeColor",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "colors": [
+                        "BLUE"
+                    ]
+                },
+                {
+                    "type": "SetBaseStats",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "power": {
+                        "type": "Fixed",
+                        "amount": 5
+                    },
+                    "toughness": {
+                        "type": "Fixed",
+                        "amount": 5
+                    },
+                    "duration": "EndOfTurn"
+                }
             ]
         },
         "targetRequirements": [
@@ -18493,7 +18493,9 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": "land Forest",
+                                        "group": {
+                                            "baseFilter": "land Forest"
+                                        },
                                         "player": "You"
                                     },
                                     "storeAs": "gathered0"
@@ -18527,7 +18529,7 @@
                     "then": {
                         "type": "GrantKeyword",
                         "keyword": "TRAMPLE",
-                        "target": "EquippedCreature"
+                        "target": "TriggeringEntity"
                     }
                 }
             }
@@ -19439,7 +19441,15 @@
                     "space": {
                         "type": "IterationSpace.Group",
                         "filter": {
-                            "baseFilter": "creature ctrl:opponent"
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsCreature"
+                                ],
+                                "controllerPredicate": {
+                                    "type": "ControllerNot",
+                                    "predicate": "ControlledByYou"
+                                }
+                            }
                         }
                     },
                     "body": {
@@ -19465,7 +19475,10 @@
                                 "counterType": "SLIME"
                             }
                         ],
-                        "controllerPredicate": "ControlledByOpponent"
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
                     },
                     "from": "Battlefield",
                     "to": "Graveyard"
@@ -19522,7 +19535,15 @@
             {
                 "type": "GrantDynamicStats",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "powerBonus": {
                     "type": "Multiply",
@@ -20270,7 +20291,7 @@
                 "effect": {
                     "type": "CreateToken",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -21999,7 +22020,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }

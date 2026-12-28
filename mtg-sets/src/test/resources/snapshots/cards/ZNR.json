@@ -353,14 +353,16 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        "IsEquipped"
-                                    ],
-                                    "controllerPredicate": "ControlledByYou"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            "IsEquipped"
+                                        ],
+                                        "controllerPredicate": "ControlledByYou"
+                                    }
                                 }
                             },
                             "storeAs": "gathered0"
@@ -777,7 +779,7 @@
                         "gate": {
                             "type": "Gate.WhenCondition",
                             "condition": {
-                                "type": "SourceAttackedPlayerThisTurn",
+                                "type": "SourceAttackedPlayer",
                                 "player": "You"
                             }
                         },
@@ -881,7 +883,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -1576,7 +1578,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -3070,7 +3072,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "land",
+                                    "group": {
+                                        "baseFilter": "land"
+                                    },
                                     "player": "You"
                                 },
                                 "storeAs": "confoundingConundrumLands"
@@ -4039,19 +4043,11 @@
                                 "type": "ToZone",
                                 "zone": "Battlefield"
                             },
-                            "storeMovedAs": "moved2",
-                            "addCounterType": "PLUS_ONE_PLUS_ONE"
-                        },
-                        {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Collection",
-                                "collection": "moved2"
-                            },
-                            "body": {
-                                "type": "AddCreatureType",
-                                "subtype": "Vampire",
-                                "target": "IterationEntity"
+                            "addCounterType": "PLUS_ONE_PLUS_ONE",
+                            "entersWith": {
+                                "addedSubtypes": [
+                                    "Vampire"
+                                ]
                             }
                         }
                     ]
@@ -5645,10 +5641,22 @@
     "script": {
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "MENACE",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ],
         "replacementEffects": [
@@ -5716,9 +5724,8 @@
                             "type": "LeastAmongPlayers",
                             "players": "EachOpponent",
                             "inner": {
-                                "type": "Count",
+                                "type": "AggregateBattlefield",
                                 "player": "You",
-                                "zone": "Battlefield",
                                 "filter": "basicland"
                             }
                         },
@@ -6089,7 +6096,7 @@
                             "name": "t1"
                         },
                         "dynamicPower": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": {
                                 "type": "BoundVariable",
                                 "name": "t1"
@@ -6097,7 +6104,7 @@
                             "zone": "Hand"
                         },
                         "dynamicToughness": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": {
                                 "type": "BoundVariable",
                                 "name": "t1"
@@ -6540,11 +6547,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -6552,32 +6560,6 @@
                         "baseFilter": "nonland permanent ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Journey to Oblivion:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ],
@@ -6994,9 +6976,8 @@
                         ]
                     },
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "Wizard"
                     },
                     "nextSpellOnly": true
@@ -7178,7 +7159,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "land",
+                                "group": {
+                                    "baseFilter": "land"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -7769,7 +7752,8 @@
                                 "type": "BoundVariable",
                                 "name": "t0"
                             },
-                            "duration": "UntilYourNextTurn"
+                            "duration": "UntilYourNextTurn",
+                            "gainsAbility": false
                         }
                     ]
                 },
@@ -8191,7 +8175,7 @@
                                     "condition": {
                                         "type": "Compare",
                                         "left": {
-                                            "type": "Count",
+                                            "type": "AggregateZone",
                                             "player": "You",
                                             "zone": "Graveyard"
                                         },
@@ -8531,7 +8515,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "instant|sorcery"
@@ -9278,7 +9262,7 @@
                                 "type": "GreatestAmongPlayers",
                                 "players": "EachOpponent",
                                 "inner": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Graveyard"
                                 }
@@ -9498,7 +9482,7 @@
                             "type": "GreatestAmongPlayers",
                             "players": "EachOpponent",
                             "inner": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard"
                             }
@@ -9524,7 +9508,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -10364,7 +10348,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "artifact Equipment",
+                                "group": {
+                                    "baseFilter": "artifact Equipment"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered1"
@@ -10664,7 +10650,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -11535,7 +11521,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "nonland permanent"
+                        "group": {
+                            "baseFilter": "nonland permanent"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -12155,7 +12143,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "land",
+                                    "group": {
+                                        "baseFilter": "land"
+                                    },
                                     "player": "You"
                                 },
                                 "storeAs": "gathered0"
@@ -12723,7 +12713,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -12743,7 +12733,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -13027,7 +13017,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "artifact Equipment",
+                                    "group": {
+                                        "baseFilter": "artifact Equipment"
+                                    },
                                     "player": "You",
                                     "includeAttachments": true
                                 },
@@ -14181,7 +14173,7 @@
                     "count": {
                         "type": "Add",
                         "left": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         },
@@ -14603,7 +14595,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature|planeswalker mv<=3"
+                        "group": {
+                            "baseFilter": "creature|planeswalker mv<=3"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -15174,7 +15168,21 @@
                     "type": "TargetObject",
                     "optional": true,
                     "filter": {
-                        "baseFilter": "nonland permanent nontoken mv<=4 ctrl:opponent"
+                        "baseFilter": {
+                            "cardPredicates": [
+                                "IsNonland",
+                                "IsPermanent",
+                                "IsNontoken",
+                                {
+                                    "type": "ManaValueAtMost",
+                                    "max": 4
+                                }
+                            ],
+                            "controllerPredicate": {
+                                "type": "ControllerNot",
+                                "predicate": "ControlledByYou"
+                            }
+                        }
                     },
                     "id": "t0"
                 }
@@ -16018,7 +16026,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -17397,7 +17405,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "land",
+                                    "group": {
+                                        "baseFilter": "land"
+                                    },
                                     "player": "You"
                                 },
                                 "storeAs": "gathered0"
@@ -18731,7 +18741,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "Each",
                         "zone": "Exile",
                         "filter": {
@@ -19187,7 +19197,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "land",
+                                "group": {
+                                    "baseFilter": "land"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"

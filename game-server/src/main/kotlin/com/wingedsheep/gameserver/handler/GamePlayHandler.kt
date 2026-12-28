@@ -1,5 +1,6 @@
 package com.wingedsheep.gameserver.handler
 
+import com.wingedsheep.gameserver.ai.bestOpeningHand
 import com.wingedsheep.gameserver.ai.AiGameManager
 import com.wingedsheep.gameserver.ai.AiWebSocketSession
 import com.wingedsheep.gameserver.deck.DeckPrintings
@@ -121,12 +122,14 @@ class GamePlayHandler(
             is ClientMessage.SubmitAction -> handleSubmitAction(session, message)
             is ClientMessage.Concede -> handleConcede(session, message.subgameOnly)
             is ClientMessage.CancelGame -> handleCancelGame(session)
-            is ClientMessage.KeepHand -> handleKeepHand(session)
+            is ClientMessage.KeepHand -> handleKeepHand(session, message.handIndex)
             is ClientMessage.Mulligan -> handleMulligan(session)
+            is ClientMessage.ExileAndRedraw -> handleMulligan(session, exileAndRedraw = true, handIndex = message.handIndex)
             is ClientMessage.ChooseBottomCards -> handleChooseBottomCards(session, message)
             is ClientMessage.UpdateAttackerTargets -> handleUpdateAttackerTargets(session, message)
             is ClientMessage.UpdateBlockerAssignments -> handleUpdateBlockerAssignments(session, message)
             is ClientMessage.SetFullControl -> handleSetFullControl(session, message)
+            is ClientMessage.SetNextResponse -> handleSetNextResponse(session, message)
             is ClientMessage.SetPriorityMode -> handleSetPriorityMode(session, message)
             is ClientMessage.SetStopOverrides -> handleSetStopOverrides(session, message)
             is ClientMessage.SetAbilityYield -> handleSetAbilityYield(session, message)
@@ -365,7 +368,8 @@ class GamePlayHandler(
     }
 
     private fun sendMulliganDecision(gameSession: GameSession, playerSession: PlayerSession) {
-        val decision = gameSession.getMulliganDecision(playerSession.playerId)
+        val decision = gameSession.getChooseBottomCardsMessage(playerSession.playerId)
+            ?: gameSession.getMulliganDecision(playerSession.playerId)
         sender.send(playerSession.webSocketSession, decision)
     }
 
@@ -444,7 +448,7 @@ class GamePlayHandler(
         aiGameManager.setThinkingDelay(aiPlayerId, thinkingDelayMs)
     }
 
-    private fun handleKeepHand(session: WebSocketSession) {
+    private fun handleKeepHand(session: WebSocketSession, handIndex: Int) {
         val playerSession = sessionRegistry.getPlayerSession(session.id)
         if (playerSession == null) {
             sender.sendError(session, ErrorCode.NOT_CONNECTED, "Not connected")
@@ -458,7 +462,7 @@ class GamePlayHandler(
             return
         }
 
-        val result = gameSession.keepHand(playerSession.playerId)
+        val result = gameSession.keepHand(playerSession.playerId, handIndex)
         when (result) {
             is GameSession.MulliganActionResult.Success -> {
                 logger.info("Player ${playerSession.playerName} kept hand")
@@ -477,7 +481,7 @@ class GamePlayHandler(
         }
     }
 
-    private fun handleMulligan(session: WebSocketSession) {
+    private fun handleMulligan(session: WebSocketSession, exileAndRedraw: Boolean = false, handIndex: Int = 0) {
         val playerSession = sessionRegistry.getPlayerSession(session.id)
         if (playerSession == null) {
             sender.sendError(session, ErrorCode.NOT_CONNECTED, "Not connected")
@@ -491,11 +495,12 @@ class GamePlayHandler(
             return
         }
 
-        val result = gameSession.takeMulligan(playerSession.playerId)
+        val result = gameSession.takeMulligan(playerSession.playerId, exileAndRedraw, handIndex)
         when (result) {
             is GameSession.MulliganActionResult.Success -> {
                 val count = gameSession.getMulliganCount(playerSession.playerId)
-                logger.info("Player ${playerSession.playerName} mulliganed (count: $count)")
+                val action = if (exileAndRedraw) "exiled their hand and redrew" else "mulliganed"
+                logger.info("Player ${playerSession.playerName} $action (mulligans: $count)")
                 sendMulliganDecision(gameSession, playerSession)
             }
             is GameSession.MulliganActionResult.NeedsBottomCards -> {
@@ -525,6 +530,10 @@ class GamePlayHandler(
         val result = gameSession.chooseBottomCards(playerSession.playerId, message.cardIds)
         when (result) {
             is GameSession.MulliganActionResult.Success -> {
+                if (!gameSession.hasMulliganComplete(playerSession.playerId)) {
+                    sendMulliganDecision(gameSession, playerSession)
+                    return
+                }
                 logger.info("Player ${playerSession.playerName} completed mulligan")
                 val finalHandSize = gameSession.getHand(playerSession.playerId).size
                 sender.send(session, ServerMessage.MulliganComplete(finalHandSize))
@@ -695,7 +704,10 @@ class GamePlayHandler(
         val customMessage = gameSession.stallMessage()
             ?: events.filterIsInstance<PlayerLostEvent>().firstOrNull()?.message
         val ante = settleAnte(gameSession)
-        val message = ServerMessage.GameOver(winnerId, gameOverReason, customMessage, gameSession.sessionId, winnerIds, ante)
+        val message = ServerMessage.GameOver(
+            winnerId, gameOverReason, customMessage, gameSession.sessionId, winnerIds, ante,
+            canPlayAgain = gameSession.playAgainVsAi,
+        )
 
         gameSession.getPlayers()
             .filterNot { it.playerId in gameSession.departedForMatch }
@@ -1061,7 +1073,7 @@ class GamePlayHandler(
             // has re-seated behind the overlay) but before the spectator feed.
             notifyEliminatedSeats(gameSession)
 
-            // A restarted game (CR 727) and a subgame (CR 729) both begin with mulligans.
+            // A restarted game (CR 728) and a subgame (CR 729) both begin with mulligans.
             if (allEvents.any { it is GameRestartedEvent || it is SubgameStartedEvent }) beginRestartedGameMulligans(gameSession)
 
             // Update spectators. (Replay recording no longer happens here — the compact replay
@@ -1094,7 +1106,7 @@ class GamePlayHandler(
     }
 
     /**
-     * A card restarted the game (CR 727): the new game starts with mulligans like any other, so
+     * A card restarted the game (CR 728): the new game starts with mulligans like any other, so
      * every seat gets its opening-hand decision again — AI seats answer it through the same
      * message — and the "everyone has kept" broadcast is re-armed for this round.
      */
@@ -1119,29 +1131,14 @@ class GamePlayHandler(
         val maxLoops = 100
 
         while (loopCount < maxLoops) {
-            if (gameSession.isGameOver()) break
-            val autoPassPlayer = gameSession.getAutoPassPlayer() ?: break
-
-            // Never auto-pass combat declarations for AI players — the AI controller
-            // needs to decide which creatures to attack/block with. executeAutoPass would
-            // submit empty maps (= no attacks, no blocks).
-            if (aiGameManager.isAiPlayer(autoPassPlayer)) {
-                val state = gameSession.getStateForTesting()
-                if (state != null && (state.step == com.wingedsheep.sdk.core.Step.DECLARE_ATTACKERS || state.step == com.wingedsheep.sdk.core.Step.DECLARE_BLOCKERS)) {
-                    logger.debug("Skipping auto-pass for AI player at {} — AI will handle combat", state.step)
-                    break
-                }
-                // A window smart auto-pass skips that the AI wants to act in (Silence in the
-                // opponent's upkeep): leave the priority with the AI, which decides on its own.
-                if (state != null && aiGameManager.aiWantsPriority(gameSession.sessionId, autoPassPlayer, state)) {
-                    logger.debug("Skipping auto-pass for AI player at {} — AI wants this window", state.step)
-                    break
-                }
-            }
-
-            logger.debug("Auto-passing for player: ${autoPassPlayer.value}")
-
-            val result = gameSession.executeAutoPass(autoPassPlayer)
+            val result = gameSession.advanceAutomaticPriority { player, state ->
+                // AI seats choose their own declarations and can request other skipped windows.
+                aiGameManager.isAiPlayer(player) && (
+                    state.step == com.wingedsheep.sdk.core.Step.DECLARE_ATTACKERS ||
+                        state.step == com.wingedsheep.sdk.core.Step.DECLARE_BLOCKERS ||
+                        aiGameManager.aiWantsPriority(gameSession.sessionId, player, state)
+                    )
+            } ?: break
             when (result) {
                 is GameSession.ActionResult.Success -> allEvents.addAll(result.events)
                 is GameSession.ActionResult.PausedForDecision -> {
@@ -1261,6 +1258,7 @@ class GamePlayHandler(
         val gameSession = getGameSession(session, playerSession) ?: return
 
         val mode = when (message.mode) {
+            "fast" -> GameSession.PriorityMode.FAST
             "auto" -> GameSession.PriorityMode.AUTO
             "stops" -> GameSession.PriorityMode.STOPS
             "fullControl" -> GameSession.PriorityMode.FULL_CONTROL
@@ -1270,11 +1268,21 @@ class GamePlayHandler(
             }
         }
 
-        gameSession.setPriorityMode(playerSession.playerId, mode)
+        val stops = message.stops?.let {
+            GameSession.StopOverrideSettings(it.myTurnStops, it.opponentTurnStops, it.ownStackStops)
+        }
+        gameSession.setPriorityMode(playerSession.playerId, mode, stops)
         logger.info("Player ${playerSession.playerName} set priority mode to ${message.mode}")
 
         // Broadcast state update so the UI reflects the change
         broadcastStateUpdate(gameSession, emptyList())
+    }
+
+    private fun handleSetNextResponse(session: WebSocketSession, message: ClientMessage.SetNextResponse) {
+        val player = sessionRegistry.getPlayerSession(session.id) ?: return
+        val game = getGameSession(session, player) ?: return
+        game.setNextResponse(player.playerId, message.enabled, message.turnNumber)
+        broadcastStateUpdate(game, emptyList())
     }
 
     private fun handleSetStopOverrides(session: WebSocketSession, message: ClientMessage.SetStopOverrides) {
@@ -1661,7 +1669,8 @@ class GamePlayHandler(
 
     fun handleAiMulliganKeep(gameSession: GameSession, aiPlayerId: EntityId) {
         try {
-            val result = gameSession.keepHand(aiPlayerId)
+            val selected = gameSession.getMulliganDecision(aiPlayerId).bestOpeningHand().first
+            val result = gameSession.keepHand(aiPlayerId, selected)
             when (result) {
                 is GameSession.MulliganActionResult.Success -> {
                     logger.info("AI kept hand")

@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.continuations
 
+import com.wingedsheep.engine.state.components.identity.entryChoices
 import com.wingedsheep.engine.core.BeginFirstTurnContinuation
 import com.wingedsheep.engine.core.CardsRevealedEvent
 import com.wingedsheep.engine.core.DecisionResponse
@@ -9,8 +10,10 @@ import com.wingedsheep.engine.core.ExecutionResult
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.LeylineDecisionContinuation
 import com.wingedsheep.engine.core.LeylinePhaseContinuation
+import com.wingedsheep.engine.core.OptionChosenResponse
 import com.wingedsheep.engine.core.Outcome
 import com.wingedsheep.engine.core.ProgramOrigin
+import com.wingedsheep.engine.core.RestartAgendaContinuation
 import com.wingedsheep.engine.core.YesNoResponse
 import com.wingedsheep.engine.core.ZoneChangeEvent
 import com.wingedsheep.engine.handlers.EffectContext
@@ -56,8 +59,21 @@ class LeylineContinuationResumer(
 ) : ContinuationResumerModule, AutoResumerModule {
 
     override fun resumers(): List<ContinuationResumer<*>> = listOf(
-        resumer(LeylineDecisionContinuation::class, ::resumeLeylineDecision)
+        resumer(LeylineDecisionContinuation::class, ::resumeLeylineDecision),
+        resumer(RestartAgendaContinuation::class, ::resumeRestartAgenda)
     )
+
+    /** One choice for a restarted game's conspiracies. [com.wingedsheep.engine.core.GameRestarter] asks for the next. */
+    private fun resumeRestartAgenda(
+        state: GameState,
+        continuation: RestartAgendaContinuation,
+        response: DecisionResponse,
+        checkForMore: CheckForMore
+    ): ExecutionResult {
+        val chosen = (response as? OptionChosenResponse)?.let { continuation.options.getOrNull(it.optionIndex) }
+            ?: return ExecutionResult.error(state, "Expected one of the offered options")
+        return checkForMore(services.gameRestarter.withAgenda(state, continuation, chosen), emptyList())
+    }
 
     override fun autoResumers(): List<AutoResumer<*>> = listOf(
         autoResumer(LeylinePhaseContinuation::class) { state, _, events, checkForMore ->
@@ -184,8 +200,7 @@ class LeylineContinuationResumer(
     ): ExecutionResult? {
         val cardComponent = state.getEntity(leylineCardId)?.get<CardComponent>() ?: return null
         val cardDef = services.cardRegistry.getCard(cardComponent.cardDefinitionId) ?: return null
-        val firstChoice = cardDef.script.replacementEffects
-            .filterIsInstance<EntersWithChoice>()
+        val firstChoice = cardDef.entryChoices(state, leylineCardId, playerId, services.predicateEvaluator.conditions)
             .sortedBy { it.choiceType.ordinal }
             .firstOrNull() ?: return null
 
@@ -201,7 +216,7 @@ class LeylineContinuationResumer(
             carryEvents = transitionEvents.filterNot {
                 it is ZoneChangeEvent && it.entityId == leylineCardId
             },
-            cardNameOptions = if (firstChoice.choiceType == ChoiceType.CARD_NAME) {
+            cardNameOptions = if (firstChoice.choiceType.isCardName) {
                 PermanentEntryReplacements.cardNameOptions(state, services.cardRegistry, playerId, firstChoice)
             } else emptyList(),
         )
@@ -250,10 +265,10 @@ class LeylineContinuationResumer(
         )
         val result = services.effectExecutorRegistry
             .execute(state.pushContinuation(LeylinePhaseContinuation), effect, context)
+            .orNothing()
             .toExecutionResult()
         val events = listOf<GameEvent>(revealed) + result.events
         if (result.outcome is Outcome.Paused) return result.copy(events = events)
-        if (result.outcome is Outcome.Rejected) return result
         val (_, unparked) = result.state.popContinuation()
         return continueLeylinePhase(unparked, events, checkForMore)
     }

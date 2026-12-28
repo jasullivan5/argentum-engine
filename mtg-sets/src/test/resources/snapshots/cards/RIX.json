@@ -440,7 +440,9 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": "creature ctrl:target-opponent"
+                                        "group": {
+                                            "baseFilter": "creature ctrl:target-opponent"
+                                        }
                                     },
                                     "storeAs": "destroyAll_gathered"
                                 },
@@ -533,45 +535,55 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "GatherCards",
-                                        "source": {
-                                            "type": "FromZone",
-                                            "zone": "Hand"
-                                        },
-                                        "storeAs": "hand"
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "ForEach",
+                                    "space": {
+                                        "type": "IterationSpace.Players",
+                                        "players": "EachOpponent"
                                     },
-                                    {
-                                        "type": "SelectFromCollection",
-                                        "from": "hand",
-                                        "selection": {
-                                            "type": "ChooseExactly",
-                                            "count": {
-                                                "type": "Fixed",
-                                                "amount": 1
+                                    "body": {
+                                        "type": "Composite",
+                                        "effects": [
+                                            {
+                                                "type": "GatherCards",
+                                                "source": {
+                                                    "type": "FromZone",
+                                                    "zone": "Hand"
+                                                },
+                                                "storeAs": "gathered1"
+                                            },
+                                            {
+                                                "type": "SelectFromCollection",
+                                                "from": "gathered1",
+                                                "selection": {
+                                                    "type": "ChooseExactly",
+                                                    "count": {
+                                                        "type": "Fixed",
+                                                        "amount": 1
+                                                    }
+                                                },
+                                                "storeSelected": "selected2",
+                                                "prompt": "Choose a card to discard"
                                             }
-                                        },
-                                        "storeSelected": "discarded"
+                                        ]
                                     },
-                                    {
-                                        "type": "MoveCollection",
-                                        "from": "discarded",
-                                        "destination": {
-                                            "type": "ToZone",
-                                            "zone": "Graveyard"
-                                        },
-                                        "moveType": "Discard"
+                                    "collectCollections": {
+                                        "selected2": "collected3"
                                     }
-                                ]
-                            }
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "collected3",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard"
+                                    },
+                                    "moveType": "Discard"
+                                }
+                            ],
+                            "descriptionOverride": "Each opponent discards a card"
                         },
                         {
                             "type": "LoseLife",
@@ -880,45 +892,55 @@
             "type": "Composite",
             "effects": [
                 {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 2
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 2
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose 2 cards to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards 2 cards"
                 },
                 {
                     "type": "Gated",
@@ -1206,7 +1228,10 @@
                     "cost": "CostTap",
                     "effect": {
                         "type": "AddManaOfChoice",
-                        "amount": "YourLifeTotal"
+                        "amount": {
+                            "type": "LifeTotal",
+                            "player": "You"
+                        }
                     },
                     "timing": "ManaAbility",
                     "isManaAbility": true
@@ -1436,11 +1461,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -1452,32 +1478,6 @@
             },
             {
                 "id": "Bishop of Binding:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
-            },
-            {
-                "id": "Bishop of Binding:3",
                 "trigger": "AttackEvent",
                 "effect": {
                     "type": "ModifyStats",
@@ -1543,7 +1543,10 @@
                                 "type": "CompareNumericProperty",
                                 "property": "POWER",
                                 "operator": "GTE",
-                                "amount": "YourLifeTotal"
+                                "amount": {
+                                    "type": "LifeTotal",
+                                    "player": "You"
+                                }
                             }
                         ]
                     }
@@ -2308,7 +2311,14 @@
                 },
                 "effect": {
                     "type": "GrantReplacementEffect",
-                    "replacement": "RedirectTokenCreationController"
+                    "replacement": {
+                        "type": "RedirectEntryController",
+                        "appliesTo": {
+                            "type": "ZoneChangeEvent",
+                            "filter": "token",
+                            "to": "Battlefield"
+                        }
+                    }
                 }
             }
         ]
@@ -7337,13 +7347,15 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            "IsCreature"
-                                        ],
-                                        "statePredicates": [
-                                            "AttackedThisTurn"
-                                        ]
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                "IsCreature"
+                                            ],
+                                            "statePredicates": [
+                                                "AttackedThisTurn"
+                                            ]
+                                        }
                                     }
                                 },
                                 "storeAs": "gathered0"
@@ -7669,7 +7681,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "Each",
                                         "zone": "Exile",
                                         "filter": {
@@ -8076,7 +8088,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t0"
             },
@@ -8576,8 +8596,9 @@
                     "toughnessBonus": 2
                 },
                 "condition": {
-                    "type": "EnchantedCreatureHasSubtype",
-                    "subtype": "Pirate"
+                    "type": "EntityMatches",
+                    "entity": "EnchantedPermanent",
+                    "filter": "Pirate"
                 }
             },
             {
@@ -8590,8 +8611,9 @@
                 "condition": {
                     "type": "Not",
                     "condition": {
-                        "type": "EnchantedCreatureHasSubtype",
-                        "subtype": "Pirate"
+                        "type": "EntityMatches",
+                        "entity": "EnchantedPermanent",
+                        "filter": "Pirate"
                     }
                 }
             }
@@ -10162,17 +10184,19 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "HasCounter",
-                                            "counterType": "PREY"
-                                        }
-                                    ],
-                                    "controllerPredicate": "ControlledByOpponent"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "HasCounter",
+                                                "counterType": "PREY"
+                                            }
+                                        ],
+                                        "controllerPredicate": "ControlledByOpponent"
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -10710,11 +10734,12 @@
                 "id": "Trapjaw Tyrant:1",
                 "trigger": "DamageReceivedEvent",
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -10722,32 +10747,6 @@
                         "baseFilter": "creature ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Trapjaw Tyrant:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -11814,7 +11813,10 @@
                         "tap": false
                     }
                 },
-                "interveningIf": "WasCast",
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                },
                 "descriptionOverride": "When Zacama enters, if you cast it, untap all lands you control."
             }
         ],

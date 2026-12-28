@@ -8,6 +8,7 @@ import com.wingedsheep.engine.mechanics.stack.buildBeheldStoredCollections
 import com.wingedsheep.engine.state.FACE_DOWN_CARD_DISPLAY_NAME
 import com.wingedsheep.engine.state.FACE_DOWN_DISPLAY_NAME
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.LinkedTargetPlayers
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.PlayerComponent
@@ -23,11 +24,21 @@ import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.effects.CompositeEffect
+import com.wingedsheep.sdk.scripting.effects.CreateDelayedTriggerEffect
+import com.wingedsheep.sdk.scripting.effects.CreateTokenCopyOfTargetEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.effects.ModalEffect
+import com.wingedsheep.sdk.scripting.effects.FilterCollectionEffect
+import com.wingedsheep.sdk.scripting.effects.ForEachEffect
 import com.wingedsheep.sdk.scripting.effects.SelfReferentialDescription
+import com.wingedsheep.sdk.scripting.effects.VoteEffect
+import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.DEFAULT_SELF_NOUN
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.targets.resolveSelfNoun
+import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.values.DynamicAmount
+import com.wingedsheep.sdk.serialization.ScriptTreeWalker
 
 /**
  * Renders the text a spell or ability shows on the stack: dynamic amounts evaluated against what
@@ -42,44 +53,20 @@ internal class StackTextRenderer(
     /**
      * Generate stack text with dynamic amounts evaluated to concrete values.
      * Falls back to static description if evaluation fails.
+     *
+     * [effect] has its printed words; an amount is counted by the words [textChanges] left it with.
      */
     fun runtimeStackText(
         state: GameState,
         spellEntityId: EntityId,
         spellOnStack: SpellOnStackComponent,
-        cardDef: CardDefinition
-    ): String? {
-        val text = renderSpellText(state, spellEntityId, spellOnStack, cardDef) ?: return null
-        return if (cardDef.typeLine.isInstant || cardDef.typeLine.isSorcery) nameSelf(text, cardDef.name) else text
-    }
-
-    private fun renderSpellText(
-        state: GameState,
-        spellEntityId: EntityId,
-        spellOnStack: SpellOnStackComponent,
-        cardDef: CardDefinition
-    ): String? {
-        // An overloaded or cleaved spell resolves with its variant text (CR 702.96a / 702.148a),
-        // so that is what opponents read on the stack.
-        // An awakened spell reads its awaken ability after its own text (CR 702.113a).
-        val effect = com.wingedsheep.engine.mechanics.stack.withAwakenAbility(
-            spellOnStack, cardDef,
-            when {
-                spellOnStack.wasOverloaded -> cardDef.script.overloadSpellEffect
-                spellOnStack.wasCleaved -> cardDef.script.cleaveSpellEffect
-                else -> null
-            } ?: cardDef.script.spellEffect,
-        ) ?: return null
-
-        // For modal spells with modes chosen at cast time, concatenate all chosen mode
-        // descriptions (choose-N commands show every picked mode, in order, one per line).
-        if (spellOnStack.chosenModes.isNotEmpty() && effect is ModalEffect) {
-            val descriptions = chosenModeDescriptions(state, spellEntityId, spellOnStack, effect)
-            if (descriptions.isNotEmpty()) {
-                return descriptions.joinToString("\n")
-            }
-        }
-
+        cardDef: CardDefinition,
+        effect: Effect,
+        printedText: String = cardDef.oracleText,
+        textChanges: TextReplacer? = null
+    ): String {
+        if (readsBetterAsPrinted(effect) && printedText.isNotBlank()) return printedText
+        val leavesUnsaid = printedText.isNotBlank() && textLeavesUnsaid(effect)
         return try {
             val evaluator = conditionEvaluator.amounts
             val chosenTargets = state.getEntity(spellEntityId)
@@ -96,12 +83,42 @@ internal class StackTextRenderer(
             // fire (Cinder Strike shows "deals 4 damage" once its blight cost is paid) instead of
             // the full "If X, do Y. Otherwise, do Z." description. See [CastSettledConditions].
             val resolvedEffect = resolveConditionalForStack(state, effect, context)
-            resolvedEffect.runtimeDescription { amount -> evaluator.evaluateForDisplay(state, amount, context) }
+            val text = resolvedEffect.runtimeDescription { amount ->
+                evaluator.evaluateForDisplay(state, amount.asItReads(textChanges), context)
+            }
+            // Generated text that worked out an amount is kept: the printed text only defines it.
+            if (leavesUnsaid && text == effect.description) return printedText
+            text
                 // Rendered sentences can open with a lowercase effect ("target creature gains …").
                 .replaceFirstChar { it.uppercase() }
         } catch (_: Exception) {
             effect.description
         }
+    }
+
+    /**
+     * Whether [effect] works through steps the printed text doesn't mention — noting players, splitting
+     * or filtering collections, tallying votes. Spelled out step by step those read as plumbing ("filter
+     * those cards"), and amounts that depend on a later choice could only be stated wrongly ("deal 0 damage").
+     */
+    private fun readsBetterAsPrinted(effect: Effect): Boolean = when (effect) {
+        is VoteEffect, is FilterCollectionEffect -> true
+        is ForEachEffect -> effect.collectCollections.isNotEmpty() || readsBetterAsPrinted(effect.body)
+        is CompositeEffect -> effect.effects.any(::readsBetterAsPrinted)
+        else -> false
+    }
+
+    /**
+     * Whether [effect]'s generated text leaves out what a reader needs: a delayed trigger's says when
+     * it happens but not what it does (False Memories), and a token copy of each object visited
+     * doesn't say what is copied or for whom (Parallel Evolution).
+     */
+    private fun textLeavesUnsaid(effect: Effect): Boolean = when (effect) {
+        is CreateDelayedTriggerEffect -> true
+        is CreateTokenCopyOfTargetEffect -> effect.target == EffectTarget.IterationEntity
+        is ForEachEffect -> textLeavesUnsaid(effect.body)
+        is CompositeEffect -> effect.descriptionOverride == null && effect.effects.any(::textLeavesUnsaid)
+        else -> false
     }
 
     /**
@@ -117,7 +134,7 @@ internal class StackTextRenderer(
         effect: Effect,
         context: EffectContext
     ): Effect {
-        effect.asConditional()?.takeIf { CastSettledConditions.isSettled(it.condition) }?.let { conditional ->
+        effect.asConditional()?.takeIf { CastSettledConditions.isSettled(it.condition, context.sacrificedPermanents.size) }?.let { conditional ->
             val taken = if (conditionEvaluator.evaluate(state, conditional.condition, context)) {
                 conditional.then
             } else {
@@ -142,11 +159,12 @@ internal class StackTextRenderer(
         state: GameState,
         spellEntityId: EntityId,
         spellOnStack: SpellOnStackComponent,
-        modal: ModalEffect
+        modal: ModalEffect,
+        textChanges: TextReplacer? = null
     ): List<String> {
         if (spellOnStack.chosenModes.isEmpty()) return emptyList()
         return modeDescriptions(
-            state, modal, spellOnStack.chosenModes, EffectContext.forSpellOnStack(spellEntityId, spellOnStack)
+            state, modal, spellOnStack.chosenModes, EffectContext.forSpellOnStack(spellEntityId, spellOnStack), textChanges
         )
     }
 
@@ -166,13 +184,19 @@ internal class StackTextRenderer(
         state: GameState,
         modal: ModalEffect,
         chosenModes: List<Int>,
-        context: EffectContext
+        context: EffectContext,
+        textChanges: TextReplacer? = null
     ): List<String> {
         val evaluator = conditionEvaluator.amounts
         return chosenModes.map { modeIndex ->
             val mode = modal.modes.getOrNull(modeIndex) ?: return@map "Unknown mode"
+            // The authored Gift description explains the promise. Rendering the delivery
+            // pipeline would expose its closing event as a second "Give a gift" instruction.
+            if (mode.giftKind != null) return@map mode.description
             try {
-                mode.effect.runtimeDescription { amount -> evaluator.evaluateForDisplay(state, amount, context) }
+                mode.effect.runtimeDescription { amount ->
+                    evaluator.evaluateForDisplay(state, amount.asItReads(textChanges), context)
+                }
             } catch (_: Exception) {
                 mode.description
             }
@@ -293,6 +317,7 @@ internal class StackTextRenderer(
             xValue = activated.xValue,
             sacrificedPermanents = activated.sacrificedPermanents,
             discardedAsCostCards = activated.discardedAsCostCards,
+            putIntoGraveyardAsCostSnapshots = activated.putIntoGraveyardAsCostSnapshots,
             countersRemovedAsCost = activated.countersRemovedAsCost,
             tappedPermanents = activated.tappedPermanents,
             tappedEntitySnapshots = activated.tappedEntitySnapshots
@@ -315,6 +340,43 @@ internal class StackTextRenderer(
         triggered.effect,
         triggeredAbilityContext(state, abilityEntityId, triggered)
     )
+
+    /**
+     * The text of a triggered ability on the stack. For one that chose its targets as it went there, that
+     * is the effect's text where an amount in it was worked out (the card only defines the amount), else
+     * the card's own whole sentence where it has one, else the effect's text.
+     */
+    fun triggeredText(state: GameState, abilityEntityId: EntityId, triggered: TriggeredAbilityOnStackComponent): String {
+        val text = triggered.descriptionOverride ?: run {
+            val generated = runtimeAbilityText(state, abilityEntityId, triggered)
+            val authored = triggered.resolvingTriggeredAbility?.takeIf { it.effect == triggered.effect }?.descriptionOverride
+            generated ?: authored?.takeIf { it.isNotBlank() } ?: effectDisplayText(triggered.effect, selfNounFor(state, triggered.sourceId))
+        }
+        return namingLinkedPlayers(state, text, triggered)
+    }
+
+    /** "That player gains 6 life" → "That player (Bob) gains 6 life", for whom the linked ability targeted. */
+    private fun namingLinkedPlayers(state: GameState, text: String, triggered: TriggeredAbilityOnStackComponent): String {
+        if (state.linkedTargetPlayers.isEmpty()) return text
+        var readsLinked = false
+        ScriptTreeWalker.forEachNode(Effect.serializer(), triggered.effect) {
+            if (it == Player.TargetedByLinkedAbility) readsLinked = true
+        }
+        if (!readsLinked) return text
+        val players = LinkedTargetPlayers.of(
+            state,
+            EffectContext(
+                sourceId = triggered.sourceId,
+                controllerId = triggered.controllerId,
+                sourceBattlefieldTimestamp = triggered.sourceBattlefieldTimestamp,
+                resolvingTriggeredAbility = triggered.resolvingTriggeredAbility,
+                abilityIdentity = triggered.abilityIdentity
+            )
+        ).mapNotNull { state.getEntity(it)?.get<PlayerComponent>()?.name }
+        if (players.isEmpty()) return text
+        val named = THAT_PLAYER.find(text) ?: return text
+        return text.replaceRange(named.range, "${named.value} (${players.joinToString(" and ")})")
+    }
 
     private fun runtimeAbilityText(state: GameState, effect: Effect, context: EffectContext): String? {
         return try {
@@ -361,7 +423,12 @@ internal class StackTextRenderer(
         triggeringPlayerId = triggered.triggerContext?.triggeringPlayerId
     )
 
+    private fun DynamicAmount.asItReads(textChanges: TextReplacer?): DynamicAmount =
+        if (textChanges == null) this else applyTextReplacement(textChanges)
+
     companion object {
+        private val THAT_PLAYER = Regex("\\bthat player\\b(?!')", RegexOption.IGNORE_CASE)
+
         /**
          * Name an instant or sorcery where its generated text refers to itself. The SDK renders
          * [com.wingedsheep.sdk.scripting.targets.EffectTarget.Self] as "this creature" (or, through

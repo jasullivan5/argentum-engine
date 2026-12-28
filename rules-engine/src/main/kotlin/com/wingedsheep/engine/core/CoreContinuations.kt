@@ -61,8 +61,42 @@ data class TriggeredAbilityContinuation(
     /** The ability is a backup ability — see
      *  [com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent.isBackup]. */
     val isBackup: Boolean = false,
-    val resolvingTriggeredAbility: com.wingedsheep.sdk.scripting.TriggeredAbility? = null
-) : AnswerContinuation
+    val resolvingTriggeredAbility: com.wingedsheep.sdk.scripting.TriggeredAbility? = null,
+    /** What the stack object must also carry; see the fields of the same name on
+     *  [com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent]. */
+    val sagaChapterInfo: com.wingedsheep.engine.event.SagaChapterInfo? = null,
+    val granterId: EntityId? = null,
+    val sourceFaceChanges: Int? = null
+) : AnswerContinuation {
+    /** The stack object the ability becomes once its targets are chosen, doing [effect]. */
+    fun onStack(effect: Effect = this.effect) = com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent(
+        resolvingTriggeredAbility = resolvingTriggeredAbility,
+        // While this object is on the stack its condition must not queue it again (CR 603.8).
+        stateTriggerAbilityId = resolvingTriggeredAbility?.takeIf {
+            it.trigger == com.wingedsheep.sdk.scripting.EventPattern.StateConditionMetEvent
+        }?.id,
+        sourceId = sourceId,
+        sourceName = sourceName,
+        sourceBattlefieldTimestamp = sourceBattlefieldTimestamp,
+        lastKnownSourceSnapshot = lastKnownSourceSnapshot,
+        objectReferences = objectReferences,
+        controllerId = controllerId,
+        effect = effect,
+        description = description,
+        abilityIdentity = abilityIdentity,
+        // The whole record survives the target-selection pause — including a batch trigger's
+        // captured objects, so a payoff that says "from among them" still finds them
+        // (CR 603.2c; Kaya, Spirits' Justice is a batch trigger that also targets).
+        triggerContext = triggerContext,
+        xValue = triggerContext?.xValue,
+        carriedPipeline = carriedPipeline,
+        interveningIf = interveningIf,
+        isBackup = isBackup,
+        sagaChapterInfo = sagaChapterInfo,
+        granterId = granterId,
+        sourceFaceChanges = sourceFaceChanges
+    )
+}
 
 /**
  * Resume placing a triggered ability on the stack after the player distributes damage.
@@ -108,7 +142,13 @@ data class TriggerDamageDistributionContinuation(
      *  stack object built on resume can re-check it as it resolves. */
     val interveningIf: com.wingedsheep.sdk.scripting.conditions.Condition? = null,
     val isBackup: Boolean = false,
-    val resolvingTriggeredAbility: com.wingedsheep.sdk.scripting.TriggeredAbility? = null
+    val resolvingTriggeredAbility: com.wingedsheep.sdk.scripting.TriggeredAbility? = null,
+    val carriedPipeline: com.wingedsheep.engine.handlers.PipelineState? = null,
+    /** What the stack object must also carry; see the fields of the same name on
+     *  [com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent]. */
+    val sagaChapterInfo: com.wingedsheep.engine.event.SagaChapterInfo? = null,
+    val granterId: EntityId? = null,
+    val sourceFaceChanges: Int? = null
 ) : AnswerContinuation
 
 /**
@@ -299,7 +339,7 @@ data class MayTriggerContinuation(
  *
  * The multiplayer-only half of the flow: with a single opponent `TriggerProcessor` pins the decider
  * outright and never raises this frame, exactly as `ActivateAbilityHandler` does for the activated
- * twin ([ActivateAbilityOpponentChooserContinuation]). The resumer pins the chosen opponent onto
+ * twin ([OpponentTargetChooserContinuation]). The resumer pins the chosen opponent onto
  * the trigger and re-enters target selection, so the target decision itself is raised by the one
  * ordinary code path.
  *
@@ -330,19 +370,21 @@ sealed interface ForEachItem {
     data class OfTarget(val target: ChosenTarget) : ForEachItem
 
     /**
-     * [boundNumbers] and [keepCollections] carry a captured-controller pass's per-player binding
-     * (`ForEachCapturedControllerEffect`: its count variable, and the outer pipeline collections it
-     * keeps) across a pause — the plain player space binds neither.
+     * [boundNumbers] and [keptCollections] carry a pass's per-player binding across a pause:
+     * a captured-controller pass (`ForEachCapturedControllerEffect`) binds its count variable and
+     * keeps every outer collection (`null`); the plain player space keeps only the collections its
+     * `IterationSpace.Players.readsCollections` names (none by default).
      */
     @Serializable
     data class OfPlayer(
         val playerId: EntityId,
         val boundNumbers: Map<String, Int> = emptyMap(),
-        val keepCollections: Boolean = false
+        val keptCollections: Set<String>? = emptySet(),
+        val paidX: Int? = null
     ) : ForEachItem
 
     @Serializable
-    data class OfEntity(val entityId: EntityId) : ForEachItem
+    data class OfEntity(val entityId: EntityId, val pairedPlayer: EntityId? = null) : ForEachItem
 
     @Serializable
     data class OfColor(val color: com.wingedsheep.sdk.core.Color) : ForEachItem
@@ -404,8 +446,9 @@ data class ForEachContinuation(
  * @property collectCollections The effect's body-collection → aggregate map
  *   ([com.wingedsheep.sdk.scripting.effects.RepeatWhileEffect.collectCollections]).
  * @property accumulatedCollections The aggregates folded from every *completed* pass before this
- *   one. It rides the frame rather than [effectContext] for the same reason [bodyCollections] does:
- *   the body must never see it. Published to the frame beneath once the loop stops.
+ *   one. It rides the frame rather than [effectContext], which stays the pre-loop context; each
+ *   pass's body is run with the aggregates laid over it, so it can read what earlier passes
+ *   collected. Published to the frame beneath once the loop stops.
  */
 @Serializable
 data class RepeatWhileContinuation(
@@ -448,6 +491,7 @@ data class FlipCoinsUntilLossContinuation(
     val storeWinsAs: String,
     val winsSoFar: Int,
     val sourceId: EntityId?,
+    val maxFlips: Int? = null,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation
 
@@ -504,5 +548,7 @@ data class ReflexiveTriggerTargetContinuation(
     val effectContext: EffectContext,
     /** Optional human-readable description override, carried through to the emitted
      *  [com.wingedsheep.engine.core.ReflexiveAbilityTriggeredEvent]. */
-    val descriptionOverride: String? = null
+    val descriptionOverride: String? = null,
+    /** Previous number of sacrifices when the action must sacrifice at least one. */
+    val requireNewSacrifice: Int? = null
 ) : AutomaticContinuation

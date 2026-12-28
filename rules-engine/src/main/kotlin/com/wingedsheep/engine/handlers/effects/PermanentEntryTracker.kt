@@ -57,6 +57,37 @@ object PermanentEntryTracker {
             ?.includes(entityId, entry.timestamp) == true
     }
 
+    /** A blink or reanimation keeps the card ID, but not the resolving spell's cast marker. */
+    fun castThisTurnBy(state: GameState, entityId: EntityId, playerId: EntityId?): Boolean {
+        if (playerId == null || state.logicalZone(entityId)?.zoneType != Zone.BATTLEFIELD) return false
+        val permanent = state.getEntity(entityId) ?: return false
+        return permanent.get<com.wingedsheep.engine.state.components.battlefield.WasCastComponent>()?.castBy == playerId &&
+            state.spellsCastThisTurnByPlayer[playerId].orEmpty().any { it.sourceEntityId == entityId }
+    }
+
+    /**
+     * The turn the battlefield permanent [container] entered, or null when it carries no record (an
+     * imported board, or a permanent put there before the game began). The stamped turn wins over the
+     * marker: between a turn's end and the next untap step a permanent carries both.
+     */
+    fun enteredOnTurn(state: GameState, container: com.wingedsheep.engine.state.ComponentContainer?): Int? =
+        container?.get<com.wingedsheep.engine.state.components.battlefield.EnteredOnTurnComponent>()?.turn
+            ?: state.turnNumber.takeIf {
+                container?.has<com.wingedsheep.engine.state.components.battlefield.EnteredThisTurnComponent>() == true
+            }
+
+    /**
+     * `StatePredicate.EnteredSinceYourLastTurnEnded`: an entry on [enteredOnTurn] came after
+     * [playerId]'s most recent finished turn. A player with no finished turn yet counts every entry.
+     */
+    fun enteredSinceLastTurnEndedOf(state: GameState, enteredOnTurn: Int?, playerId: EntityId?): Boolean {
+        if (enteredOnTurn == null || playerId == null) return false
+        val lastEnded = state.getEntity(playerId)
+            ?.get<com.wingedsheep.engine.state.components.player.LastTurnActivityComponent>()
+            ?.endedOnTurn ?: return true
+        return enteredOnTurn > lastEnded
+    }
+
     /** Entry filters and gates read only components and counts, never a printed script. */
     private val entryRiderEvaluator = PredicateEvaluator(cardRegistry = null)
 
@@ -106,7 +137,13 @@ object PermanentEntryTracker {
         // Characteristics as it entered, for filter readers of the log (CR 608.2h-style frozen
         // information: the permanent may be gone or changed by the time the log is read).
         val entrySnapshot = captureEntitySnapshots(listOf(entityId), stamped.projectedState, stamped)
-            .first().copy(wasToken = isToken, battlefieldEntryTimestamp = state.timestamp)
+            .first().copy(
+                wasToken = isToken,
+                battlefieldEntryTimestamp = state.timestamp,
+                // Entry filters ask whether the permanent had the keyword as it entered,
+                // including keywords granted by continuous effects at that moment.
+                keywords = stamped.projectedState.getKeywords(entityId)
+            )
         return stamped.updateEntity(controllerId) { container ->
             val existing = container.get<PermanentsEnteredUnderControlThisTurnComponent>()
                 ?: PermanentsEnteredUnderControlThisTurnComponent()

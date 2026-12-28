@@ -1,6 +1,8 @@
 package com.wingedsheep.engine.handlers.effects.library
 
 import com.wingedsheep.engine.core.EffectResult
+import com.wingedsheep.engine.mechanics.mana.LandManaColorInspector
+import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
@@ -8,6 +10,7 @@ import com.wingedsheep.engine.handlers.effects.EffectDiscardDestinations
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GameObjectFilter
@@ -23,7 +26,8 @@ import kotlin.reflect.KClass
  * one. A purely automatic filter with no player choice.
  */
 class FilterCollectionExecutor(
-    private val predicateEvaluator: PredicateEvaluator
+    private val predicateEvaluator: PredicateEvaluator,
+    private val cardRegistry: CardRegistry? = null
 ) : EffectExecutor<FilterCollectionEffect> {
     private val amountEvaluator = predicateEvaluator.amounts
 
@@ -41,8 +45,9 @@ class FilterCollectionExecutor(
         val predicateContext = PredicateContext.fromEffectContext(context)
         val unknown = context.pipeline.storedCollections[EffectDiscardDestinations.UNDEFINED + ":" + effect.from].orEmpty().toSet()
         val readsCharacteristics = when (effect.collectionFilter) {
+            is CollectionFilter.SharesManaTypeWith,
             is CollectionFilter.SharesSubtypeWithSacrificed, is CollectionFilter.GreatestPower,
-            is CollectionFilter.LeastToughness, is CollectionFilter.GreatestManaValue -> true
+            is CollectionFilter.LeastToughness, is CollectionFilter.GreatestManaValue, is CollectionFilter.LeastManaValue -> true
             else -> false
         }
         val eligible = if (readsCharacteristics) cards.filterNot { it in unknown } else cards
@@ -93,16 +98,16 @@ class FilterCollectionExecutor(
                 else cards.filter { (projected.getToughness(it) ?: Int.MAX_VALUE) == minToughness }
             }
 
-            is CollectionFilter.GreatestManaValue -> {
+            is CollectionFilter.GreatestManaValue, is CollectionFilter.LeastManaValue -> {
                 // A face-down permanent has no mana cost (CR 708.2a), so its mana value is 0
                 // (CR 202.3a): a gathered battlefield collection (Break Under Pressure) never
                 // ranks a morph by its hidden cost.
-                fun manaValueOf(cardId: EntityId): Int =
+                fun manaValueOf(cardId: EntityId): Int? =
                     if (projected.getProjectedValues(cardId)?.isFaceDown == true) 0
-                    else state.getEntity(cardId)?.get<CardComponent>()?.manaValue ?: Int.MIN_VALUE
-                val maxManaValue = cards.maxOfOrNull { manaValueOf(it) }
-                if (maxManaValue == null || maxManaValue == Int.MIN_VALUE) emptyList()
-                else cards.filter { manaValueOf(it) == maxManaValue }
+                    else state.getEntity(cardId)?.get<CardComponent>()?.manaValue
+                val values = cards.mapNotNull(::manaValueOf)
+                val extreme = if (filter is CollectionFilter.LeastManaValue) values.minOrNull() else values.maxOrNull()
+                if (extreme == null) emptyList() else cards.filter { manaValueOf(it) == extreme }
             }
 
             is CollectionFilter.ExcludeEntity -> {
@@ -114,6 +119,24 @@ class FilterCollectionExecutor(
                 val excluded = context.pipeline.storedCollections[filter.otherCollectionName]
                     ?.toSet() ?: emptySet()
                 cards.filter { it !in excluded }
+            }
+
+            is CollectionFilter.LastAdded -> cards.takeLast(1)
+            is CollectionFilter.FirstAdded -> cards.take(1)
+            is CollectionFilter.SharesManaTypeWith -> {
+                val registry = checkNotNull(cardRegistry)
+                val land = TargetResolutionUtils.resolveEntity(filter.land, context, state) ?: return emptyList()
+                fun types(id: EntityId) = LandManaColorInspector.typesLandCouldProduce(
+                    state, projected, id, registry, predicateEvaluator
+                )
+                // Compare every ability, not just the mana actually made. A land that has left is
+                // read as it last existed (CR 608.2h): Gemstone Mine spending its last counter.
+                val produced = if (land in state.getBattlefield()) types(land) else {
+                    val snapshot = context.triggerContext?.triggeringLastKnownSnapshot?.takeIf { it.entityId == land }
+                        ?: state.getEntity(land)?.get<LastKnownPermanentComponent>()?.snapshot
+                    snapshot?.landManaTypes ?: return emptyList()
+                }
+                cards.filter { types(it).sharesAnyWith(produced) }
             }
         }
     }

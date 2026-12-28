@@ -27,7 +27,6 @@ import com.wingedsheep.engine.view.ClientPlayerEffect
 import com.wingedsheep.sdk.core.Step
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
-import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.sdk.scripting.AttackTax
 import com.wingedsheep.sdk.scripting.CardsInZonesCantBeTargeted
 import com.wingedsheep.sdk.scripting.Duration
@@ -37,6 +36,7 @@ import com.wingedsheep.sdk.scripting.predicates.StatePredicate
 import com.wingedsheep.sdk.scripting.effects.DelayedTriggerExpiry
 import com.wingedsheep.sdk.scripting.effects.DelayedTriggerStepScope
 import com.wingedsheep.sdk.scripting.effects.Effect
+import com.wingedsheep.sdk.scripting.effects.FlashGrantScope
 import com.wingedsheep.sdk.scripting.effects.GrantNextSpellRiderEffect
 import com.wingedsheep.sdk.scripting.effects.ManaSpellRider
 import com.wingedsheep.sdk.scripting.events.DamageType
@@ -82,6 +82,7 @@ internal class PlayerActiveEffectsProjector(
             attackRequirements(container) +
             attackTaxGrants(state, playerId) +
             targetLockGrants(state, playerId, audience) +
+            targetingProhibitions(state) +
             blockRestrictions(container) +
             pendingSpellRiders(state, playerId) +
             emblemsAndDelayedTriggers(state, playerId, container, audience)
@@ -415,7 +416,20 @@ internal class PlayerActiveEffectsProjector(
 
         // Turn-scoped step/phase skips (Fatespinner). One badge per chosen part, so a player who
         // has been hit by two of them sees both.
-        container.get<SkippedTurnPartsComponent>()?.parts?.forEach { part ->
+        val thisTurn = container.get<SkippedTurnPartsComponent>()
+        val combats = thisTurn?.nextCombatPhases ?: 0
+        if (combats > 0) {
+            effects.add(
+                ClientPlayerEffect(
+                    effectId = "skip_next_combat_this_turn",
+                    name = "Skip Combat Phase",
+                    description = if (combats == 1) "You skip your next combat phase this turn"
+                    else "You skip your next $combats combat phases this turn",
+                    icon = "shield-off"
+                )
+            )
+        }
+        thisTurn?.parts?.forEach { part ->
             effects.add(
                 ClientPlayerEffect(
                     effectId = "skip_turn_part_${part.name.lowercase()}",
@@ -483,8 +497,7 @@ internal class PlayerActiveEffectsProjector(
             )
         }
 
-        val turnSkips = container.get<SkipNextTurnComponent>()
-        if (turnSkips != null && turnSkips.turns > turnSkips.extraTurnBypasses) {
+        if (container.has<SkipNextTurnComponent>()) {
             effects.add(
                 ClientPlayerEffect(
                     effectId = "skip_next_turn",
@@ -544,28 +557,30 @@ internal class PlayerActiveEffectsProjector(
         container.get<FlashGrantsComponent>()?.let { component ->
             // One-shot "the next sorcery spell you cast this turn" grants (Quicken) get their own
             // badge: they cover a single spell, not every matching spell for the window.
+            // A grant over cards played (Scout's Warning) reads "card you play" and covers lands too.
             val (nextSpell, lasting) = component.grants.partition { it.nextSpellOnly }
-            if (nextSpell.isNotEmpty()) {
-                val rendered = nextSpell.map { it.filter }
-                    .map { if (it == GameObjectFilter.Any) "" else it.description.lowercase() }
-                    .filter { it.isNotEmpty() }
-                    .distinct()
-                val spellPhrase = if (rendered.isEmpty()) "spell" else "${rendered.joinToString(" or ")} spell"
-                effects.add(
-                    ClientPlayerEffect(
-                        effectId = "flash_grants_next_spell",
-                        name = "Flash",
-                        description = "The next $spellPhrase you cast this turn can be cast as though it had flash",
-                        icon = "lightning"
-                    )
-                )
-            }
-            for ((removeOn, grants) in lasting.groupBy { it.removeOn }) {
+            for ((scope, grants) in nextSpell.groupBy { it.scope }) {
                 val rendered = grants.map { it.filter }
                     .map { if (it == GameObjectFilter.Any) "" else it.description.lowercase() }
                     .filter { it.isNotEmpty() }
                     .distinct()
-                val spellPhrase = if (rendered.isEmpty()) "spells" else "${rendered.joinToString(" or ")} spells"
+                val spellPhrase = if (rendered.isEmpty()) scope.noun else "${rendered.joinToString(" or ")} ${scope.noun}"
+                effects.add(
+                    ClientPlayerEffect(
+                        effectId = "flash_grants_next_${scope.noun}",
+                        name = "Flash",
+                        description = "The next $spellPhrase you ${scope.verb} this turn can be ${scope.participle} as though it had flash",
+                        icon = "lightning"
+                    )
+                )
+            }
+            for ((lifetime, grants) in lasting.groupBy { it.removeOn to it.scope }) {
+                val (removeOn, scope) = lifetime
+                val rendered = grants.map { it.filter }
+                    .map { if (it == GameObjectFilter.Any) "" else it.description.lowercase() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                val spellPhrase = if (rendered.isEmpty()) "${scope.noun}s" else "${rendered.joinToString(" or ")} ${scope.noun}s"
                 val (idSuffix, window) = when (removeOn) {
                     PlayerEffectRemoval.EndOfTurn -> "this_turn" to " this turn"
                     PlayerEffectRemoval.UntilYourNextTurn -> "until_next_turn" to " until your next turn"
@@ -575,9 +590,9 @@ internal class PlayerActiveEffectsProjector(
                 }
                 effects.add(
                     ClientPlayerEffect(
-                        effectId = "flash_grants_$idSuffix",
+                        effectId = if (scope == FlashGrantScope.SPELLS_CAST) "flash_grants_$idSuffix" else "flash_grants_cards_$idSuffix",
                         name = "Flash",
-                        description = "You may cast $spellPhrase$window as though they had flash",
+                        description = "You may ${scope.verb} $spellPhrase$window as though they had flash",
                         icon = "lightning"
                     )
                 )
@@ -656,6 +671,22 @@ internal class PlayerActiveEffectsProjector(
                     effectId = "player_hexproof",
                     name = "Hexproof",
                     description = "You have hexproof (you can't be the target of spells or abilities your opponents control)",
+                    icon = "shield"
+                )
+            )
+        }
+        // Protection from a quality (The One Ring) or from a player (Guardian Archon).
+        container.get<PlayerProtectionComponent>()?.grants?.takeIf { it.isNotEmpty() }?.let { grants ->
+            val qualities = grants.map { grant ->
+                grant.fromPlayer?.let { state.getEntity(it)?.get<PlayerComponent>()?.name ?: "that player" }
+                    ?: grant.scope.protectionDescription()
+            }.distinct()
+            effects.add(
+                ClientPlayerEffect(
+                    effectId = "player_protection",
+                    name = "Protection from " + qualities.joinToString(" and from "),
+                    description = "You can't be targeted, dealt damage or enchanted by anything from " +
+                        qualities.joinToString(" or "),
                     icon = "shield"
                 )
             )
@@ -808,7 +839,7 @@ internal class PlayerActiveEffectsProjector(
      */
     private fun attackTaxGrants(state: GameState, playerId: EntityId): List<ClientPlayerEffect> =
         // Indexed among this player's own taxes, so an unrelated grant expiring doesn't renumber it.
-        state.grantedStaticAbilities.filter { it.entityId == playerId && it.ability is AttackTax }.mapIndexed { index, grant ->
+        state.projectedState.liveStaticGrants.filter { it.entityId == playerId && it.ability is AttackTax }.mapIndexed { index, grant ->
             val tax = grant.ability as AttackTax
             val description = if (grant.duration is Duration.Permanent) {
                 tax.description.replaceFirstChar { it.uppercase() }
@@ -823,16 +854,27 @@ internal class PlayerActiveEffectsProjector(
             )
         }
 
+    /** "Players and permanents can't be the targets of spells …" (Peace Talks), shown on every player it covers. */
+    private fun targetingProhibitions(state: GameState): List<ClientPlayerEffect> =
+        state.untargetableThroughTurn.entries.groupBy({ it.value }, { it.key }).map { (lastTurn, kinds) ->
+            val ending = if (state.turnNumber >= lastTurn) Duration.EndOfTurn.description else Duration.EndOfNextTurn.description
+            ClientPlayerEffect(
+                effectId = "targeting_prohibited_$lastTurn",
+                name = "Can't Be Targeted",
+                description = "Players and permanents can't be the targets of " +
+                    "${kinds.sorted().joinToString(" or ") { it.description }} ($ending)",
+                icon = "shield",
+                duration = ending
+            )
+        }
+
     /**
      * A targeting lock a resolving spell handed this player for a duration — "permanents you control
      * can't be the targets of blue or black spells your opponents control this turn" (Display of
      * Dominance). The player holds it, so it shows on them rather than on any one permanent.
      */
     private fun targetLockGrants(state: GameState, playerId: EntityId, audience: Audience): List<ClientPlayerEffect> =
-        state.grantedStaticAbilities.filter {
-            it.entityId == playerId && it.ability is CardsInZonesCantBeTargeted &&
-                GrantDurationGate.holds(state, it.entityId, it.sourceId, it.duration)
-        }
+        state.projectedState.liveStaticGrants.filter { it.entityId == playerId && it.ability is CardsInZonesCantBeTargeted }
             .mapIndexed { index, grant ->
                 val lock = grant.ability as CardsInZonesCantBeTargeted
                 val text = pinnedLockDescription(state, playerId, lock, audience) ?: lock.description
@@ -990,7 +1032,18 @@ internal class PlayerActiveEffectsProjector(
 
         // Check for pending "next spell can be cast without paying its mana cost" riders
         // (e.g. World War Hulk I) — the player needs to see the free cast is still available.
-        val pendingFreeCasts = state.pendingFreeCastSpells.filter { it.controllerId == playerId && it.nextSpellOnly }
+        val nextSpells = state.pendingFreeCastSpells.filter { it.controllerId == playerId && it.nextSpellOnly }
+        for (grant in nextSpells) {
+            val cost = grant.alternativeCost ?: continue
+            val filter = if (grant.spellFilter == GameObjectFilter.Any) "" else "${grant.spellFilter.description} "
+            effects.add(ClientPlayerEffect(
+                effectId = "pending_alternative_cast_${grant.sourceId.value}",
+                name = grant.sourceName,
+                description = "For your next ${filter}spell, you may ${cost.description} instead of paying its mana cost",
+                icon = "free-cast",
+            ))
+        }
+        val pendingFreeCasts = nextSpells.filter { it.alternativeCost == null }
         if (pendingFreeCasts.isNotEmpty()) {
             val sourceName = pendingFreeCasts.map { it.sourceName }.distinct().joinToString(", ")
             // With several riders the broadest one sets the wording: an unfiltered rider frees the
@@ -1209,6 +1262,7 @@ internal class PlayerActiveEffectsProjector(
             is DelayedTriggerExpiry.EndOfPlayersNextTurn -> delayed.expiryPlayerId?.let { player ->
                 durationPhrase(state, Duration.EndOfYourNextTurn, player, delayed.expiresAfterTurn)
             }
+            DelayedTriggerExpiry.WhileSourceTapped -> "for as long as the source remains tapped"
             DelayedTriggerExpiry.Never, null -> null
         }
 

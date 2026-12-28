@@ -40,6 +40,8 @@ class AttachmentTriggerDetector(
         index: TriggerIndex,
         /** Permanents this batch took off the battlefield, by entity — see [lastKnownAttachments]. */
         battlefieldDepartures: Map<com.wingedsheep.sdk.model.EntityId, ZoneChangeEvent>,
+        /** The attachments' abilities as the event is judged — see [ConditionalSelfGrants.frozenBy]. */
+        asOfEvent: (List<TriggerIndex.IndexedEntity>) -> List<TriggerIndex.IndexedEntity>,
     ) {
         val relevantIds = getRelevantEntityIds(event)
         if (relevantIds.isEmpty()) return
@@ -47,7 +49,7 @@ class AttachmentTriggerDetector(
         val isZoneChange = event is ZoneChangeEvent
 
         for (entityId in relevantIds) {
-            val live = index.aurasByTarget[entityId].orEmpty()
+            val live = asOfEvent(index.aurasByTarget[entityId].orEmpty())
             // When the attached permanent left the battlefield, the live links may already be torn
             // down — see [lastKnownAttachments].
             val entries = live + lastKnownAttachments(state, event, entityId, index, live, battlefieldDepartures)
@@ -69,7 +71,7 @@ class AttachmentTriggerDetector(
                                 sourceId = entry.entityId,
                                 sourceName = entry.cardComponent.name,
                                 controllerId = entry.controllerId,
-                                triggerContext = buildTriggerContext(event, entityId)
+                                triggerContext = buildTriggerContext(state, event, entityId)
                             )
                         )
                     }
@@ -147,9 +149,7 @@ class AttachmentTriggerDetector(
                 .get<com.wingedsheep.engine.state.components.identity.CardComponent>()
                 ?: return@mapNotNull null
             if (!cardComponent.typeLine.isEquipment) return@mapNotNull null
-            val controllerId = container
-                .get<com.wingedsheep.engine.state.components.identity.ControllerComponent>()
-                ?.playerId ?: return@mapNotNull null
+            val controllerId = state.controllerOf(attachmentId) ?: return@mapNotNull null
             val abilities = abilityResolver.getTriggeredAbilities(
                 attachmentId, cardComponent.cardDefinitionId, state, index.statics
             )
@@ -203,7 +203,8 @@ class AttachmentTriggerDetector(
                 // auras for that id, so non-enchant-player damage stays a no-op lookup.
                 buildList {
                     add(event.targetId)
-                    event.sourceId?.let { add(it) }
+                    // An attached ability is tested against both roles on a single visit.
+                    event.sourceId?.takeIf { it != event.targetId }?.let { add(it) }
                 }
             }
             is AttackersDeclaredEvent -> event.attackers
@@ -300,7 +301,7 @@ class AttachmentTriggerDetector(
                 if (event.sourceId != attachedEntityId) return false
                 if (!matcher.matchesPlayer(state, trigger.player, event.controllerId, auraControllerId)) return false
                 // The same activation-kind axes as the main matcher ({T}-in-cost, mana gate, …).
-                matcher.matchesActivationKind(trigger, event)
+                matcher.matchesActivationKind(state, trigger, event)
             }
             is EventPattern.TurnFaceUpEvent -> {
                 event is TurnFaceUpEvent && event.entityId == attachedEntityId
@@ -337,11 +338,14 @@ class AttachmentTriggerDetector(
      * Build trigger context from the engine event, using the attached entity as the triggering entity.
      */
     private fun buildTriggerContext(
+        state: GameState,
         event: EngineGameEvent,
         attachedEntityId: com.wingedsheep.sdk.model.EntityId
     ): TriggerContext {
         return when (event) {
-            is DamageDealtEvent -> TriggerContext.fromEvent(event)
+            is DamageDealtEvent -> TriggerContext.fromEvent(event).let { context ->
+                if (event.targetId in state.turnOrder) context.copy(triggeringPlayerId = event.targetId) else context
+            }
             // The attached creature's last-known information (types, P/T, counters) — "whenever
             // equipped creature dies" effects compare against it as it last existed (CR 608.2h).
             is ZoneChangeEvent -> TriggerContext.fromEvent(event)

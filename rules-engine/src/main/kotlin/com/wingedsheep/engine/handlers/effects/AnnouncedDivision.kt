@@ -2,24 +2,28 @@ package com.wingedsheep.engine.handlers.effects
 
 import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils.toEntityId
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.stack.ChosenTarget
+import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.CastTimeCapture
 import com.wingedsheep.sdk.scripting.effects.CompositeEffect
 import com.wingedsheep.sdk.scripting.effects.DistributeCountersAmongTargetsEffect
 import com.wingedsheep.sdk.scripting.effects.DividedDamageEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.effects.GatedEffect
+import com.wingedsheep.sdk.scripting.effects.PreventDamageEffect
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 
 /**
  * A division its controller announces as the spell or ability is put on the stack (CR 601.2d;
- * CR 603.3d for triggered abilities): "N damage divided as you choose among …" or "distribute N
- * counters among …". One reading shared by the activation path (legal actions + validation) and the
+ * CR 603.3d for triggered abilities): "N damage divided as you choose among …", "distribute N
+ * counters among …" or "prevent the next N damage … to any number of targets, divided as you choose". One reading shared by the activation path (legal actions + validation) and the
  * triggered-ability path, so a sequence like Ajani, Sleeper Agent's −3 ("distribute three +1/+1
  * counters …. They gain vigilance …") announces its division the same way wherever it appears.
  *
- * The announced map rides on the stack object (`damageDistribution`, shared by damage and counters)
+ * The announced map rides on the stack object (`damageDistribution`, shared by all three)
  * and reaches the executor as `EffectContext.damageDistribution`.
  */
 object AnnouncedDivision {
@@ -33,6 +37,7 @@ object AnnouncedDivision {
     fun of(effect: Effect): Effect? {
         fun divisions(e: Effect): List<Effect> = when (e) {
             is DividedDamageEffect, is DistributeCountersAmongTargetsEffect -> listOf(e)
+            is PreventDamageEffect -> if (e.dividedAmongTargets) listOf(e) else emptyList()
             is CompositeEffect -> e.effects.flatMap(::divisions)
             is GatedEffect -> divisions(e.then) + (e.otherwise?.let(::divisions) ?: emptyList())
             else -> emptyList()
@@ -60,7 +65,7 @@ object AnnouncedDivision {
      * The division a *spell* announces as it is cast (CR 601.2d): a top-level divided-damage effect,
      * or a counter division anywhere in the spell's sequence (Undercity Upheaval: "distribute X +1/+1
      * counters among any number of target creatures you control … creatures you control gain
-     * vigilance"), or a divided-damage step scoped to one of the spell's target requirements (Magma
+     * vigilance"), a divided prevention shield anywhere in it (Remedy), or a divided-damage step scoped to one of the spell's target requirements (Magma
      * Opus). A split that lets a target get nothing (`minPerTarget = 0` — Wicked Slumber's
      * "put a stun counter on either of them" twice) isn't a division: it is made at resolution among
      * the targets still legal then; neither is an "up to" division ([isPartial]), which only triggered
@@ -73,7 +78,7 @@ object AnnouncedDivision {
             // Divided damage inside a sequence is announced when it is scoped to one of the
             // spell's target requirements (Magma Opus: "… divided as you choose among any number of
             // targets. Tap two target permanents. …"); an unscoped one keeps dividing at resolution.
-            (it is DividedDamageEffect && it.among != null) ||
+            (it is DividedDamageEffect && it.among != null) || preventsDamage(it) ||
                 (it is DistributeCountersAmongTargetsEffect && it.minPerTarget >= 1 && !it.upTo)
         }
     }
@@ -96,9 +101,41 @@ object AnnouncedDivision {
 
     /** The index among [requirements] of the requirement [division] is scoped to; null when it divides among every target. */
     fun groupIndex(division: Effect, requirements: List<TargetRequirement>): Int? =
-        (division as? DividedDamageEffect)?.among
+        among(division)
             ?.let { id -> requirements.indexOfFirst { it.id == id } }
             ?.takeIf { it >= 0 }
+
+    private fun among(division: Effect): String? =
+        (division as? DividedDamageEffect)?.among ?: (division as? DistributeCountersAmongTargetsEffect)?.among
+
+    /** The targets [division] divides among, read off [context]: its own requirement's when it is scoped, else every target. */
+    fun recipients(division: Effect, context: EffectContext): List<ChosenTarget> = among(division)?.let { id ->
+        context.pipeline.namedTargets.filterKeys { it == id || it.startsWith("$id[") }.values.distinct()
+    } ?: context.targets
+
+    /**
+     * The division to record when [division] has exactly one of [recipients]: there is nothing to
+     * ask, but its share is still announced (CR 601.2d: "among one or more targets"), so a [total]
+     * that moves before resolution no longer changes it. Null when the player has to be asked, and
+     * when the pool is already fixed on the stack object.
+     */
+    fun soleShare(division: Effect, recipients: List<ChosenTarget>, total: () -> Int): Map<EntityId, Int>? {
+        when (pool(division)) {
+            null, is DynamicAmount.Fixed, is DynamicAmount.XValue, is DynamicAmount.CapturedAtCast -> return null
+            else -> Unit
+        }
+        if (isPartial(division) || minPerTarget(division) < 1) return null
+        val sole = recipients.map { it.toEntityId() }.distinct().singleOrNull() ?: return null
+        return mapOf(sole to total())
+    }
+
+    /** The amount [division] divides, as written; null for a printed number of damage. */
+    private fun pool(division: Effect): DynamicAmount? = when (division) {
+        is DividedDamageEffect -> division.dynamicTotal
+        is DistributeCountersAmongTargetsEffect -> division.totalCounters
+        is PreventDamageEffect -> division.amount
+        else -> null
+    }
 
     /**
      * The amount [division] divides, evaluated now — a dynamic total reads [context]'s X.
@@ -124,6 +161,7 @@ object AnnouncedDivision {
         return when (division) {
             is DividedDamageEffect -> division.dynamicTotal?.let(::evaluate) ?: division.totalDamage
             is DistributeCountersAmongTargetsEffect -> evaluate(division.totalCounters)
+            is PreventDamageEffect -> division.amount?.let(::evaluate) ?: 0
             else -> error("Not a divided effect: ${division::class.simpleName}")
         }.coerceAtLeast(0)
     }
@@ -140,24 +178,49 @@ object AnnouncedDivision {
      */
     fun poolCaptures(spellEffect: Effect?): Set<String> {
         val division = ofSpell(spellEffect) ?: return emptySet()
-        val pool = when (division) {
-            is DividedDamageEffect -> division.dynamicTotal
-            is DistributeCountersAmongTargetsEffect -> division.totalCounters
-            else -> null
-        }
-        return setOfNotNull((pool as? DynamicAmount.CapturedAtCast)?.captureName)
+        return setOfNotNull((pool(division) as? DynamicAmount.CapturedAtCast)?.captureName)
     }
 
-    /** The least each chosen target may be assigned — 1 for damage (CR 601.2d), the effect's own floor for counters. */
+    /** The least each chosen target may be assigned — 1 for damage and prevention (CR 601.2d), the effect's own floor for counters. */
     fun minPerTarget(division: Effect): Int = when (division) {
         is DistributeCountersAmongTargetsEffect -> division.minPerTarget
         else -> 1
     }
 
+    /** Whether the shares are prevention shields *on* the targets (Angel of Salvation) rather than something dealt to them. */
+    fun preventsDamage(division: Effect): Boolean = division is PreventDamageEffect
+
+    /** Whether the shares are damage dealt to the targets. */
+    fun dealsDamage(division: Effect): Boolean = division is DividedDamageEffect
+
+    /**
+     * Whether a cast among two or more targets must arrive with [division] announced. Damage and
+     * prevention must; a counter pool may read an {X} that can't be priced before it is chosen, and
+     * then divides at resolution.
+     */
+    fun mustBeAnnouncedAtCast(division: Effect): Boolean = division is DividedDamageEffect || preventsDamage(division)
+
     /**
      * What is being divided, as the player reads it: null for damage (the client's default), the
-     * printed counter name for counters ("+1/+1 counter").
+     * printed counter name for counters ("+1/+1 counter"), "damage prevention" for a divided shield.
      */
-    fun counterUnit(division: Effect): String? =
-        (division as? DistributeCountersAmongTargetsEffect)?.let { "${it.counterType.printed} counter" }
+    fun unit(division: Effect): String? = when (division) {
+        is DistributeCountersAmongTargetsEffect -> "${division.counterType.printed} counter"
+        is PreventDamageEffect -> PREVENTION_UNIT
+        else -> null
+    }
+
+    /** The question put to the player who divides [total] among [targetCount] targets. */
+    fun prompt(division: Effect, total: Int, targetCount: Int): String {
+        val among = if (targetCount == 1) "1 target" else "$targetCount targets"
+        val unit = unit(division)
+        return when {
+            unit == null -> "Divide $total damage among $among"
+            preventsDamage(division) -> "Divide $total $unit among $among"
+            else -> "Distribute ${if (isPartial(division)) "up to " else ""}$total $unit${if (total != 1) "s" else ""} among $among"
+        }
+    }
+
+    /** The [unit] of a divided prevention shield; the client words and colours it as protection. */
+    const val PREVENTION_UNIT = "damage prevention"
 }

@@ -2,14 +2,12 @@ package com.wingedsheep.engine.core
 
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
-import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.EmblemStaticAbilityComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
-import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.engine.state.components.identity.RoomFaceStatics
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.CompositeStaticAbility
@@ -29,7 +27,9 @@ internal fun skipsUntapStep(
     registry: CardRegistry,
     predicates: PredicateEvaluator,
     player: EntityId,
-): Boolean = hasStandingSkip(state, registry, predicates, player, TurnPart.UNTAP_STEP)
+): Boolean =
+    (state.untapStepSkippedThisTurn && state.activePlayerId?.let { player in state.sharedTurnTeam(it) } == true) ||
+        hasStandingSkip(state, registry, predicates, player, TurnPart.UNTAP_STEP)
 
 /**
  * Whether a standing [SkipStepOrPhase] for [part] applies to [player], whose `player` scope is
@@ -101,22 +101,21 @@ internal fun <T : StaticAbility, R : Any> standingStaticResults(
         if (entity.has<FaceDownComponent>() || projected.hasLostAllAbilities(source)) continue
         val controller = projected.getController(source) ?: continue
         val definition = entity.get<CardComponent>()?.let { registry.getCard(it.cardDefinitionId) } ?: continue
-        val text = TextChanges.of(state, source)
-        for (ability in RoomFaceStatics.activeStaticAbilities(entity, definition)) {
-            collect(if (text == null) ability else ability.applyTextReplacement(text), source, controller, found)
+        for (ability in RoomFaceStatics.activeStaticAbilities(state, source, entity, definition)) {
+            collect(ability, source, controller, found)
         }
     }
-    for (grant in state.grantedStaticAbilities) {
+    for (grant in projected.liveStaticGrants) {
         val source = grant.entityId
         val isPlayer = source in state.turnOrder
-        if (!isPlayer && (source !in battlefield || projected.hasLostAllAbilities(source))) continue
-        if (!GrantDurationGate.holds(state, source, grant.sourceId, grant.duration)) continue
+        if (!isPlayer && source !in battlefield) continue
         val controller = if (isPlayer) source else projected.getController(source) ?: continue
         collect(grant.ability, source, controller, found)
     }
     // An emblem's own statics (CR 114.4: they function in the command zone) — always controlled
     // by the player who got it, and gone with them when they leave the game (CR 800.4a).
-    for ((emblemId, container) in state.entities) {
+    for (emblemId in state.emblems) {
+        val container = state.getEntity(emblemId) ?: continue
         val statics = container.get<EmblemStaticAbilityComponent>() ?: continue
         val controller = container.get<ControllerComponent>()?.playerId ?: continue
         if (controller !in state.activePlayers) continue

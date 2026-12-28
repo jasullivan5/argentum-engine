@@ -61,21 +61,17 @@ import java.util.concurrent.atomic.AtomicLong
  */
 abstract class ScenarioTestBase : FunSpec() {
 
-    protected val cardRegistry = CardRegistry().apply {
-        register(TestCards.all)
+    /** This spec's own layer over the shared corpus index; registering here affects no other spec. */
+    protected val cardRegistry = CardRegistry(parent = TestCards.corpusRegistry).apply {
         register(PredefinedTokens.allTokens)
     }
 
     /**
      * Per-set token art, so a scenario test sees the same token images a real game would. Scenario
      * entities are keyed by bare card name (not `Name#SET-CN`), which the registry resolves through
-     * its card-name index — see [TokenArtRegistry].
+     * its card-name index — see [TokenArtRegistry]. One instance for the whole test JVM; read-only.
      */
-    protected val tokenArtRegistry = TokenArtRegistry().apply {
-        for (set in MtgSetCatalog.all) {
-            register(set.code, TokenArtData.forSet(set), set.cards.map { it.name })
-        }
-    }
+    protected val tokenArtRegistry get() = sharedTokenArt
     protected val services = EngineServices(cardRegistry, tokenArtRegistry = tokenArtRegistry)
     protected val actionProcessor = ActionProcessor(services)
 
@@ -196,7 +192,9 @@ abstract class ScenarioTestBase : FunSpec() {
             val cardId = createCard(cardName, playerId)
 
             // Add to battlefield
-            state = state.addToZone(ZoneKey(playerId, Zone.BATTLEFIELD), cardId)
+            // Stamped like a real entry (CR 613.7d), so what happens later sorts after its statics.
+            state = com.wingedsheep.engine.mechanics.layers.LayerTimestamps.renew(
+                state.addToZone(ZoneKey(playerId, Zone.BATTLEFIELD), cardId), cardId)
 
             // Update card entity with battlefield-specific components
             var container = state.getEntity(cardId)!!
@@ -551,6 +549,7 @@ abstract class ScenarioTestBase : FunSpec() {
                 hasActivatedAbility = cardDef.hasActivatedAbility,
                 hasCycling = cardDef.hasCycling,
                 hasKicker = cardDef.hasKicker,
+                hasDoctorsCompanion = KeywordAbility.doctorsCompanion() in cardDef.keywordAbilities,
                 originalSetCode = cardDef.setCode,
                 hasAdventure = cardDef.isAdventure,
                 isDoubleFaced = cardDef.isDoubleFaced,
@@ -578,6 +577,14 @@ abstract class ScenarioTestBase : FunSpec() {
     protected fun scenario(): ScenarioBuilder = ScenarioBuilder()
 
     companion object {
+        private val sharedTokenArt by lazy {
+            TokenArtRegistry().apply {
+                for (set in MtgSetCatalog.all) {
+                    register(set.code, TokenArtData.forSet(set), set.cards.map { it.name })
+                }
+            }
+        }
+
         /**
          * System property that pins every [ScenarioBuilder]'s default RNG seed (a `Long`). Unset,
          * each build draws a fresh seed from the clock. A test module sets it on its `Test` tasks.
@@ -686,12 +693,15 @@ abstract class ScenarioTestBase : FunSpec() {
         }
 
         /**
-         * Cast a spell by name from a player's graveyard (for cards with MayCastSelfFromZones).
+         * Cast a spell from this player's graveyard. Announce flashback automatically only when
+         * it is the sole cast offered for this card. With competing permissions, default to the
+         * ordinary cost. Set [viaFlashback] to select either route explicitly.
          */
         fun castSpellFromGraveyard(
             playerNumber: Int,
             spellName: String,
-            targetId: EntityId? = null
+            targetId: EntityId? = null,
+            viaFlashback: Boolean? = null,
         ): ExecutionResult {
             val playerId = if (playerNumber == 1) player1Id else player2Id
             val graveyard = state.getGraveyard(playerId)
@@ -705,7 +715,15 @@ abstract class ScenarioTestBase : FunSpec() {
                 emptyList()
             }
 
-            return execute(CastSpell(playerId, cardId, targets))
+            val flashback = viaFlashback ?: (getLegalActions(playerNumber)
+                .mapNotNull { it.action as? CastSpell }
+                .singleOrNull { it.cardId == cardId }
+                ?.alternativeCostType == AlternativeCostType.FLASHBACK)
+            return execute(CastSpell(
+                playerId, cardId, targets,
+                useAlternativeCost = flashback,
+                alternativeCostType = if (flashback) AlternativeCostType.FLASHBACK else null,
+            ))
         }
 
         /**
@@ -1409,7 +1427,8 @@ abstract class ScenarioTestBase : FunSpec() {
                     if (priorityPlayer != null) {
                         // During combat declaration steps, submit empty declarations before passing
                         autoSubmitCombatDeclarationIfNeeded(priorityPlayer)
-                        execute(PassPriority(priorityPlayer))
+                        // Declaring blockers hands priority to the active player (CR 509.2).
+                        execute(PassPriority(state.priorityPlayerId ?: priorityPlayer))
                     } else {
                         // No priority player - might be in a step transition, try advancing
                         break

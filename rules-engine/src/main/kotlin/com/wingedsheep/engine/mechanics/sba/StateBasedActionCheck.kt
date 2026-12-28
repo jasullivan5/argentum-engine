@@ -27,6 +27,9 @@ interface StateBasedActionCheck {
      * A check that needs to see the battlefield as it stood before any of that batch left —
      * a "would die → exile it instead" shield that is itself dying, say — overrides this and
      * reads [passStartState]. Everything else keeps the single-argument form.
+     *
+     * [passStartState] already has what the checks below [SbaOrder.FIRST_ACTION] settled: a copy
+     * whose duration was over before the pass began isn't seen as a copy anymore.
      */
     fun check(state: GameState, passStartState: GameState): ExecutionResult = check(state)
 
@@ -49,12 +52,11 @@ interface StateBasedActionModule {
  * Registry of all state-based action checks, sorted by order.
  */
 class StateBasedActionRegistry {
-    private val checks = mutableListOf<StateBasedActionCheck>()
+    private var checks = emptyList<StateBasedActionCheck>()
 
     fun registerModule(module: StateBasedActionModule) {
-        checks.addAll(module.checks())
-        checks.sortBy { it.order }
+        checks = (checks + module.checks()).sortedBy { it.order }
     }
 
-    fun allChecks(): List<StateBasedActionCheck> = checks.toList()
+    fun allChecks(): List<StateBasedActionCheck> = checks
 }

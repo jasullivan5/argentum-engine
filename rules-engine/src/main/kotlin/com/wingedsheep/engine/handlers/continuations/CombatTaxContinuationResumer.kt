@@ -1,8 +1,7 @@
 package com.wingedsheep.engine.handlers.continuations
 
-import com.wingedsheep.engine.mechanics.mana.ManaAbilityLifeCost
+import com.wingedsheep.engine.mechanics.mana.ManaPaymentWindow
 import com.wingedsheep.engine.mechanics.mana.withSpendingColors
-import com.wingedsheep.engine.handlers.effects.mana.ManaProvenanceTracker
 import com.wingedsheep.engine.core.AttackTaxManaSelectionContinuation
 import com.wingedsheep.engine.core.BlockTaxManaSelectionContinuation
 import com.wingedsheep.engine.core.DecisionResponse
@@ -10,6 +9,11 @@ import com.wingedsheep.engine.core.ExecutionResult
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.ManaSourceOption
 import com.wingedsheep.engine.core.ManaSourcesSelectedResponse
+import com.wingedsheep.engine.mechanics.combat.CombatDefenders
+import com.wingedsheep.engine.mechanics.combat.CombatTapCosts
+import com.wingedsheep.engine.core.CardsSelectedResponse
+import com.wingedsheep.engine.core.CombatTapPayment
+import com.wingedsheep.engine.core.CombatTapSelectionContinuation
 import com.wingedsheep.engine.mechanics.mana.ManaPool
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.LifePaymentPurpose
@@ -50,6 +54,9 @@ class CombatTaxContinuationResumer(
                 services.combatManager.attackPhase.chooseEnlist(state, c.attackingPlayer, c.attackers,
                     c.remaining.drop(1), c.chosen + chosen, c.bands, c.rollback)
             }
+        },
+        resumer(CombatTapSelectionContinuation::class) { state, c, response, _ ->
+            resumeCombatTapSelection(state, c, response)
         },
         resumer(AttackTaxManaSelectionContinuation::class) { state, continuation, response, _ ->
             resumeAttackTaxSelection(state, continuation, response)
@@ -92,8 +99,8 @@ class CombatTaxContinuationResumer(
                 "Must choose exactly ${continuation.count} permanents to attack"
             )
         }
-        val requirement = com.wingedsheep.engine.mechanics.combat.AttackPermanentCosts.requirementFor(
-            state, continuation.payingAttacker, services.cardRegistry
+        val requirement = continuation.requirement ?: com.wingedsheep.engine.mechanics.combat.AttackPermanentCosts.requirementFor(
+            state, continuation.payingAttacker, services.cardRegistry, services.predicateEvaluator
         ) ?: return ExecutionResult.error(state, "Attacker no longer has an attack cost")
         val payable = com.wingedsheep.engine.mechanics.combat.AttackPermanentCosts.payableOptions(
             state, continuation.attackingPlayer, continuation.payingAttacker, requirement,
@@ -138,6 +145,7 @@ class CombatTaxContinuationResumer(
                 attackingPlayer = continuation.attackingPlayer,
                 attackers = attackers,
                 payingAttacker = next.attackerId,
+                fixedRequirement = next.requirement,
                 count = next.count,
                 remaining = continuation.remaining.drop(1),
                 bands = bands,
@@ -177,6 +185,27 @@ class CombatTaxContinuationResumer(
         )
     }
 
+    private fun resumeCombatTapSelection(
+        state: GameState, choice: CombatTapSelectionContinuation, response: DecisionResponse,
+    ): ExecutionResult {
+        // DecisionValidators has already checked that the answer is one of the offered options.
+        val selected = (response as? CardsSelectedResponse)?.selectedCards?.singleOrNull()
+            ?: return ExecutionResult.error(state, "Choose one permanent to tap")
+        val payments = choice.chosen + CombatTapPayment(choice.remaining.first(), selected)
+        if (choice.remaining.size > 1) {
+            return CombatTapCosts.choose(state, services.predicateEvaluator,
+                choice.copy(remaining = choice.remaining.drop(1), chosen = payments))
+        }
+        val blockers = choice.blockers
+        if (blockers == null) {
+            return services.combatManager.attackPhase.beginAttackPayments(
+                state, choice.player, choice.attackers, choice.enlistments, choice.bands, choice.rollback, tapPayments = payments
+            )
+        }
+        val declared = services.combatManager.blockPhase.beginBlockPayments(state, choice.player, blockers, payments)
+        return finishBlockDeclaration(declared)
+    }
+
     private fun resumeAttackTaxSelection(
         state: GameState,
         continuation: AttackTaxManaSelectionContinuation,
@@ -193,7 +222,7 @@ class CombatTaxContinuationResumer(
         }
 
         val paid = payTax(state, continuation.attackingPlayer, continuation.manaCost, continuation.availableSources, response,
-            continuation.enlistments.mapTo(mutableSetOf()) { it.enlistedId })
+            continuation.enlistments.mapTo(mutableSetOf()) { it.enlistedId } + continuation.tapPayments.map { it.permanent })
             ?: return ExecutionResult.error(state, "Cannot pay attack tax of ${continuation.manaCost}")
 
         return services.combatManager.attackPhase.payEnlistAndContinue(
@@ -202,6 +231,8 @@ class CombatTaxContinuationResumer(
             attackers = continuation.attackers,
             enlistments = continuation.enlistments,
             taxEvents = paid.events,
+            lifePayments = continuation.lifePayments,
+            tapPayments = continuation.tapPayments,
             bands = continuation.bands,
         )
     }
@@ -235,7 +266,7 @@ class CombatTaxContinuationResumer(
                 }
             }
             val paid = payTax(paidState, selection.playerId, selection.manaCost,
-                selection.availableSources, selection.response)
+                selection.availableSources, selection.response, continuation.tapPayments.mapTo(mutableSetOf()) { it.permanent })
                 ?: return ExecutionResult.error(state, "Cannot pay block tax of ${selection.manaCost}")
             paidState = paid.state
             events.addAll(paid.events)
@@ -243,14 +274,21 @@ class CombatTaxContinuationResumer(
         if (continuation.remainingTaxes.isNotEmpty()) {
             return services.combatManager.blockPhase.pauseForBlockTaxConfirmation(
                 state, continuation.blockingPlayer, continuation.blockers,
-                continuation.remainingTaxes, selections)
+                continuation.remainingTaxes, selections, continuation.tapPayments)
         }
-        return services.combatManager.blockPhase.commitBlockDeclaration(
-            state = paidState.withPriority(continuation.blockingPlayer),
+        val declared = services.combatManager.blockPhase.commitBlockDeclaration(
+            state = paidState,
             blockingPlayer = continuation.blockingPlayer,
             blockers = continuation.blockers,
             taxEvents = events,
+            tapPayments = continuation.tapPayments,
         )
+        return finishBlockDeclaration(declared)
+    }
+
+    private fun finishBlockDeclaration(declared: ExecutionResult): ExecutionResult {
+        if (declared.error != null || declared.pendingDecision != null) return declared
+        return ExecutionResult.success(CombatDefenders.handOnAfterBlockDeclaration(declared.state), declared.events)
     }
 
     private data class TaxPayment(val state: GameState, val events: List<GameEvent>)
@@ -284,9 +322,20 @@ class CombatTaxContinuationResumer(
             reduced
         }
 
+        // Use the ordinary payment window so the preview, chosen taps and auto-pay agree on
+        // how much mana each land makes. Keep enlistment reservations and combat's sub-cost limits.
+        val floated = ManaPaymentWindow.floatSelectedMana(
+            services.zones, currentState, playerId, manaOwed, response,
+            availableSources.filterNot { it.requiresSacrifice || it.requiresTappingAnotherPermanent },
+            services, excludeSources = reserved
+        )
+        if (!floated.paid) return null
+        currentState = floated.state
+        events.addAll(floated.events)
+
         val playerEntity = currentState.getEntity(playerId) ?: return null
         val poolComponent = playerEntity.get<ManaPoolComponent>() ?: return null
-        var pool = ManaPool(
+        val pool = ManaPool(
             poolComponent.white, poolComponent.blue, poolComponent.black,
             poolComponent.red, poolComponent.green, poolComponent.colorless,
             restrictedMana = poolComponent.restrictedMana,
@@ -294,45 +343,6 @@ class CombatTaxContinuationResumer(
             manaUnits = poolComponent.manaUnits,
             snowColorless = poolComponent.snowColorless
         ).withSpendingColors(currentState, playerId)
-
-        val partial = pool.payPartial(manaOwed)
-        var remainingCost = partial.remainingCost
-
-        if (!remainingCost.isEmpty()) {
-            if (response.autoPay) {
-                val solver = services.manaSolver
-                val solution = solver.solve(currentState, playerId, remainingCost, excludeSources = reserved) ?: return null
-                for (source in solution.sources) {
-                    val (tappedState, tapEvents) = ManaAbilityLifeCost.tapForManaPayingLife(services.zones, currentState, source.entityId, playerId, solution.manaProduced[source.entityId])
-                    currentState = tappedState
-                    events.addAll(tapEvents)
-                }
-                for ((_, production) in solution.manaProduced) {
-                    pool = pool.addProduction(production)
-                }
-            } else {
-                val sourceMap = availableSources.associateBy { it.entityId }
-                for (sourceId in response.selectedSources) {
-                    val source = sourceMap[sourceId] ?: return null
-                    if (source.requiresSacrifice || source.requiresTappingAnotherPermanent) {
-                        // Combat-tax payment doesn't support sac / sub-cost sources yet — fall back
-                        // to returning null so the caller errors with a clear message.
-                        return null
-                    }
-                    val (tappedState, tapEvents) = ManaAbilityLifeCost.tapForManaPayingLife(services.zones, currentState, sourceId, playerId, ManaAbilityLifeCost.creditedProduction(source.producesColors, source.manaAmount))
-                    currentState = tappedState
-                    events.addAll(tapEvents)
-                    pool = when {
-                        source.producesColors.isNotEmpty() -> source.producesColors.first().let { color ->
-                            pool.add(color).let { if (ManaProvenanceTracker.isSnowSource(currentState, sourceId)) it.markSnow(color, 1) else it }
-                        }
-                        source.producesColorless ->
-                            pool.addColorless(1).let { if (ManaProvenanceTracker.isSnowSource(currentState, sourceId)) it.markSnow(null, 1) else it }
-                        else -> pool
-                    }
-                }
-            }
-        }
 
         val newPool = pool.pay(manaOwed) ?: return null
         currentState = currentState.updateEntity(playerId) { container ->

@@ -3,7 +3,9 @@ package com.wingedsheep.sdk.scripting.effects
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.dsl.DynamicAmounts
 import com.wingedsheep.sdk.dsl.Effects
+import com.wingedsheep.sdk.dsl.Filters
 import com.wingedsheep.sdk.dsl.HandPatterns
 import com.wingedsheep.sdk.dsl.LibraryPatterns
 import com.wingedsheep.sdk.scripting.GameObjectFilter
@@ -12,6 +14,7 @@ import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldNotStartWith
 
@@ -244,6 +247,62 @@ class StepTextDescriptionTest : DescribeSpec({
                 purpose = CategoryPickPurpose.SACRIFICE,
             ).description shouldBe
                 "each player chooses an artifact creature and a nonartifact creature they control to sacrifice"
+        }
+    }
+
+    describe("counted choices before a shared sacrifice") {
+        it("uses the same count and filter for the prompt and the preview") {
+            val effect = Effects.Pipeline {
+                eachPlayerKeepsAndSacrificesRest(3)
+            } as CompositeEffect
+            effect.description shouldBe "Each player chooses three permanents they control, then sacrifices the rest"
+            val loop = effect.effects.first() as ForEachEffect
+            loop.space shouldBe IterationSpace.Players(Player.ActivePlayerFirst)
+            val pick = (loop.body as CompositeEffect).effects.last() as SelectFromCollectionEffect
+            pick.prompt shouldBe "Choose three permanents you control to keep. Sacrifice the rest."
+            val sacrifice = effect.effects.last() as MoveCollectionEffect
+            loop.collectCollections.keys shouldBe setOf(pick.storeSelected, pick.storeRemainder)
+            loop.collectCollections.getValue(pick.storeSelected) shouldNotBe sacrifice.from
+            loop.collectCollections.getValue(requireNotNull(pick.storeRemainder)) shouldBe sacrifice.from
+            sacrifice.moveType shouldBe MoveType.Sacrifice
+        }
+
+        it("uses a singular choice for a combined filter") {
+            Effects.Pipeline {
+                eachPlayerKeepsAndSacrificesRest(1, GameObjectFilter.CreatureOrPlaneswalker)
+            }.description shouldBe "Each player chooses a creature or planeswalker they control, then sacrifices the rest"
+        }
+
+        it("reads the fewest count only for the matching pool") {
+            val fewest = DynamicAmounts.fewestControlledBySinglePlayer(Filters.Land)
+            Effects.Pipeline {
+                eachPlayerKeepsAndSacrificesRest(fewest, Filters.Land)
+            }.description shouldBe "Each player chooses as many lands as the player with the fewest, then sacrifices the rest"
+            Effects.Pipeline {
+                eachPlayerKeepsAndSacrificesRest(fewest, Filters.Creature)
+            }.description shouldNotContain "as many creatures as the player with the fewest"
+        }
+    }
+
+    describe("choosing one of each type and sacrificing the rest") {
+        it("keeps all five basic land types as separate categories") {
+            Filters.BasicLandTypes.map { it.description } shouldBe listOf("Plains", "Island", "Swamp", "Mountain", "Forest")
+            Effects.Pipeline {
+                val lands = gather(Filters.Land)
+                val kept = chooseOnePerCategory(lands, Filters.BasicLandTypes)
+                sacrifice(exclude(lands, kept))
+            }.description shouldBe "Each player chooses from the lands they control a land of each basic land type, then sacrifices the rest"
+        }
+
+        it("preserves the opponent scope and only describes a sacrifice of the remainder") {
+            fun pipeline(sacrificeKept: Boolean) = Effects.Pipeline {
+                val all = gather(GameObjectFilter.Permanent.opponentControls())
+                val kept = chooseOnePerCategory(all, Filters.PermanentTypes)
+                val others = exclude(all, kept)
+                sacrifice(if (sacrificeKept) kept else others)
+            }
+            pipeline(false).description shouldBe "Each opponent chooses a permanent they control of each permanent type, then sacrifices the rest"
+            pipeline(true).description shouldNotContain "sacrifices the rest"
         }
     }
 

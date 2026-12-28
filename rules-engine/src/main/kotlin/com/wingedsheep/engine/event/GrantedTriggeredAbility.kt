@@ -3,6 +3,7 @@ package com.wingedsheep.engine.event
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.TriggeredAbility
+import com.wingedsheep.sdk.scripting.text.TextReplacer
 import kotlinx.serialization.Serializable
 
 /**
@@ -21,12 +22,11 @@ import kotlinx.serialization.Serializable
  *   [com.wingedsheep.engine.mechanics.sba.permanent.EndedDurationExpiryCheck] uses to end the
  *   grant. Null for a grant made by a spell that is already gone (Makeshift Mannequin) and for
  *   the token-creation grants, whose duration is `Permanent`.
- * @property timestamp The layer-6 timestamp of the ability-adding effect behind the grant, when
- *   the grant records one. A recorded grant is suppressed while the entity has lost all abilities
- *   to an effect with a *later* timestamp (CR 613.7: within a layer, effects apply in timestamp
- *   order), and survives an earlier one. Null keeps the store's long-standing behaviour of not
- *   consulting "loses all abilities" at all. Set by cipher's encoding, whose grant is the effect of
- *   the exiled card's static ability.
+ * @property timestamp The layer-6 timestamp of the ability-adding effect behind the grant. The grant
+ *   is suppressed while the entity has lost all abilities to an effect with a *later* timestamp
+ *   (CR 613.7: within a layer, effects apply in timestamp order), and survives an earlier one. Null
+ *   for an ability that is part of the object itself — a token's own, or a copy's "except it has …"
+ *   — which any "loses all abilities" effect takes, as it does a printed one.
  */
 @Serializable
 data class GrantedTriggeredAbility(
@@ -35,4 +35,11 @@ data class GrantedTriggeredAbility(
     val duration: Duration,
     val sourceId: EntityId? = null,
     val timestamp: Long? = null
-)
+) {
+    /**
+     * [ability] as the entity now has it, whose text [ownText] changes. That reaches only an ability
+     * of the entity itself ([timestamp] is null, CR 612.4), never one it gained (CR 612.3).
+     */
+    fun abilityWith(ownText: TextReplacer?): TriggeredAbility =
+        if (timestamp != null || ownText == null) ability else ability.applyTextReplacement(ownText)
+}

@@ -1,13 +1,19 @@
 package com.wingedsheep.engine.view.projection
 
+import com.wingedsheep.engine.core.ConspiracyComponent
+import com.wingedsheep.engine.mechanics.targeting.ColorProtection
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.state.components.identity.ownCardUnderTextExchange
 import com.wingedsheep.engine.mechanics.combat.BandsWithOtherRules
+import com.wingedsheep.engine.handlers.actions.spell.usesOptionalSpellText
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.effects.AnnouncedDivision
 import com.wingedsheep.engine.handlers.effects.FaceDownTurnUp
 import com.wingedsheep.engine.mechanics.SoulbondPairing
+import com.wingedsheep.engine.mechanics.withCastingCostsOf
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.engine.mechanics.layers.ProjectedValues
+import com.wingedsheep.engine.mechanics.layers.ProjectionReuse
 import com.wingedsheep.engine.mechanics.layers.SerializableModification
 import com.wingedsheep.engine.mechanics.layers.imageOverrideFor
 import com.wingedsheep.engine.mechanics.mana.CostCalculator
@@ -20,10 +26,9 @@ import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.*
 import com.wingedsheep.engine.state.components.combat.*
 import com.wingedsheep.engine.state.components.identity.*
+import com.wingedsheep.engine.state.components.stack.CARD_TYPES_BY_NAME
 import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
 import com.wingedsheep.engine.state.components.stack.TargetsComponent
-import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent
-import com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent
 import com.wingedsheep.engine.state.permissions.hasMayPlayFor
 import com.wingedsheep.engine.view.ClientCard
 import com.wingedsheep.engine.view.ClientBestow
@@ -41,6 +46,7 @@ import com.wingedsheep.sdk.core.Supertype
 import com.wingedsheep.sdk.core.TypeLine
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.scripting.MayCastSelfFromZones
+import com.wingedsheep.sdk.dsl.HAUNTED_CREATURE
 import com.wingedsheep.sdk.dsl.RIOT_MODE_COUNTER
 import com.wingedsheep.sdk.dsl.RIOT_MODE_HASTE
 import com.wingedsheep.sdk.model.CardDefinition
@@ -56,6 +62,7 @@ import com.wingedsheep.sdk.scripting.ProtectionScope
 import com.wingedsheep.sdk.scripting.effects.FaceDownMode
 import com.wingedsheep.sdk.scripting.effects.MORPH_HELPER_CARD_IMAGE_URI
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Projects a card (anything with a [CardComponent], in any zone) into a [ClientCard].
@@ -86,7 +93,22 @@ internal class CardProjector(
     private val legality = com.wingedsheep.engine.legality.LegalityKernel(cardRegistry, conditionEvaluator)
 
 
-    /** Transform an entity into a ClientCard DTO, or null when it isn't a card. */
+    /** The face-up permanents and graveyard cards of the state last projected — see [project]. */
+    @Volatile private var publicCards: PublicCards? = null
+
+    private class PublicCards(val state: GameState) {
+        val cards = ConcurrentHashMap<EntityId, ClientCard>()
+    }
+
+    private fun publicCardsOf(state: GameState): MutableMap<EntityId, ClientCard> =
+        (publicCards?.takeIf { it.state === state } ?: PublicCards(state).also { publicCards = it }).cards
+
+    /**
+     * Transform an entity into a ClientCard DTO, or null when it isn't a card.
+     *
+     * Every seat and spectator is sent the same state, and a face-up permanent or graveyard card looks
+     * the same to all of them, so those are projected for the first viewer and reused for the rest.
+     */
     fun project(
         state: GameState,
         entityId: EntityId,
@@ -94,6 +116,38 @@ internal class CardProjector(
         projectedState: ProjectedState,
         viewingPlayerId: EntityId,
         isSpectator: Boolean = false
+    ): ClientCard? {
+        if (!looksTheSameToAll(state, entityId, zoneKey)) {
+            return projectFor(state, entityId, zoneKey, projectedState, viewingPlayerId, isSpectator)
+        }
+        val shared = publicCardsOf(state)
+        shared[entityId]?.takeIf { it.zone == zoneKey }?.let { known ->
+            if (ProjectionReuse.verify) {
+                val fresh = projectFor(state, entityId, zoneKey, projectedState, viewingPlayerId, isSpectator)
+                check(fresh == known) { "Card view differs by viewer:\n$known\nfor $viewingPlayerId:\n$fresh" }
+            }
+            return known
+        }
+        return projectFor(state, entityId, zoneKey, projectedState, viewingPlayerId, isSpectator)
+            ?.also { shared[entityId] = it }
+    }
+
+    private fun looksTheSameToAll(state: GameState, entityId: EntityId, zoneKey: ZoneKey): Boolean {
+        if (zoneKey.zoneType != Zone.BATTLEFIELD && zoneKey.zoneType != Zone.GRAVEYARD) return false
+        val container = state.getEntity(entityId) ?: return false
+        // A noted creature type can be a secret of the player who chose it.
+        return !container.has<FaceDownComponent>() && !container.has<NotedCreatureTypesComponent>() &&
+            !container.has<NotedOpponentComponent>() &&
+            !container.has<SpellOnStackComponent>()
+    }
+
+    private fun projectFor(
+        state: GameState,
+        entityId: EntityId,
+        zoneKey: ZoneKey,
+        projectedState: ProjectedState,
+        viewingPlayerId: EntityId,
+        isSpectator: Boolean
     ): ClientCard? {
         val frame = frame(state, entityId, zoneKey, projectedState, viewingPlayerId, isSpectator) ?: return null
         val characteristics = characteristics(frame)
@@ -121,7 +175,7 @@ internal class CardProjector(
                 isSpectator,
             )
             // Face-down exiled cards show minimal info (not creatures, no P/T)
-            return if (zoneKey.zoneType == Zone.EXILE) {
+            return if (zoneKey.zoneType == Zone.EXILE || zoneKey.zoneType == Zone.COMMAND) {
                 hiddenExiledCard(frame, isRevealedToViewer)
             } else {
                 hiddenFaceDownPermanent(frame, characteristics, isRevealedToViewer)
@@ -205,7 +259,8 @@ internal class CardProjector(
         // Per MTG rules, face-down cards are always revealed when they leave the battlefield/stack,
         // so only allow face-down status in zones where it makes sense (defense-in-depth).
         val spellOnStack = container.get<SpellOnStackComponent>()
-        val isInFaceDownZone = zoneKey.zoneType == Zone.BATTLEFIELD || zoneKey.zoneType == Zone.STACK || zoneKey.zoneType == Zone.EXILE
+        val isInFaceDownZone = zoneKey.zoneType == Zone.COMMAND ||
+            zoneKey.zoneType == Zone.BATTLEFIELD || zoneKey.zoneType == Zone.STACK || zoneKey.zoneType == Zone.EXILE
         // A card exiled face down that the viewer has been granted permission to PLAY
         // ("look at and play the exiled cards" — Black Cat, Cunning Thief) must not be hidden from
         // that viewer, or the client has no card data to act on the CastSpell the server offers.
@@ -282,37 +337,54 @@ internal class CardProjector(
         // CR 208.3: a noncreature permanent has no power or toughness — even one with a printed P/T
         // (a Vehicle), and even a creature turned into an artifact/land by a type-changing effect
         // (Kitesail Larcenist's Treasure, Song of the Dryads' Forest). On the battlefield we
-        // therefore only surface P/T for permanents that are creatures in projected state (face-down
-        // permanents are always 2/2 creatures), so a transformed permanent stops showing a stat box.
-        // Non-battlefield zones keep base P/T (a creature card in hand still shows its printed P/T).
+        // therefore only surface P/T for permanents that are creatures in projected state, including
+        // face-down creatures but excluding face-down lands.
+        // A cross-zone effect may modify even a creature card in hand or a spell on the stack.
         val onBattlefield = frame.zoneType == Zone.BATTLEFIELD
-        val showsPowerToughness = !onBattlefield || frame.isFaceDown || frame.projectedState.isCreature(frame.entityId)
+        // A face-down conspiracy is no 2/2 either: it has no power or toughness at all.
+        val showsPowerToughness = if (onBattlefield) frame.projectedState.isCreature(frame.entityId)
+            else !container.has<ConspiracyComponent>()
+        val carried = if (onBattlefield) null else container.get<CountersComponent>()
         val power = if (!showsPowerToughness) null
-            else projectedValues?.power ?: if (frame.isFaceDown) 2 else cardComponent.baseStats?.basePower
+            else projectedValues?.power ?: if (frame.isFaceDown) 2
+            else frame.projectedState.getPower(frame.entityId)
+                ?: cardComponent.baseStats?.basePower?.plus(carried?.statDelta(isPower = true) ?: 0)
         val toughness = if (!showsPowerToughness) null
-            else projectedValues?.toughness ?: if (frame.isFaceDown) 2 else cardComponent.baseStats?.baseToughness
+            else projectedValues?.toughness ?: if (frame.isFaceDown) 2
+            else frame.projectedState.getToughness(frame.entityId)
+                ?: cardComponent.baseStats?.baseToughness?.plus(carried?.statDelta(isPower = false) ?: 0)
+        // Yixlid Jailer: a graveyard card shows none of its printed keywords once it has lost them.
+        val lostInGraveyard = projectedValues == null &&
+            frame.projectedState.hasLostAbilitiesInGraveyard(frame.entityId)
         val rawKeywords = projectedValues?.keywords?.mapNotNull {
             when {
-                // Granted toxic / bushido / rampage / crew / renown float as TOXIC_<N> / BUSHIDO_<N> /
-                // RAMPAGE_<N> / CREW_<N> / RENOWN_<N> (Skrelv's activated ability, Sensei Golden-Tail,
-                // Rapid Fire, Astor, Aragorn); collapse to the bare keyword so the icon-render path picks it up.
+                // Granted toxic / bushido / rampage / crew / renown / absorb float as TOXIC_<N> /
+                // BUSHIDO_<N> / RAMPAGE_<N> / CREW_<N> / RENOWN_<N> / ABSORB_<N> (Skrelv's activated
+                // ability, Sensei Golden-Tail, Rapid Fire, Astor, Aragorn, Lymph Sliver); collapse to the bare keyword so the icon-render path picks it up.
                 it.startsWith("TOXIC_") -> Keyword.TOXIC
                 it.startsWith("BUSHIDO_") -> Keyword.BUSHIDO
                 it.startsWith("RAMPAGE_") -> Keyword.RAMPAGE
                 it.startsWith("CREW_") -> Keyword.CREW
+                it.startsWith("SADDLE_") -> Keyword.SADDLE
                 it.startsWith("RENOWN_") -> Keyword.RENOWN
-                else -> try { Keyword.valueOf(it) } catch (_: Exception) { null }
+                it.startsWith("ABSORB_") -> Keyword.ABSORB
+                else -> KEYWORDS_BY_NAME[it]
             }
-        }?.toSet() ?: cardComponent.baseKeywords
-        val abilityFlags = projectedValues?.keywords?.let(::abilityFlagsOf) ?: cardComponent.baseFlags.toSet()
+        }?.toSet() ?: ((if (lostInGraveyard) emptySet() else cardComponent.baseKeywords) +
+            // Off the battlefield a card can still have been given one (Teferi, Mage of Zhalfir).
+            frame.projectedState.offBattlefieldGrantedKeywords(frame.state, frame.entityId).mapNotNull { KEYWORDS_BY_NAME[it] })
+        val abilityFlags = projectedValues?.keywords?.let(::abilityFlagsOf)
+            ?: if (lostInGraveyard) emptySet() else cardComponent.baseFlags.toSet()
 
-        // Extract protection colors from projected keywords (PROTECTION_FROM_*) and card definition
-        val projectedProtections = colorsWithPrefix(projectedValues?.keywords, PROTECTION_PREFIX)
-        val staticProtections = frame.cardDef?.keywordAbilities
-            ?.filterIsInstance<KeywordAbility.Protection>()
-            ?.mapNotNull { (it.scope as? ProtectionScope.Color)?.color }
-            ?: emptyList()
-        val protections = (projectedProtections.ifEmpty { staticProtections }).distinct()
+        // Protection colours come from the projection (PROTECTION_FROM_*). The printed ones stand in only
+        // where nothing is projected: a permanent that lost its printed protection has none.
+        val protections = when {
+            projectedValues != null -> protectionColors(projectedValues.keywords)
+            lostInGraveyard -> emptyList()
+            else -> frame.cardDef?.keywordAbilities.orEmpty()
+                .filterIsInstance<KeywordAbility.Protection>()
+                .mapNotNull { (it.scope as? ProtectionScope.Color)?.color }
+        }.distinct()
 
         // Add PROTECTION keyword when protections are present
         val keywords = if (protections.isNotEmpty()) rawKeywords + Keyword.PROTECTION else rawKeywords
@@ -337,16 +409,14 @@ internal class CardProjector(
             // Both intrinsic per-color hexproof (HexproofFromComponent) and dynamically granted
             // hexproof (Tam, Mindful First-Year) flow through the same projection keywords.
             // Non-color scopes in that namespace (HEXPROOF_FROM_CARDTYPE_INSTANT, HEXPROOF_FROM_MONOCOLORED)
-            // fail Color.valueOf and drop out here — like protection-from-card-type they surface to the
+            // name no color and drop out here — like protection-from-card-type they surface to the
             // player through the card's oracle text rather than a per-color badge.
             hexproofFromColors = colorsWithPrefix(projectedValues?.keywords, HEXPROOF_FROM_PREFIX).distinct(),
             // Hexproof from monocolored (CR 105.2) — a quality, not a color, so it rides its own flag.
             hexproofFromMonocolored = projectedValues?.keywords?.contains("HEXPROOF_FROM_MONOCOLORED") ?: false,
             // Hexproof from multicolored (CR 105.2b) — the other half of the quality pair, same shape.
             hexproofFromMulticolored = projectedValues?.keywords?.contains("HEXPROOF_FROM_MULTICOLORED") ?: false,
-            colors = projectedValues?.colors?.mapNotNull {
-                try { Color.valueOf(it) } catch (_: Exception) { null }
-            }?.toSet() ?: frame.projectedState.offBattlefieldColors(frame.entityId)?.mapNotNullTo(linkedSetOf()) { name ->
+            colors = projectedValues?.colors?.mapNotNullTo(LinkedHashSet()) { COLORS_BY_NAME[it] } ?: frame.projectedState.offBattlefieldColors(frame.entityId)?.mapNotNullTo(linkedSetOf()) { name ->
                 Color.entries.firstOrNull { it.name == name }
             } ?: cardComponent.colors,
             isTapped = container.has<TappedComponent>(),
@@ -396,7 +466,7 @@ internal class CardProjector(
             isFaceDown = true,
             faceDownMode = frame.faceDownDisplayMode?.name,
             morphCost = null,
-            imageUri = frame.faceDownHelperCardImageUri,
+            imageUri = frame.faceDownHelperCardImageUri.takeUnless { frame.zoneKey.zoneType == Zone.COMMAND },
             activeEffects = emptyList(),
             revealedName = if (isRevealedToViewer) frame.cardComponent.name else null,
             revealedImageUri = revealedImageUri(frame, isRevealedToViewer)
@@ -411,11 +481,9 @@ internal class CardProjector(
         val container = frame.container
         val keywords = frame.projectedValues?.keywords
         // Use projected keywords — granted keywords (e.g., flying from an aura) are public information
-        val faceDownKeywords = keywords?.mapNotNull {
-            try { Keyword.valueOf(it) } catch (_: Exception) { null }
-        }?.toSet() ?: emptySet()
+        val faceDownKeywords = keywords?.mapNotNullTo(LinkedHashSet()) { KEYWORDS_BY_NAME[it] } ?: emptySet()
         // Extract protection colors from projected keywords for face-down creatures
-        val faceDownProtections = colorsWithPrefix(keywords, PROTECTION_PREFIX)
+        val faceDownProtections = protectionColors(keywords)
         val faceDownKeywordsWithProtection =
             if (faceDownProtections.isNotEmpty()) faceDownKeywords + Keyword.PROTECTION else faceDownKeywords
         // The face-down characteristics are public: a plain 2/2 creature, or what the effect that
@@ -452,8 +520,8 @@ internal class CardProjector(
             oracleText = "",
             power = characteristics.power,
             toughness = characteristics.toughness,
-            basePower = faceDownCard?.baseStats?.basePower ?: 2,
-            baseToughness = faceDownCard?.baseStats?.baseToughness ?: 2,
+            basePower = if (faceDownTypeLine.isCreature) faceDownCard?.baseStats?.basePower ?: 2 else null,
+            baseToughness = if (faceDownTypeLine.isCreature) faceDownCard?.baseStats?.baseToughness ?: 2 else null,
             damage = container.get<DamageComponent>()?.amount,
             keywords = faceDownKeywordsWithProtection,
             abilityFlags = keywords?.let(::abilityFlagsOf) ?: emptySet(),
@@ -475,7 +543,7 @@ internal class CardProjector(
             zone = frame.zoneKey,
             attachedTo = container.get<AttachedToComponent>()?.targetId,
             attachments = attachmentsOf(frame.state, frame.entityId),
-            linkedExile = container.get<LinkedExileComponent>()?.exiledIds ?: emptyList(),
+            linkedExile = linkedExileOf(frame),
             isFaceDown = true,
             faceDownMode = frame.faceDownDisplayMode?.name,
             morphCost = null, // Opponent can't see morph cost
@@ -521,6 +589,8 @@ internal class CardProjector(
         // rulings and printed supertypes are still this card's own.
         val printedDef = container.ownCardUnderTextExchange()
             ?.let { cardRegistry.getCard(it.cardDefinitionId) } ?: cardDef
+        // The costs the cast menu names read as the spell's would.
+        val castAs = cardDef?.withCastingCostsOf(state, entityId)
         val spellOnStack = frame.spellOnStack
         val onBattlefield = frame.zoneType == Zone.BATTLEFIELD
 
@@ -540,14 +610,15 @@ internal class CardProjector(
         val choices = chosenValues(frame)
         val zoneStatus = zoneStatus(frame)
         val spell = spellOnStackProjector.project(
-            state, entityId, frame.zoneKey, spellOnStack, cardDef, cardComponent,
+            state, entityId, frame.zoneKey, spellOnStack, cardDef, cardComponent, castFace,
             frame.viewingPlayerId, frame.isSpectator
         )
         val faces = facesProjector.project(state, entityId, frame.zoneKey, container, cardComponent, printedDef)
 
         // Build active effects from floating effects
         val cardEffects = activeEffects.project(state, entityId, frame.projectedState) +
-            activeEffects.notedCreatureTypeBadges(container, frame.viewingPlayerId, frame.isSpectator)
+            activeEffects.notedCreatureTypeBadges(container, frame.viewingPlayerId, frame.isSpectator) +
+            activeEffects.opponentChoiceBadges(state, container, frame.viewingPlayerId, frame.isSpectator)
 
         return ClientCard(
             id = entityId,
@@ -557,7 +628,11 @@ internal class CardProjector(
             // cast face (Omen/Adventure/split half) on the stack still wins, since it has no
             // battlefield projection entry to overwrite.
             name = castFace?.name ?: frame.projectedValues?.name ?: cardComponent.name,
-            manaCost = (castFace?.manaCost ?: cardComponent.manaCost).toString(),
+            // A split card waiting to be cast shows its halves' costs apart, as printed: only one is
+            // paid at a time. A Room in play shows what its unlocked doors give it.
+            manaCost = castFace?.manaCost?.toString()
+                ?: cardDef?.takeIf { it.isSplit && !onBattlefield && frame.zoneType != Zone.STACK }?.printedManaCost
+                ?: cardComponent.manaCost.toString(),
             manaValue = (castFace?.manaCost ?: cardComponent.manaCost).cmc,
             castCost = handCastCost(frame),
             typeLine = typeLine.text,
@@ -612,8 +687,7 @@ internal class CardProjector(
             zone = frame.zoneKey,
             attachedTo = container.get<AttachedToComponent>()?.targetId,
             attachments = attachments,
-            // Linked exile (cards exiled by this permanent, e.g., Suspension Field)
-            linkedExile = container.get<LinkedExileComponent>()?.exiledIds ?: emptyList(),
+            linkedExile = linkedExileOf(frame),
             isFaceDown = frame.isFaceDown,
             faceDownMode = if (frame.isFaceDown) frame.faceDownDisplayMode?.name else null,
             isSuspected = frame.projectedValues?.isSuspected == true,
@@ -630,7 +704,7 @@ internal class CardProjector(
             isWarped = zoneStatus.isWarped,
             isDashed = zoneStatus.isDashed,
             isBlitzed = zoneStatus.isBlitzed,
-            morphCost = if (frame.isFaceDown) container.get<MorphDataComponent>()?.morphCost?.description else null,
+            morphCost = if (frame.isFaceDown) container.get<MorphDataComponent>()?.proceduresOf(state, entityId)?.first()?.cost?.description else null,
             // Targets for spells/abilities on stack (for targeting arrows)
             targets = StackTextRenderer.toClientTargets(container.get<TargetsComponent>()),
             imageUri = state.imageOverrideFor(entityId)
@@ -655,7 +729,8 @@ internal class CardProjector(
             castProvenanceLabel = spell.castProvenanceLabel,
             costSacrificeLabel = spell.costSacrificeLabel,
             manaPaidCost = spell.manaPaidCost,
-            giftPromised = spell.giftPromised,
+            giftPromised = spell.giftRecipient != null,
+            giftRecipient = spell.giftRecipient,
             wasBlightPaid = spell.wasBlightPaid,
             chosenX = spell.chosenX,
             chosenCreatureType = choices.creatureType,
@@ -694,11 +769,12 @@ internal class CardProjector(
             } else frame.projectedState.crossZoneGrantedCardTypes(frame.entityId)
                 .filterNot { name -> cardComponent.typeLine.cardTypes.any { it.name == name } }
                 .toSet(),
-            damageDistribution = (spellOnStack?.damageDistribution
-                ?: container.get<TriggeredAbilityOnStackComponent>()?.damageDistribution
-                ?: container.get<ActivatedAbilityOnStackComponent>()?.damageDistribution)?.takeIf { it.isNotEmpty() },
-            damageDistributionUnit = distributionUnit(container, spellOnStack, cardDef),
-            sagaTotalChapters = cardDef?.finalChapter,
+            damageDistribution = spellOnStack?.damageDistribution?.takeIf { it.isNotEmpty() },
+            damageDistributionUnit = distributionUnit(spellOnStack, cardDef),
+            // A Saga that lost its abilities has final chapter number 0 (CR 715.2d): no track to show.
+            sagaTotalChapters = cardDef?.finalChapter?.let {
+                if (onBattlefield && frame.projectedState.hasLostAllAbilities(frame.entityId)) 0 else it
+            },
             classLevel = container.get<ClassLevelComponent>()?.currentLevel,
             classMaxLevel = cardDef?.maxClassLevel,
             thresholdInfo = conditionBadges.thresholdInfo(state, cardDef, frame.controllerId),
@@ -730,16 +806,36 @@ internal class CardProjector(
                 ?.let { ClientImpending(cost = it.cost.toString(), time = it.time) },
             // Evoke (CR 702.74): same reason as impending — the alternative cost has to be on the
             // card so the menu can offer both prices even when only one of them is affordable.
-            evoke = cardDef?.keywordAbilities
+            evoke = castAs?.keywordAbilities
                 ?.filterIsInstance<KeywordAbility.Evoke>()
                 ?.firstOrNull()
                 ?.let { ClientEvoke(it.cost.toString(), it.additionalCost?.description) },
-            bestow = cardDef?.keywordAbilities
+            bestow = castAs?.keywordAbilities
                 ?.filterIsInstance<KeywordAbility.Bestow>()
                 ?.firstOrNull()
                 ?.let { ClientBestow(it.cost.toString(), it.additionalCost?.description) },
             mutate = com.wingedsheep.engine.mechanics.MutateCasts.mutateOf(cardDef)?.cost?.toString()
         )
+    }
+
+    /**
+     * Show haunt next to its host like other face-up exiled cards. This is a display link only:
+     * the haunted permanent's own abilities have no access to the card haunting it.
+     */
+    private fun linkedExileOf(frame: CardFrame): List<EntityId> {
+        val linked = frame.container.get<LinkedExileComponent>()?.exiledIds.orEmpty()
+        val state = frame.state
+        if (state.sourceObjectRecords.isEmpty() || frame.zoneKey.zoneType != Zone.BATTLEFIELD) return linked
+        val host = state.objectRef(frame.entityId) ?: return linked
+        val haunting = state.sourceObjectRecords.values.mapNotNull { record ->
+            val card = record.source.entityId
+            card.takeIf {
+                host in record.slots[HAUNTED_CREATURE].orEmpty() &&
+                    state.isCurrentObject(record.source) && state.logicalZone(card)?.zoneType == Zone.EXILE &&
+                    state.getEntity(card)?.has<FaceDownComponent>() == false
+            }
+        }
+        return if (haunting.isEmpty()) linked else linked + haunting
     }
 
     /** Compute what's attached to this card. */
@@ -760,8 +856,7 @@ internal class CardProjector(
     private fun grantedColors(state: GameState, attachments: List<EntityId>): Set<Color> =
         attachments.mapNotNull { auraId ->
             val auraContainer = state.getEntity(auraId) ?: return@mapNotNull null
-            val grantsColor = auraContainer.get<CardComponent>()
-                ?.let { cardRegistry.getCard(it.cardDefinitionId) }
+            val grantsColor = state.functioningCardDefinition(auraId, cardRegistry)
                 ?.script?.staticAbilities?.any { it is GrantChosenColor } == true
             if (grantsColor) auraContainer.chosenColor() else null
         }.toSet()
@@ -811,7 +906,7 @@ internal class CardProjector(
         }
         val projectedTypes = frame.projectedValues?.types
         val displayCardTypes = if (projectedTypes != null) {
-            projectedTypes.mapNotNull { try { CardType.valueOf(it) } catch (_: Exception) { null } }
+            projectedTypes.mapNotNull { CARD_TYPES_BY_NAME[it] }
         } else {
             // Off the battlefield a cross-zone GrantCardType (Encroaching Mycosynth) still adds
             // types; granted ones lead, matching "Artifact Creature" printed order.
@@ -897,8 +992,9 @@ internal class CardProjector(
             // Get chosen color for "as enters, choose a color" permanents (e.g., Riptide Replicator)
             color = container.chosenColors().takeIf { it.isNotEmpty() }?.joinToString(" and ") { it.displayName },
             mode = chosenModeLabel(frame),
-            // Get chosen card name for "as enters, choose a card name" permanents (e.g., Petrified Hamlet)
-            cardName = container.chosenCardName(),
+            // Get chosen card names for "as enters, choose a card name" permanents (e.g., Petrified Hamlet;
+            // Null Chamber has two)
+            cardName = (container.get<ConspiracyComponent>()?.choice?.names ?: container.chosenCardNames()).takeIf { it.isNotEmpty() }?.joinToString(" and "),
             // Get chosen card type for "choose a card type" permanents (e.g., Arachne, Psionic Weaver)
             cardType = container.chosenCardType(),
             // An as-enters number (Shapeshifter, Haktos the Unscarred); a Saga's is its read-ahead
@@ -915,17 +1011,21 @@ internal class CardProjector(
      * Riot's counter/haste mode is a one-time enters-with choice, not an ongoing mode — its
      * effect is already visible as a +1/+1 counter or the haste keyword — so it gets no badge.
      */
-    private fun chosenModeLabel(frame: CardFrame): String? = frame.container
-        .chosenModeId()
-        ?.takeUnless { it == RIOT_MODE_COUNTER || it == RIOT_MODE_HASTE }
-        ?.let { modeId ->
-            val modeOptions = frame.cardDef?.script?.replacementEffects
-                ?.filterIsInstance<EntersWithChoice>()
-                ?.firstOrNull { it.choiceType == ChoiceType.MODE }
-                ?.modeOptions
-                .orEmpty()
-            modeOptions.firstOrNull { it.id == modeId }?.label ?: modeId
+    private fun chosenModeLabel(frame: CardFrame): String? {
+        val mode = frame.container.chosenModeId()?.takeUnless { it == RIOT_MODE_COUNTER || it == RIOT_MODE_HASTE }
+        val answers = frame.container.playerModes()
+        if (mode == null && answers.isEmpty()) return null
+        val options = frame.cardDef?.script?.replacementEffects
+            ?.filterIsInstance<EntersWithChoice>()
+            ?.firstOrNull { it.choiceType == ChoiceType.MODE }
+            ?.modeOptions.orEmpty()
+        fun label(id: String) = options.firstOrNull { it.id == id }?.label ?: id
+        if (mode != null) return label(mode)
+        return answers.entries.joinToString(", ") { (player, id) ->
+            val name = frame.state.getEntity(player)?.get<PlayerComponent>()?.name ?: "Player"
+            "$name — ${label(id)}"
         }
+    }
 
     // ---- zone-specific status ---------------------------------------------------------------
 
@@ -1007,10 +1107,7 @@ internal class CardProjector(
             // definition for the same reason `SaddleEnumerator` does — the handler resolves the saddle
             // keyword by definition id, so a renamed copy (CR 707.9) still saddles.
             saddleRequirement = if (onBattlefield) {
-                frame.cardDef?.keywordAbilities
-                    ?.filterIsInstance<KeywordAbility.Numeric>()
-                    ?.firstOrNull { it.keyword == Keyword.SADDLE }
-                    ?.n
+                frame.projectedState.saddleRequirement(frame.entityId, frame.cardDef)
             } else {
                 null
             },
@@ -1022,36 +1119,37 @@ internal class CardProjector(
         const val PROTECTION_PREFIX = "PROTECTION_FROM_"
         const val HEXPROOF_FROM_PREFIX = "HEXPROOF_FROM_"
 
+        // Projected keywords, types and colors are strings that often name something else (a subtype,
+        // a flag), so they are looked up here: `valueOf` throws for each of those.
+        val KEYWORDS_BY_NAME = Keyword.entries.associateBy { it.name }
+        val ABILITY_FLAGS_BY_NAME = AbilityFlag.entries.associateBy { it.name }
+        val COLORS_BY_NAME = Color.entries.associateBy { it.name }
+
         /** The colours named by projected keywords of the form `<prefix><COLOR>`; other scopes drop out. */
         fun colorsWithPrefix(keywords: Set<String>?, prefix: String): List<Color> =
             keywords
                 ?.filter { it.startsWith(prefix) }
-                ?.mapNotNull { try { Color.valueOf(it.removePrefix(prefix)) } catch (_: Exception) { null } }
+                ?.mapNotNull { COLORS_BY_NAME[it.removePrefix(prefix)] }
                 ?: emptyList()
 
+        /** The colours to draw protection icons for: every one for protection from everything (CR 702.16j). */
+        fun protectionColors(keywords: Set<String>?): List<Color> =
+            if (keywords != null && ColorProtection.PROTECTION_FROM_EVERYTHING in keywords) Color.entries
+            else colorsWithPrefix(keywords, PROTECTION_PREFIX)
+
         fun abilityFlagsOf(keywords: Set<String>): Set<AbilityFlag> =
-            keywords.mapNotNull { try { AbilityFlag.valueOf(it) } catch (_: Exception) { null } }.toSet()
+            keywords.mapNotNullTo(LinkedHashSet()) { ABILITY_FLAGS_BY_NAME[it] }
     }
 
     /**
-     * The unit of the division a stack object announced, when it divides counters rather than damage
-     * ("+1/+1 counter" — Undercity Upheaval, Ajani, Sleeper Agent's −3), so the target arrows don't
-     * label counters as damage. Null for damage, and when nothing was announced.
+     * The unit of the division a spell announced, when it divides something other than damage
+     * ("+1/+1 counter" — Undercity Upheaval), so the target arrows don't label it as damage. Null for
+     * damage, and when nothing was announced. Abilities are projected by [StackItemProjector].
      */
-    private fun distributionUnit(
-        container: ComponentContainer,
-        spellOnStack: SpellOnStackComponent?,
-        cardDef: CardDefinition?
-    ): String? {
-        val announced = spellOnStack?.damageDistribution
-            ?: container.get<TriggeredAbilityOnStackComponent>()?.damageDistribution
-            ?: container.get<ActivatedAbilityOnStackComponent>()?.damageDistribution
-        if (announced.isNullOrEmpty()) return null
-        val division = when {
-            spellOnStack != null -> AnnouncedDivision.ofSpell(cardDef?.script?.spellEffect)
-            else -> (container.get<TriggeredAbilityOnStackComponent>()?.effect
-                ?: container.get<ActivatedAbilityOnStackComponent>()?.effect)?.let(AnnouncedDivision::of)
-        }
-        return division?.let(AnnouncedDivision::counterUnit)
+    private fun distributionUnit(spellOnStack: SpellOnStackComponent?, cardDef: CardDefinition?): String? {
+        if (spellOnStack?.damageDistribution.isNullOrEmpty()) return null
+        val script = cardDef?.script
+        val effect = script?.kickerSpellEffect?.takeIf { (spellOnStack?.declaredCostSlot).usesOptionalSpellText } ?: script?.spellEffect
+        return AnnouncedDivision.ofSpell(effect)?.let(AnnouncedDivision::unit)
     }
 }

@@ -33,9 +33,8 @@ import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.AbilityActivatedThisTurnComponent
-import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
 import com.wingedsheep.engine.state.components.battlefield.ClassLevelComponent
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
+import com.wingedsheep.engine.state.components.battlefield.GainedEnchantRestrictionComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.EmblemOwnedActivatedAbilityComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
@@ -44,6 +43,7 @@ import com.wingedsheep.engine.state.components.identity.OwnerComponent
 import com.wingedsheep.engine.state.components.player.CantActivateLoyaltyAbilitiesComponent
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.sdk.core.ManaCost
+import com.wingedsheep.engine.state.components.stack.isFaceDownObject
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityCost
@@ -90,6 +90,9 @@ internal class ActivationValidator(
         val container = state.getEntity(action.sourceId)
             ?: return "Source not found: ${action.sourceId}"
 
+        if (container.get<GainedEnchantRestrictionComponent>()?.lostAbility == action.abilityId) {
+            return "The permanent lost this ability when it became an Aura"
+        }
         val cardComponent = container.get<CardComponent>()
             ?: return "Source is not a card"
 
@@ -101,27 +104,39 @@ internal class ActivationValidator(
         val abilityLookup = abilityResolver.lookup(state, action.sourceId, action.abilityId)
             ?: return "Ability not found on this card"
         val ability = abilityLookup.ability
-        checkFaceDownInExile(state, action, abilityLookup)?.let { return it }
+        if (action.xCardId != null && action.xCardId !in castPermissionUtils.cardsDefiningX(state, ability, action.playerId)) {
+            return "Invalid exiled card choice for X"
+        }
+        if (action.xPlayerId != null || ability.xPlayerChoices != null) {
+            val candidates = castPermissionUtils.playersDefiningX(state, ability, action.playerId)
+            if (candidates.isEmpty() || (action.xPlayerId != null && action.xPlayerId !in candidates)) {
+                return "Invalid player choice for X"
+            }
+        }
+        checkFaceDownOffBattlefield(state, action, abilityLookup)?.let { return it }
 
         checkManaPaymentWindow(state, action, ability, manaPaymentWindow)?.let { return it }
         checkSplitSecond(state, ability)?.let { return it }
         checkPowerUpActivation(state, ability)?.let { return it }
+        // CR 107.3b: a {0} alternative that omits a player-chosen {X} fixes X at zero.
+        // Enforce this for pre-filled actions too, even though the free offer has no X picker.
+        if (ability.onceOnlyKind != null && !action.payPrintedCost && (action.xValue ?: 0) != 0 &&
+            ability.xDefinedAs == null && ability.cost.extractManaCost()?.hasX == true &&
+            castPermissionUtils.mayPayZeroForFirst(state, action.playerId, ability.onceOnlyKind)
+        ) return "X must be zero when paying {0} instead of the ${ability.onceOnlyKind?.displayName} cost"
         checkSourceZoneAndController(state, action, container, cardComponent, ability)?.let { return it }
 
-        // Apply text-changing effects to cost and target filters
-        val textReplacement = com.wingedsheep.engine.state.components.identity.TextChanges.of(state, action.sourceId)
-        val effectiveCost = costTotaller.total(state, action, ability, textReplacement)
+        val effectiveCost = costTotaller.total(state, action, ability)
             ?: return PAY_ONLY_WITH_MANA_OF_UNPAYABLE
         modalChoices.validate(state, action, ability.effect)?.let { return it }
         val modal = (ability.effect as? com.wingedsheep.sdk.scripting.effects.ModalEffect)
-        val allRequirements = ability.targetRequirements + action.chosenModes.orEmpty().flatMap {
+        val effectiveTargetReqs = ability.targetRequirements + action.chosenModes.orEmpty().flatMap {
             modal?.modes?.getOrNull(it)?.targetRequirements.orEmpty()
         }
-        val effectiveTargetReqs = allRequirements.map { req -> textReplacement?.let { req.applyTextReplacement(it) } ?: req }
 
         val targetAction = if (modal != null && action.chosenModes != null) {
             val outerCount = action.targets.size - action.modeTargetsOrdered.sumOf { it.size }
-            val outer = ability.targetRequirements.map { req -> textReplacement?.let { req.applyTextReplacement(it) } ?: req }
+            val outer = ability.targetRequirements
             val boundOuter = targetValidator.bindTargetGroups(state, action.targets.take(outerCount), outer,
                 action.playerId, sourceColors = modalChoices.sourceColors(state, action),
                 sourceSubtypes = modalChoices.sourceSubtypes(state, action), sourceId = action.sourceId,
@@ -136,8 +151,7 @@ internal class ActivationValidator(
             ?: checkExileXSelection(state, action, ability, effectiveCost)
             ?: checkLoyaltyAbilityTiming(state, action, container, ability)
             ?: checkSorcerySpeedTiming(state, action, ability)
-            ?: checkAttachedCreatureSummoningSickness(state, container, effectiveCost)
-            ?: checkSourceTapCostPayable(container, effectiveCost)
+            ?: checkSourceTapCostPayable(state, action, effectiveCost)
             ?: checkExplicitPaymentSources(state, action)
             ?: checkAlternativePayment(state, action, ability)
             ?: checkCostPayable(state, action, cardComponent, abilityLookup, effectiveCost)
@@ -149,11 +163,12 @@ internal class ActivationValidator(
     }
 
     /**
-     * A card exiled face down has no characteristics (CR 406.3a): the abilities its definition
-     * prints don't exist there, though one an effect granted it still does. The enumerator offers
-     * none of them; this rejects a client that names one anyway.
+     * A card exiled face down has no characteristics (CR 406.3a), and a spell cast face down has only
+     * its face-down characteristics (CR 708.4): the abilities its definition prints don't exist there,
+     * though one an effect granted it still does. The enumerator offers none of them; this rejects a
+     * client that names one anyway.
      */
-    private fun checkFaceDownInExile(
+    private fun checkFaceDownOffBattlefield(
         state: GameState,
         action: ActivateAbility,
         lookup: ActivatedAbilityLookup,
@@ -161,12 +176,14 @@ internal class ActivationValidator(
         val printed = lookup is ActivatedAbilityLookup.DirectDefinition ||
             lookup is ActivatedAbilityLookup.DefinitionDerivedClass ||
             lookup is ActivatedAbilityLookup.CopyException
-        if (!printed || !com.wingedsheep.engine.state.isFaceDownInExile(state, action.sourceId)) return null
-        return "A card exiled face down has no abilities"
+        if (!printed) return null
+        if (com.wingedsheep.engine.state.isFaceDownInExile(state, action.sourceId)) return "A card exiled face down has no abilities"
+        val faceDownSpell = action.sourceId in state.stack && state.getEntity(action.sourceId)?.isFaceDownObject == true
+        return if (faceDownSpell) "A face-down spell has no abilities" else null
     }
 
     /**
-     * `opponentTargetsChosen` is an internal resume marker for "… of an opponent's choice"
+     * `opponentTargetsChosen` (with `opponentTargetChooserId`) is an internal resume marker for "… of an opponent's choice"
      * targets (Cuombajj Witches). Only the engine's resumer sets it, and the resumer re-enters
      * via execute() directly — never through validate() — so any action carrying it here came
      * from a player/client. Reject it: otherwise a client could set it to skip the
@@ -174,14 +191,14 @@ internal class ActivationValidator(
      * [com.wingedsheep.sdk.scripting.targets.TargetChooser].
      */
     private fun rejectClientResumeFlag(action: ActivateAbility): String? =
-        if (action.opponentTargetsChosen) "Internal resume flag cannot be set by a player" else null
+        if (action.opponentTargetsChosen || action.opponentTargetChooserId != null) "Internal resume flag cannot be set by a player" else null
 
     /**
      * Split second (CR 702.61a): while a spell with it is on the stack, only mana abilities may be
      * activated.
      */
     private fun checkSplitSecond(state: GameState, ability: ActivatedAbility): String? =
-        if (!ability.isManaAbility && SplitSecond.isLocked(state, cardRegistry)) SplitSecond.REJECTION else null
+        if (!ability.isManaAbility && SplitSecond.isLocked(state, cardRegistry, predicateEvaluator.conditions)) SplitSecond.REJECTION else null
 
     /**
      * The mana-payment window (CR 605.3a) opens the door for mana abilities only — everything
@@ -193,7 +210,9 @@ internal class ActivationValidator(
         ability: ActivatedAbility,
         manaPaymentWindow: SelectManaSourcesDecision?,
     ): String? =
-        if (manaPaymentWindow != null && !state.hasPriority(action.playerId) && !ability.isManaAbility) {
+        if (ability.requiresPriority && (manaPaymentWindow != null || !state.hasPriority(action.playerId))) {
+            "Activate only as an instant"
+        } else if (manaPaymentWindow != null && !state.hasPriority(action.playerId) && !ability.isManaAbility) {
             "Only mana abilities can be activated while paying a cost"
         } else null
 
@@ -234,10 +253,15 @@ internal class ActivationValidator(
             return null
         }
         if (ability.activateFromZone != Zone.BATTLEFIELD) {
-            val ownerId = container.get<OwnerComponent>()?.playerId ?: return "Card has no owner"
-            val inZone = state.getZone(ownerId, ability.activateFromZone).contains(action.sourceId)
-            if (!inZone) return "This ability can only be activated from the ${ability.activateFromZone.name.lowercase()}"
-            if (ownerId != action.playerId) return "You don't own this card"
+            if (ability.activateFromZone == Zone.STACK) {
+                if (action.sourceId !in state.stack) return "This ability can only be activated while its source is on the stack"
+                if (!LegalityKernel.mayActivateOnStack(container, ability, action.playerId)) return "You don't control this spell"
+            } else {
+                val ownerId = container.get<OwnerComponent>()?.playerId ?: return "Card has no owner"
+                val inZone = state.getZone(ownerId, ability.activateFromZone).contains(action.sourceId)
+                if (!inZone) return "This ability can only be activated from the ${ability.activateFromZone.name.lowercase()}"
+                if (ownerId != action.playerId) return "You don't own this card"
+            }
             // An unqualified "players can't activate abilities" (Yuriko, Blade of the Mighty) and
             // a name lock on "sources" (Pithing Needle) reach abilities of cards in every zone,
             // not just permanents.
@@ -301,9 +325,8 @@ internal class ActivationValidator(
         // creature face up …'"). Same own-vs-granted split as the lost-all-abilities check below.
         if (container.has<FaceDownComponent>()) {
             val isOwnAbility =
-                com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(cardComponent, cardDef, classLevel).any { it.id == action.abilityId } ||
-                    action.abilityId.value.startsWith("class_level_up_") ||
-                    IntrinsicManaAbilities.lookup(action.abilityId) != null
+                com.wingedsheep.engine.state.components.identity.ownActivatedAbilitiesAsPrinted(cardComponent, cardDef, classLevel).any { it.id == action.abilityId } ||
+                    action.abilityId.value.startsWith("class_level_up_")
             if (isOwnAbility) {
                 return "Face-down creatures have no abilities"
             }
@@ -314,8 +337,8 @@ internal class ActivationValidator(
         // planeswalkers and Crew-style animation abilities are not blocked because the
         // filter (typically `Creature`) is matched in projected state.
         if (castPermissionUtils.isActivationPrevented(
-                state, action.sourceId, abilityIsManaAbility = ability.isManaAbility,
-                abilityIsLoyaltyAbility = ability.isPlaneswalkerAbility
+                state, action.sourceId, action.playerId, abilityIsManaAbility = ability.isManaAbility,
+                abilityIsLoyaltyAbility = ability.isPlaneswalkerAbility, hasTapSymbol = ability.cost.hasTapCost()
             )) {
             return "Activated abilities of this permanent can't be activated"
         }
@@ -345,8 +368,8 @@ internal class ActivationValidator(
             // so it stays activatable. Mirrors ManaAbilityEnumerator's `ownManaAbilities`.
             val isIntrinsicMana = IntrinsicManaAbilities.lookup(action.abilityId) != null
             val intrinsicSurvives = isIntrinsicMana &&
-                state.projectedState.hasBasicLandTypesSetByEffect(action.sourceId)
-            val isOwnAbility = (com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(cardComponent, cardDef, classLevel).any { it.id == action.abilityId })
+                IntrinsicManaAbilities.retainsIntrinsic(state.projectedState, action.sourceId)
+            val isOwnAbility = (com.wingedsheep.engine.state.components.identity.ownActivatedAbilitiesAsPrinted(cardComponent, cardDef, classLevel).any { it.id == action.abilityId })
                 || action.abilityId.value.startsWith("class_level_up_")
                 || isIntrinsicMana
             // "Except mana abilities" (Blood Sun) spares the permanent's own mana abilities.
@@ -504,31 +527,11 @@ internal class ActivationValidator(
         } else null
     }
 
-    /**
-     * Check summoning sickness for TapAttachedCreature cost (before general cost check
-     * to give a specific error message). Read creature-ness and haste from projected
-     * state so a Vehicle / animated land currently being a creature is gated correctly.
-     */
-    private fun checkAttachedCreatureSummoningSickness(
-        state: GameState,
-        container: ComponentContainer,
-        effectiveCost: AbilityCost,
-    ): String? {
-        if (!effectiveCost.hasTapAttachedCreatureCost()) return null
-        val attachedId = container.get<AttachedToComponent>()?.targetId ?: return null
-        val attachedContainer = state.getEntity(attachedId)
-        return if (attachedContainer != null && state.projectedState.isCreature(attachedId) &&
-            SummoningSicknessRules.blocksTapOrUntapCost(
-                attachedId, attachedContainer, state.projectedState
-            )
-        ) {
-            "Enchanted creature has summoning sickness"
-        } else null
-    }
-
     /** The source's mandatory tap is independent of how the mana portion is selected. */
-    private fun checkSourceTapCostPayable(container: ComponentContainer, effectiveCost: AbilityCost): String? =
-        if (effectiveCost.hasTapCost() && container.has<TappedComponent>()) "This permanent is already tapped" else null
+    private fun checkSourceTapCostPayable(state: GameState, action: ActivateAbility, effectiveCost: AbilityCost): String? =
+        if (effectiveCost.hasTapCost() && !state.canTapForCost(action.sourceId)) {
+            state.tapCostError(action.sourceId, "This permanent is already tapped")
+        } else null
 
     /** Validate explicit payment sources. */
     private fun checkExplicitPaymentSources(state: GameState, action: ActivateAbility): String? {
@@ -536,8 +539,8 @@ internal class ActivationValidator(
         for (sourceId in action.paymentStrategy.manaAbilitiesToActivate) {
             val sourceContainer = state.getEntity(sourceId)
                 ?: return "Mana source not found: $sourceId"
-            if (sourceContainer.has<TappedComponent>()) {
-                return "Mana source is already tapped: $sourceId"
+            if (!state.canTapForCost(sourceId, sourceContainer)) {
+                return state.tapCostError(sourceId, "Mana source is already tapped: $sourceId")
             }
         }
         return null
@@ -586,7 +589,7 @@ internal class ActivationValidator(
             } else effectiveCost
         } else effectiveCost
 
-        val abilityPaymentContext = buildAbilityPaymentContext(cardComponent, state.projectedState, action.sourceId, ability)
+        val abilityPaymentContext = buildAbilityPaymentContext(cardComponent, state.projectedState, action.sourceId, ability, action.playerId)
 
         // The granter of a statically-granted ability, so AbilityCost.TapGrantingPermanent can be
         // checked against the *Equipment's* tap state rather than the host creature's.
@@ -686,21 +689,27 @@ internal class ActivationValidator(
         val effectiveXValue = if (variablePermanentsCost != null && chosenForCost != null) {
             VariablePermanentsCost.measure(state, variablePermanentsCost.xMeasure, chosenForCost)
         } else {
-            // "Discard a card with mana value X" pre-filled with its discard: the pick announces X.
-            action.xValue ?: com.wingedsheep.engine.mechanics.cost.CostDefinedX.announcedByDiscard(
-                state, effectiveCost.extractDiscardXCost(), action.costPayment?.discardedCards
-            )
+            // "Discard a card with mana value X" or "reveal X cards" pre-filled with its pick: the
+            // pick announces X.
+            action.xValue ?: effectiveCost.xAnnouncedByHandPick(state, action)
+                ?: effectiveCost.xFixedByTargets(action, controllerTargetReqs)
         }
-        // "Discard a card with mana value X" announces X with its pick, and the targets are asked
+        // "Discard a card with mana value X" and "reveal X cards" announce X with their pick, and the targets are asked
         // for after it. Targets sent before any pick or X would validate against an unbound X —
-        // which matches anything — and the pick could then announce a different X, discarding for
-        // an ability that can only fizzle. Refuse them: the pick (or X) has to come first.
-        if (action.targets.isNotEmpty() && effectiveXValue == null &&
-            effectiveCost.extractDiscardXCost()?.count != null && effectiveCost.targetsFollowCostChoice()
+        // which matches anything — and the pick could then announce a different X, paying for an
+        // ability that can only fizzle. Refuse them: the pick (or X) has to come first.
+        if (action.targets.isNotEmpty() && effectiveXValue == null && variablePermanentsCost == null &&
+            effectiveCost.targetsFollowCostChoice()
         ) {
-            return "Choose the card to discard before the targets: its mana value is X"
+            return if (effectiveCost.extractRevealXCost() != null) {
+                "Choose the cards to reveal before the targets: X is how many are revealed"
+            } else "Choose the card to discard before the targets: its mana value is X"
         }
-        if (controllerTargetReqs.isNotEmpty() && action.targets.isNotEmpty()) {
+        // "X target lands" (Magus of the Candelabra) reads its floor off the chosen X, so an empty
+        // list is counted too: X = 2 with no targets is as illegal as X = 2 with one.
+        val floorNeedsReading = !effectiveCost.targetsFollowCostChoice() &&
+            controllerTargetReqs.any { it.dynamicMinCount != null }
+        if (controllerTargetReqs.isNotEmpty() && (action.targets.isNotEmpty() || floorNeedsReading)) {
             return targetValidator.validateTargets(
                 state,
                 action.targets,
@@ -714,6 +723,7 @@ internal class ActivationValidator(
                 // need the chosen X to validate — mirror the spell path.
                 xValue = effectiveXValue,
                 targetingSourceType = TargetingSourceType.ACTIVATED_ABILITY,
+                announcement = true,
                 groupCounts = action.targetGroupCounts.takeIf { controllerTargetReqs.size == effectiveTargetReqs.size }
             )
         } else if (controllerTargetReqs.isNotEmpty() && action.targets.isEmpty()) {
@@ -732,17 +742,15 @@ internal class ActivationValidator(
         return null
     }
 
-    /**
-     * Validate a client-supplied division — damage (Chandra, Flameshaper's −4) or counters (Ajani,
-     * Sleeper Agent's −3). The division is chosen as the ability is activated (CR 601.2d), so it
-     * arrives on the action rather than being asked for at resolution. Absence is legal — the
-     * executor then raises a resolution-time DistributeDecision, which is how non-interactive
-     * controllers divide — but anything present must be a well-formed division of exactly the total
-     * as activated — the printed number, or a dynamic total evaluated now (Lukka, Bound to Ruin's
-     * defined X).
-     */
+    /** A damage pool defined by the ability is fixed on activation, including each target's share. */
     private fun checkDamageDistribution(state: GameState, action: ActivateAbility, ability: ActivatedAbility): String? {
-        val distribution = action.damageDistribution ?: return null
+        val distribution = action.damageDistribution
+        if (distribution == null) {
+            if (ability.xDefinedAs != null && action.targets.size > 1 &&
+                AnnouncedDivision.ofActivation(ability.effect)?.let(AnnouncedDivision::dealsDamage) == true
+            ) return "Divide the damage among the chosen targets as you activate the ability"
+            return null
+        }
         val division = AnnouncedDivision.ofActivation(ability.effect)
             ?: return "This ability does not divide anything among its targets"
         val chosenTargetIds = action.targets.map { it.toEntityId() }.toSet()

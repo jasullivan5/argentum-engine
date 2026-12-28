@@ -1,6 +1,10 @@
 package com.wingedsheep.engine.event
 
 import com.wingedsheep.sdk.core.Step
+import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
+import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.battlefield.CountersComponent
+import com.wingedsheep.sdk.scripting.EventPattern
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.TriggerSpec
 import com.wingedsheep.sdk.scripting.effects.DelayedTriggerExpiry
@@ -127,9 +131,15 @@ data class DelayedTriggeredAbility(
      * at creation and seeded into the pipeline the delayed ability's effect resolves in (CR 603.7c:
      * "those cards" still means the objects the creating effect referred to). Each entry keeps the
      * object's identity, so one that has since changed zones — a new object, or a token that ceased
-     * to exist — is dropped when the trigger fires ([carriedPipelineFor]).
+     * to exist — is dropped when the trigger fires ([carriedPipelineFor]) and again as it resolves
+     * ([withoutDepartedCarries]).
      */
     val carriedCollections: Map<String, List<com.wingedsheep.engine.handlers.CapturedObjectBinding>> = emptyMap(),
+    /**
+     * The CR 603.4 intervening "if" of a step trigger, from
+     * [com.wingedsheep.sdk.scripting.effects.CreateDelayedTriggerEffect.interveningIf].
+     */
+    val interveningIf: com.wingedsheep.sdk.scripting.conditions.Condition? = null,
     /**
      * Copiable values of departed objects the delayed effect copies, frozen when it was scheduled
      * ("when this dies, … create a token that's a copy of it at the beginning of the next end step"
@@ -147,8 +157,25 @@ data class DelayedTriggeredAbility(
     val stopCost: com.wingedsheep.sdk.core.ManaCost? = null,
     val stopPayerId: EntityId? = null,
     val stopPayerObject: com.wingedsheep.engine.state.ObjectRef? = null,
-    val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment()
-)
+    val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
+    /** Untap clock captured for a repeating trigger with a source-tapped expiry. */
+    val sourceUntapCount: Int? = null,
+    /** The original announcement, valid only for this particular visit to exile. */
+    val heldSpell: HeldSpell? = null
+) {
+    /** A player-specific "for as long as they have a counter" window ends on the first gap. */
+    internal fun counterWindowEnded(state: GameState): Boolean {
+        val player = watchedEntityId ?: return false
+        val kind = (trigger?.event as? EventPattern.PlayerLostGameEvent)?.requiredCounter ?: return false
+        return (state.getEntity(player)?.get<CountersComponent>()?.getCount(kind) ?: 0) == 0
+    }
+
+    fun sourceWindowEnded(state: GameState): Boolean =
+        (heldSpell != null && !state.isCurrentObject(heldSpell.exiled)) ||
+        expiry == DelayedTriggerExpiry.WhileSourceTapped &&
+            (!objectReferences.isCurrent(objectReferences.source, state) ||
+                !GrantDurationGate.sourceTapped(state, sourceId, sourceUntapCount))
+}
 
 /**
  * The pipeline a firing delayed trigger resolves in: its [DelayedTriggeredAbility.carriedCollections]
@@ -157,10 +184,12 @@ data class DelayedTriggeredAbility(
  */
 fun DelayedTriggeredAbility.carriedPipelineFor(state: com.wingedsheep.engine.state.GameState): com.wingedsheep.engine.handlers.PipelineState? {
     if (carriedCollections.isEmpty()) return null
+    val current = carriedCollections.mapValues { (_, bindings) ->
+        bindings.filter { b -> b.objectRef?.let { objectReferences.isCurrent(it, state) } == true }
+    }
     return com.wingedsheep.engine.handlers.PipelineState(
-        storedCollections = carriedCollections.mapValues { (_, bindings) ->
-            bindings.filter { b -> b.objectRef?.let { state.isCurrentObject(it) } == true }.map { it.entityId }
-        }
+        storedCollections = current.mapValues { (_, bindings) -> bindings.map { it.entityId } },
+        carriedObjects = current.values.flatten().mapNotNull { it.objectRef }.distinct()
     )
 }
 
@@ -178,3 +207,11 @@ fun DelayedTriggeredAbility.stopPayerFor(state: com.wingedsheep.engine.state.Gam
     if (named !in state.getBattlefield()) return null
     return state.projectedState.getController(named)
 }
+
+@kotlinx.serialization.Serializable
+data class HeldSpell(
+    val exiled: com.wingedsheep.engine.state.ObjectRef,
+    val card: com.wingedsheep.engine.state.components.identity.CardComponent,
+    val announcement: com.wingedsheep.engine.state.components.stack.SpellOnStackComponent,
+    val targets: com.wingedsheep.engine.state.components.stack.TargetsComponent?
+)

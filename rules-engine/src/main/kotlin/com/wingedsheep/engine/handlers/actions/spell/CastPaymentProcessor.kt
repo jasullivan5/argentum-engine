@@ -5,6 +5,7 @@ import com.wingedsheep.engine.state.LifePaymentPurpose
 import com.wingedsheep.engine.mechanics.mana.allocateFloating
 import com.wingedsheep.engine.mechanics.mana.withSpendingColors
 import com.wingedsheep.engine.handlers.effects.mana.ManaProvenanceTracker
+import com.wingedsheep.engine.handlers.effects.mana.withUnspentMana
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.ManaSpentEvent
 import com.wingedsheep.engine.core.PaymentStrategy
@@ -37,7 +38,7 @@ import com.wingedsheep.sdk.scripting.effects.ManaSpellRider
  * @property consumedRiders Every [ManaSpellRider] carried by the mana actually spent on this
  *   payment (from both restricted floating mana and freshly-tapped sources). The caller applies
  *   each rider to the spell as it goes on the stack — e.g.
- *   [ManaSpellRider.MakesSpellUncounterable] stamps `CantBeCounteredComponent`. A **list**, not a
+ *   [ManaSpellRider.MakesSpellUncounterable] marks the spell on the stack uncounterable. A **list**, not a
  *   set: two rider-carrying mana spent on one spell must fire the rider twice (Pyromancer's
  *   Goggles copies the spell once per {R} spent), so identical riders must not be deduplicated.
  */
@@ -415,7 +416,8 @@ class CastPaymentProcessor(
             ?: ManaPoolComponent()
         val pool = toManaPool(poolComponent).withSpendingColors(state, playerId)
 
-        val partialResult = pool.payPartial(cost, spellContext)
+        val payable = manaSolver.settleMonoHybrids(state, playerId, cost, xValue, excludeSources, spellContext, xManaRestriction)
+        val partialResult = pool.payPartial(payable, spellContext)
         var poolAfterPayment = partialResult.newPool
         val remainingCost = partialResult.remainingCost
         val manaSpentFromPool = partialResult.manaSpent
@@ -540,11 +542,12 @@ class CastPaymentProcessor(
                 }
             }
 
-            // Aura bonus mana (Shimmerwilds Growth, Fertile Ground, …) spent on the cost is not in
-            // `manaProduced`; fold it in so "if {B}{B} was spent" gates (Deceit) see it. See
-            // [ManaSolution.bonusManaSpentByColor].
-            for ((color, amount) in solution.bonusManaSpentByColor) {
-                when (color) {
+            // Extra mana actually spent counts toward the spell. Any unused primary units
+            // were included above in the gross production and must come back out.
+            for (entry in solution.spentBonuses + solution.remainingBonusMana.filterNot { it.countsTowardSpent }) {
+                val amount = if (entry.countsTowardSpent) entry.amount else -entry.amount
+                if (entry.colorless) colorlessSpent += amount
+                else when (entry.color) {
                     Color.WHITE -> whiteSpent += amount
                     Color.BLUE -> blueSpent += amount
                     Color.BLACK -> blackSpent += amount
@@ -554,32 +557,9 @@ class CastPaymentProcessor(
             }
 
             // Add only the bonus mana that wasn't consumed by the solver to the floating pool.
-            // Bonus mana from a restricted ability keeps its restriction so the player can't
-            // launder e.g. Steelswarm Operator's artifact-only mana into unrestricted blue.
             if (solution.remainingBonusMana.isNotEmpty()) {
                 currentState = currentState.updateEntity(playerId) { container ->
-                    var pool = container.get<ManaPoolComponent>() ?: ManaPoolComponent()
-                    for (entry in solution.remainingBonusMana) {
-                        pool = when {
-                            // Colorless excess (e.g. Sol Ring's unused second {C}) floats as colorless.
-                            entry.colorless && entry.restriction != null ->
-                                pool.addRestricted(null, entry.amount, entry.restriction)
-                            entry.colorless -> pool.addColorless(entry.amount)
-                            entry.restriction != null ->
-                                pool.addRestricted(entry.color, entry.amount, entry.restriction)
-                            else -> pool.add(entry.color, entry.amount)
-                        }
-                        // Mana from a snow source floats as snow mana (CR 107.4h).
-                        if (entry.snow) pool = pool.markSnow(if (entry.colorless) null else entry.color, entry.amount)
-                        if (!entry.countsTowardSpent && entry.sourceId != null) {
-                            val tag = ManaProvenanceTracker.sourceTag(state, entry.sourceId)
-                            val color = if (entry.colorless) null else entry.color
-                            pool = if (entry.restriction == null) pool.copy(manaUnits = pool.manaUnits +
-                                List(entry.amount) { com.wingedsheep.engine.mechanics.mana.ManaUnit(color, tag) })
-                            else pool.withRestrictedProvenance(tag, entry.amount)
-                        }
-                    }
-                    container.with(pool)
+                    container.with((container.get<ManaPoolComponent>() ?: ManaPoolComponent()).withUnspentMana(solution, state))
                 }
             }
         }

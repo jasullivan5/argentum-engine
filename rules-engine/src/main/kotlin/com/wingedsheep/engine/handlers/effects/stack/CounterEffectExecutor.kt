@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.effects.stack
 
+import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.engine.core.CounterEachUnlessPaysContinuation
 import com.wingedsheep.engine.core.CounterUnlessPaysContinuation
 import com.wingedsheep.engine.core.EffectResult
@@ -23,8 +24,10 @@ import com.wingedsheep.sdk.scripting.effects.CounterCondition
 import com.wingedsheep.sdk.scripting.effects.CounterDestination
 import com.wingedsheep.sdk.scripting.effects.CounterEffect
 import com.wingedsheep.sdk.scripting.effects.CounterTarget
+import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
 import com.wingedsheep.sdk.scripting.effects.CounterTargetSource
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlin.reflect.KClass
 
 /**
@@ -37,7 +40,8 @@ import kotlin.reflect.KClass
 class CounterEffectExecutor(
     private val amountEvaluator: DynamicAmountEvaluator,
     private val cardRegistry: CardRegistry,
-    private val counterer: SpellCounterer
+    private val counterer: SpellCounterer,
+    private val executeEffect: (GameState, Effect, EffectContext) -> EffectResult
 ) : EffectExecutor<CounterEffect> {
     private val predicateEvaluator = amountEvaluator.predicates
 
@@ -77,15 +81,20 @@ class CounterEffectExecutor(
             is CounterCondition.Always -> performCounter(state, effect, entityId, context)
             is CounterCondition.UnlessPaysMana ->
                 handleUnlessPaysMana(state, effect, entityId, condition.cost, condition.onPaid, context)
-            is CounterCondition.UnlessPaysDynamic -> handleUnlessPaysDynamic(state, effect, entityId, condition, context)
+            is CounterCondition.UnlessPaysDynamic ->
+                handleUnlessPaysMana(
+                    state, effect, entityId, countedCost(state, condition.amount, context), condition.onPaid, context
+                )
         }
     }
 
     private fun resolveCounterTarget(effect: CounterEffect, context: EffectContext, state: GameState): EntityId? {
         return when (effect.targetSource) {
             CounterTargetSource.Chosen -> {
-                val target = context.targets.firstOrNull()
-                (target as? ChosenTarget.Spell)?.spellEntityId
+                // A named target group binds its current object without replacing the other targets.
+                val current = context.iterationEntityId
+                context.targets.filterIsInstance<ChosenTarget.Spell>()
+                    .firstOrNull { current == null || it.spellEntityId == current }?.spellEntityId
             }
             CounterTargetSource.TriggeringEntity -> {
                 val id = context.triggeringEntityId ?: return null
@@ -135,12 +144,7 @@ class CounterEffectExecutor(
             // Rejected by CounterEffect's init: unconditional is CounterAllOnStackEffect.
             CounterCondition.Always -> return EffectResult.error(state, "EachOnStack needs an unless-pays condition")
             is CounterCondition.UnlessPaysMana -> condition.cost
-            is CounterCondition.UnlessPaysDynamic -> {
-                val amount = amountEvaluator.evaluate(state, condition.amount, context)
-                // A cost of 0 or less is always "paid": nothing is countered.
-                if (amount <= 0) return EffectResult.success(state)
-                ManaCost(listOf(ManaSymbol.Generic(amount)))
-            }
+            is CounterCondition.UnlessPaysDynamic -> countedCost(state, condition.amount, context)
         }
         val controllerId = context.controllerId
         val frame = CounterEachUnlessPaysContinuation(
@@ -164,7 +168,9 @@ class CounterEffectExecutor(
     ): EffectResult {
         val result = counterStackObject(
             state, counterer, effect.target, effect.counterDestination,
-            entityId, context.controllerId, context.sourceId, effect.storeCounteredAs
+            // Inside "its controller …" iteration the countering player is still the effect's own.
+            entityId, context.effectControllerId ?: context.controllerId, context.sourceId,
+            effect.storeCounteredAs, executeEffect
         )
         val key = effect.storeCounteredAs
         // A paused counter (Hinder's top-or-bottom) publishes from its resumer, once it lands.
@@ -181,7 +187,12 @@ class CounterEffectExecutor(
         onPaid: com.wingedsheep.sdk.scripting.effects.Effect?,
         context: EffectContext
     ): EffectResult {
-        val payingPlayerId = TargetResolutionUtils.stackObjectController(state, spellEntityId)
+        // "Whenever a player casts ... unless that player pays" refers to the caster even
+        // after control changes. Chosen spells and taxes on abilities use the current controller.
+        val caster = if (effect.targetSource == CounterTargetSource.TriggeringEntity) {
+            state.getEntity(spellEntityId)?.get<SpellOnStackComponent>()?.castBy
+        } else null
+        val payingPlayerId = caster ?: TargetResolutionUtils.stackObjectController(state, spellEntityId)
             ?: return EffectResult.error(state, "Spell or ability not found on stack")
 
         val manaSolver = ManaSolver(cardRegistry, predicateEvaluator)
@@ -192,33 +203,12 @@ class CounterEffectExecutor(
         return offerPayment(state, effect, spellEntityId, payingPlayerId, cost, onPaid, context)
     }
 
-    private fun handleUnlessPaysDynamic(
-        state: GameState,
-        effect: CounterEffect,
-        spellEntityId: EntityId,
-        condition: CounterCondition.UnlessPaysDynamic,
-        context: EffectContext
-    ): EffectResult {
-        val payingPlayerId = TargetResolutionUtils.stackObjectController(state, spellEntityId)
-            ?: return EffectResult.error(state, "Spell or ability not found on stack")
-
-        val totalGenericCost = amountEvaluator.evaluate(state, condition.amount, context)
-
-        if (totalGenericCost <= 0) {
-            // Cost is 0 or negative — spell is not countered.
-            // The "If they do, …" rider also doesn't fire: nothing was paid.
-            return EffectResult.success(state)
-        }
-
-        val manaCost = ManaCost(listOf(ManaSymbol.Generic(totalGenericCost)))
-
-        val manaSolver = ManaSolver(cardRegistry, predicateEvaluator)
-        if (!manaSolver.canPay(state, payingPlayerId, manaCost)) {
-            return performCounter(state, effect, spellEntityId, context)
-        }
-
-        return offerPayment(state, effect, spellEntityId, payingPlayerId, manaCost, condition.onPaid, context)
-    }
+    /**
+     * "Pays {1} for each …" as a cost. A count of nothing is still a {0} cost, which its payer has to
+     * acknowledge and may decline (CR 118.5); a negative amount is zero (CR 107.1b).
+     */
+    private fun countedCost(state: GameState, amount: DynamicAmount, context: EffectContext): ManaCost =
+        ManaCost(listOf(ManaSymbol.Generic(amountEvaluator.evaluate(state, amount, context).coerceAtLeast(0))))
 
     private fun offerPayment(
         state: GameState,

@@ -1,5 +1,9 @@
 package com.wingedsheep.engine.handlers.actions.morph
 
+import com.wingedsheep.engine.core.CardsRevealedEvent
+import com.wingedsheep.engine.core.ConspiracyComponent
+import com.wingedsheep.engine.core.revealAgenda
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.engine.mechanics.layers.LayerTimestamps
 import com.wingedsheep.engine.mechanics.mana.withSpendingColors
 import com.wingedsheep.engine.core.ExecutionResult
@@ -11,6 +15,7 @@ import com.wingedsheep.engine.core.TurnFaceUpEvent
 import com.wingedsheep.engine.handlers.CostHandler
 import com.wingedsheep.engine.core.EngineServices
 import com.wingedsheep.engine.handlers.actions.ActionHandler
+import com.wingedsheep.engine.handlers.effects.TurnedFaceUpChoice
 import com.wingedsheep.engine.mechanics.cost.CostPaymentContext
 import com.wingedsheep.engine.mechanics.cost.CostPaymentService
 import com.wingedsheep.engine.mechanics.cost.PaymentResult
@@ -21,7 +26,6 @@ import com.wingedsheep.engine.mechanics.mana.ManaSolver
 import com.wingedsheep.engine.mechanics.mana.SpellPaymentContext
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
@@ -84,7 +88,14 @@ class TurnFaceUpHandler(
         val container = state.getEntity(action.sourceId)
             ?: return "Permanent not found: ${action.sourceId}"
 
-        val controller = container.get<ControllerComponent>()?.playerId
+        if (container.has<ConspiracyComponent>()) {
+            return if (action.sourceId in state.getZone(action.playerId, Zone.COMMAND) &&
+                container.has<FaceDownComponent>() && action.procedureIndex == 0 &&
+                action.costTargetIds.isEmpty() && action.xValue == null
+            ) null else "Not your face-down agenda"
+        }
+        val controller = state.projectedState.getController(action.sourceId)
+            ?: container.get<ControllerComponent>()?.playerId
         if (controller != action.playerId) {
             return "You don't control this permanent"
         }
@@ -108,7 +119,7 @@ class TurnFaceUpHandler(
         // Which turn-up procedure the player picked. Only a manifested/cloaked card that also
         // prints morph or disguise offers more than one (CR 701.40c/d, 701.58c/d); the index is
         // client-supplied, so bounds-check it here rather than trusting it.
-        val procedure = morphData.procedures.getOrNull(action.procedureIndex)
+        val procedure = morphData.proceduresOf(state, action.sourceId).getOrNull(action.procedureIndex)
             ?: return "No such turn-up procedure: ${action.procedureIndex}"
         // "If the permanent wouldn't have a morph cost if it were face up, it can't be turned face
         // up this way" (CR 702.37e, 702.168d): a lose-all-abilities effect closes the morph and
@@ -163,8 +174,8 @@ class TurnFaceUpHandler(
                         for (sourceId in action.paymentStrategy.manaAbilitiesToActivate) {
                             val sourceContainer = state.getEntity(sourceId)
                                 ?: return "Mana source not found: $sourceId"
-                            if (sourceContainer.has<TappedComponent>()) {
-                                return "Mana source is already tapped: $sourceId"
+                            if (!state.canTapForCost(sourceId, sourceContainer)) {
+                                return state.tapCostError(sourceId, "Mana source is already tapped: $sourceId")
                             }
                         }
                         // Verify the chosen sources can actually pay the colored cost.
@@ -202,10 +213,19 @@ class TurnFaceUpHandler(
         val container = state.getEntity(action.sourceId)
             ?: return ExecutionResult.error(state, "Permanent not found")
 
+        if (container.has<ConspiracyComponent>()) {
+            val choice = requireNotNull(container.get<ConspiracyComponent>()).choice
+            val event = CardsRevealedEvent(
+                action.playerId, listOf(action.sourceId), listOf(choice.card),
+                source = choice.names.joinToString(" and ")
+            )
+            return ExecutionResult.success(state.updateEntity(action.sourceId) { it.revealAgenda(cardRegistry) }, listOf(event))
+        }
+
         val morphData = container.get<MorphDataComponent>()
             ?: return ExecutionResult.error(state, "No morph data found")
 
-        val procedure = morphData.procedures.getOrNull(action.procedureIndex)
+        val procedure = morphData.proceduresOf(state, action.sourceId).getOrNull(action.procedureIndex)
             ?: return ExecutionResult.error(state, "No such turn-up procedure: ${action.procedureIndex}")
         // Lets restricted mana tagged "spend only to turn permanents face up" (Overgrown Zealot) — or
         // only for some procedures, "a morph cost" (Qarsi Deceiver) — pay for this procedure.
@@ -443,6 +463,7 @@ class TurnFaceUpHandler(
             // Turned face up — Illusionary Mask's "has not been turned face up" rider ends for good.
             var updated = com.wingedsheep.engine.mechanics.FaceUpInstead.removeRider(
                 c.without<FaceDownComponent>().without<FaceDownModeComponent>()
+                    .with(com.wingedsheep.engine.state.components.identity.TurnedFaceUpThisTurnComponent)
             )
             updated = staticAbilityHandler.addContinuousEffectComponent(updated)
             updated = staticAbilityHandler.addReplacementEffectComponent(updated)
@@ -483,6 +504,12 @@ class TurnFaceUpHandler(
                 ?: TurnedPermanentFaceUpThisTurnComponent()
             container.with(TurnedPermanentFaceUpThisTurnComponent(existing.count + 1))
         }
+
+        // "As this creature is turned face up, it becomes your choice of …" — asked once this action
+        // settles, before state-based actions.
+        currentState = TurnedFaceUpChoice.queue(
+            currentState, action.sourceId, action.playerId, TurnedFaceUpChoice.of(container, cardRegistry)
+        )
 
         // Player retains priority after turning face up.
         // Must call withPriority to clear priorityPassedBy — otherwise the opponent's

@@ -1,6 +1,8 @@
 package com.wingedsheep.sdk.dsl
 
+import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Subtype
+import com.wingedsheep.sdk.scripting.AdditionalCost
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.scripting.KeywordAbility
 
@@ -21,9 +23,14 @@ fun CardBuilder.splice(cost: String, onto: Subtype = Subtype.ARCANE) {
     keywordAbilityList.add(KeywordAbility.splice(cost, onto))
 }
 
+/** Splice paid by an action such as sacrificing two Mountains, rather than mana. */
+fun CardBuilder.splice(cost: AdditionalCost, onto: Subtype = Subtype.ARCANE) {
+    keywordAbilityList.add(KeywordAbility.Splice(ManaCost.ZERO, onto, additionalCost = cost))
+}
+
 /**
  * This card's splice ability (CR 702.47), or null when it has none. The engine's cast pipeline reads
  * it to decide whether a card in hand can be revealed and spliced onto the spell being cast.
  */
 fun CardDefinition.spliceKeyword(): KeywordAbility.Splice? =
-    keywordAbilities.filterIsInstance<KeywordAbility.Splice>().firstOrNull()
+    keywordAbilities.firstNotNullOfOrNull { it as? KeywordAbility.Splice }

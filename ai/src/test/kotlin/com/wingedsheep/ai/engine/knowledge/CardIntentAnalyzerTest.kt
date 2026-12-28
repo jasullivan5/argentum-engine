@@ -41,6 +41,254 @@ class CardIntentAnalyzerTest : ScenarioTestBase() {
     )
 
     init {
+        test("secret life bids hurt opponents and a bounced permanent can cost its owner a card") {
+            intentOf("Goblin Game").tags shouldContain IntentTag.DAMAGE_TO_PLAYERS
+            intentOf("Warped Devotion").tags shouldContain IntentTag.DISCARD
+        }
+
+        test("revealing a random card harms the opponent regardless of who receives the payoff") {
+            for (name in listOf("Planeswalker's Favor", "Planeswalker's Mirth", "Planeswalker's Scorn")) {
+                val card = cardRegistry.requireCard(name)
+                TargetPolarityAnalyzer.forAbility(card, card.script.activatedAbilities.single()).first() shouldBe
+                    TargetPolarity.HARMFUL
+            }
+        }
+
+        test("the source of protection colors is a reference") {
+            val card = cardRegistry.requireCard("Samite Elder")
+            TargetPolarityAnalyzer.forAbility(card, card.script.activatedAbilities.single()) shouldBe
+                listOf(TargetPolarity.FLEXIBLE)
+        }
+
+        test("a controller's payment can reduce damage or spare a target without reversing its polarity") {
+            for (name in listOf("Excise", "Rhystic Lightning")) {
+                TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard(name)) shouldBe listOf(TargetPolarity.HARMFUL)
+            }
+            // Either bounce can also rescue our own creature, even the one its controller may prevent.
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Withdraw")) shouldBe
+                listOf(TargetPolarity.FLEXIBLE, TargetPolarity.FLEXIBLE)
+        }
+
+        test("a bonus any player can pay to shrink is still a bonus") {
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Wild Might")) shouldBe
+                listOf(TargetPolarity.BENEFICIAL)
+        }
+
+        test("an enchanted creature that can destroy the hit player's artifact is a friendly host") {
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Latulla's Orders")) shouldBe
+                listOf(TargetPolarity.BENEFICIAL)
+        }
+
+        test("a shared hand reveal can filter the winning creatures before they enter") {
+            intentOf("Stronghold Gambit").tags shouldContain IntentTag.FREE_SPELL
+        }
+
+        test("becoming blocked protects the defending player") {
+            intentOf("Fog Patch").tags shouldContain IntentTag.PROTECTION
+        }
+
+        test("combat trades and a fading bonus with delayed destruction work on either side") {
+            val armor = cardRegistry.requireCard("Belbe's Armor")
+            TargetPolarityAnalyzer.forAbility(armor, armor.script.activatedAbilities.single()) shouldBe
+                listOf(TargetPolarity.FLEXIBLE)
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Parallax Dementia")) shouldBe
+                listOf(TargetPolarity.FLEXIBLE)
+        }
+
+        test("an Aura that rewards a death belongs on a creature we can sacrifice") {
+            for (name in listOf("Incendiary", "Dying Wail", "Chime of Night", "Pattern of Rebirth")) {
+                withClue(name) {
+                    TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard(name)) shouldBe listOf(TargetPolarity.BENEFICIAL)
+                }
+            }
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Disappear")) shouldBe listOf(TargetPolarity.FLEXIBLE)
+        }
+
+        test("returning lands by owner and exiling a group from a graveyard both deny resources") {
+            intentOf("Plow Under").tags shouldContain IntentTag.REMOVAL
+            for (name in listOf("Plow Under", "Rapid Decay")) {
+                withClue(name) {
+                    TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard(name)) shouldBe listOf(TargetPolarity.HARMFUL)
+                }
+            }
+            intentOf("Thran Foundry").tags shouldContain IntentTag.GRAVEYARD_HATE
+        }
+
+        test("extra mana granted for a turn and untapping chosen lands provide mana") {
+            intentOf("Bubbling Muck").tags shouldContain IntentTag.RAMP
+            intentOf("Treachery").tags shouldContain IntentTag.RAMP
+        }
+
+        test("a choice between tapping and untapping a player's permanents can target either player") {
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Turnabout")) shouldBe
+                listOf(TargetPolarity.FLEXIBLE)
+        }
+
+        test("the mana value tax makes an Aura hostile") {
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Pendrell Flux")) shouldBe
+                listOf(TargetPolarity.HARMFUL)
+        }
+
+        test("tapping or untapping everything of one kind a player has reads its direction") {
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Mana Short")) shouldBe
+                listOf(TargetPolarity.HARMFUL)
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Early Harvest")) shouldBe
+                listOf(TargetPolarity.BENEFICIAL)
+        }
+
+        test("getting damage past the blockers is for our own creatures") {
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Outmaneuver")) shouldBe
+                listOf(TargetPolarity.BENEFICIAL)
+        }
+
+        test("read a rule or a tax every player lives under") {
+            intentOf("Umbilicus").tags shouldContain IntentTag.UPKEEP_TAX
+            intentOf("Bedlam").tags.let {
+                it shouldContain IntentTag.SYMMETRIC_RULE
+                it shouldContain IntentTag.EVASION_GRANT
+            }
+            intentOf("Pendrell Flux").tags shouldContain IntentTag.NEUTRALIZE
+        }
+
+        test("an exchange of control still takes their creature when failing costs us ours") {
+            for (name in listOf("Gilded Drake", "Volatile Stormdrake", "Gauntlets of Chaos")) {
+                withClue(name) { intentOf(name).tags shouldContain IntentTag.REMOVAL }
+            }
+        }
+
+        test("a counter that pays us on death can mark either side") {
+            intentOf("Sporogenesis").tags shouldContain IntentTag.TOKEN_MAKER
+            val source = cardRegistry.requireCard("Sporogenesis")
+            TargetPolarityAnalyzer.markerCounterPolarity(
+                source, com.wingedsheep.sdk.core.CounterType.FUNGUS, TargetPolarityAnalyzer.NO_DEFINITIONS
+            ) shouldBe TargetPolarity.FLEXIBLE
+        }
+
+        test("read the combat and upkeep costs of changing creature types") {
+            intentOf("Veiled Apparition").tags shouldContain IntentTag.UPKEEP_TAX
+            intentOf("Veiled Serpent").tags shouldContain IntentTag.COMBAT_RESTRICTION
+            intentOf("Opal Acrolith").tags shouldContain IntentTag.PROTECTION
+        }
+
+        test("an expiring pump to a named group of targets is a combat trick") {
+            intentOf("Symbiosis").tags shouldContain IntentTag.COMBAT_TRICK
+        }
+
+        test("read a transfer to the player with the most life") {
+            intentOf("Wild Dogs").tags shouldContain IntentTag.CONTROL_TRANSFER
+        }
+
+        test("returning the active player's creatures each upkeep can sweep either side") {
+            intentOf("Noetic Scales").tags shouldContain IntentTag.SWEEPER
+        }
+
+        test("putting every player's revealed lands into play accelerates both sides") {
+            val tags = intentOf("Clear the Land").tags
+            tags shouldContain IntentTag.RAMP
+            tags shouldContain IntentTag.SYMMETRIC_RULE
+        }
+
+        test("combat triggers reward the enchanted creature's side") {
+            for (name in listOf("Ferocity", "Charisma", "Pretender's Claim")) {
+                withClue(name) {
+                    TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard(name)) shouldBe
+                        listOf(TargetPolarity.BENEFICIAL)
+                }
+            }
+        }
+
+        test("a blocking change can save the defender, delayed destruction still harms the blocker") {
+            intentOf("Trap Runner").tags shouldContain IntentTag.PROTECTION
+            val assassin = cardRegistry.requireCard("Silent Assassin")
+            TargetPolarityAnalyzer.forAbility(assassin, assassin.activatedAbilities.single()) shouldBe
+                listOf(TargetPolarity.HARMFUL)
+        }
+
+        test("a free permanent for each other player is a drawback, even when they enter together") {
+            for (name in listOf("Hunted Wumpus", "Charmed Griffin", "Enslaved Horror")) {
+                val trigger = cardRegistry.requireCard(name).script.triggeredAbilities.single()
+                CardIntentAnalyzer.givesOthersFreeEntry(trigger.effect) shouldBe true
+                intentOf(name).tags shouldNotContain IntentTag.FREE_SPELL
+            }
+            CardIntentAnalyzer.givesOthersFreeEntry(cardRegistry.requireCard("Show and Tell").spellEffect!!) shouldBe false
+        }
+
+        test("a simultaneous put from hand includes our own free play") {
+            intentOf("Show and Tell").tags shouldContain IntentTag.FREE_SPELL
+        }
+
+        test("Auras that punish what the host hits belong on our creatures") {
+            for (name in listOf("Destructive Urge", "Venomous Fangs")) {
+                TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard(name)) shouldBe
+                    listOf(TargetPolarity.BENEFICIAL)
+            }
+        }
+
+        test("Cannibalize removes one creature but can profitably target either side") {
+            intentOf("Cannibalize").tags shouldContain IntentTag.REMOVAL
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Cannibalize")) shouldBe
+                listOf(TargetPolarity.FLEXIBLE)
+        }
+
+        test("untapping before forcing a block leaves Provoke a combat window") {
+            ExpiringGrantWindow.readsCantripLever(cardRegistry.requireCard("Provoke").spellEffect!!) shouldBe true
+            ExpiringGrantWindow.hasExpiringReading(
+                cardRegistry.requireCard("Change of Heart").spellEffect!!, creatureGrants = false
+            ) shouldBe true
+        }
+
+        test("a target forced to put a card on top of their library loses a card from hand") {
+            val dungeon = cardRegistry.requireCard("Volrath's Dungeon")
+            intentOf(dungeon.name).tags shouldContain IntentTag.DISCARD
+            TargetPolarityAnalyzer.forAbility(dungeon, dungeon.activatedAbilities.last()) shouldBe
+                listOf(TargetPolarity.HARMFUL)
+        }
+
+        test("a reveal that either destroys or pumps the host can be aimed at either side") {
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Paroxysm")) shouldBe
+                listOf(TargetPolarity.FLEXIBLE)
+        }
+
+        test("sacrificing the unpaid picks from an each-player loop is removal") {
+            intentOf("Tariff").tags shouldContain IntentTag.REMOVAL
+        }
+
+        test("exiling the bottom card of a graveyard harms the player whose card it takes") {
+            val furnace = cardRegistry.requireCard("Phyrexian Furnace")
+            TargetPolarityAnalyzer.forAbility(furnace, furnace.activatedAbilities.first()) shouldBe
+                listOf(TargetPolarity.HARMFUL)
+        }
+
+        test("flanking helps the attacker, becoming blocked hurts it") {
+            val banner = cardRegistry.requireCard("Jabari's Banner")
+            TargetPolarityAnalyzer.forAbility(banner, banner.activatedAbilities.single()) shouldBe
+                listOf(TargetPolarity.BENEFICIAL)
+            intentOf(banner.name).tags shouldContain IntentTag.COMBAT_ENHANCEMENT
+            TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard("Choking Vines")) shouldBe
+                listOf(TargetPolarity.HARMFUL)
+        }
+
+        test("bouncing a permanent of our own is a save, not removal") {
+            listOf("Vedalken Mastermind", "Tolarian Sentinel").forEach { name ->
+                withClue(name) {
+                    val intent = intentOf(name)
+                    intent.tags shouldNotContain IntentTag.REMOVAL
+                    intent.tags shouldContain IntentTag.PROTECTION
+                }
+            }
+            withClue("a bounce of anyone's creature is still removal") {
+                intentOf("Unsummon").tags shouldContain IntentTag.REMOVAL
+            }
+        }
+
+        test("destroying both creatures of a combat pair removes the partner") {
+            intentOf("Dead-Iron Sledge").tags shouldContain IntentTag.REMOVAL
+        }
+
+        test("creatures can't attack you until your next turn is a shield held by its caster") {
+            intentOf("Chronomantic Escape").tags shouldContain IntentTag.PROTECTION
+        }
+
         test("a control Aura steals its host, and moving it steals the new one") {
             listOf("Control Magic", "Illusory Gains").forEach { name ->
                 withClue(name) { intentOf(name).tags shouldContain IntentTag.REMOVAL }
@@ -112,6 +360,19 @@ class CardIntentAnalyzerTest : ScenarioTestBase() {
             val sarcophagus = cardRegistry.requireCard("Abandoned Sarcophagus")
             CardIntentAnalyzer.analyze(sarcophagus).tags shouldContain IntentTag.RECURSION
             GraveyardSynergy.isPayoff(sarcophagus) shouldBe true
+        }
+
+        test("a turn-long cast-from-graveyard permission we are given reads as recursion") {
+            val chainer = cardRegistry.requireCard("Chainer, Nightmare Adept").script.activatedAbilities.single()
+            CardIntentAnalyzer.analyzeEffect(chainer.effect).tags shouldContain IntentTag.RECURSION
+            intentOf("Bilbo, Thief in the Night").tags shouldContain IntentTag.RECURSION
+        }
+
+        test("an Aura that returns from the graveyard attached to a new host reads as recursion") {
+            val reins = cardRegistry.requireCard("Reins of the Vinesteed").script.triggeredAbilities.single()
+            CardIntentAnalyzer.analyzeEffect(reins.effect).tags shouldContain IntentTag.RECURSION
+            val takk = cardRegistry.requireCard("Takklemaggot").script.triggeredAbilities[1]
+            CardIntentAnalyzer.analyzeEffect(takk.effect).tags shouldContain IntentTag.RECURSION
         }
 
         test("a repeatable tapper reads as a repeatable tapper") {
@@ -410,6 +671,30 @@ class CardIntentAnalyzerTest : ScenarioTestBase() {
                 intentOf("Tilonalli's Summoner").tags shouldNotContain IntentTag.REMOVAL
                 intentOf("Tilonalli's Summoner").tags shouldContain IntentTag.TOKEN_MAKER
             }
+        }
+
+        test("conditional taxes, attack obligations and casting restrictions") {
+            intentOf("Defense Grid").tags shouldContain IntentTag.SPELL_TAX
+            intentOf("Damping Engine").tags shouldContain IntentTag.CAST_BAN
+            intentOf("Viashino Bey").tags shouldContain IntentTag.COMBAT_RESTRICTION
+        }
+
+        test("a library move can clear the battlefield or recycle a filtered graveyard") {
+            intentOf("Harmonic Convergence").tags shouldContain IntentTag.SWEEPER
+            intentOf("Repopulate").tags shouldContain IntentTag.RECURSION
+            intentOf("Repopulate").tags shouldContain IntentTag.GRAVEYARD_HATE
+        }
+
+        test("the host controller pays the upkeep or takes the redirected damage") {
+            for (name in listOf("Slow Motion", "Treacherous Link")) {
+                TargetPolarityAnalyzer.forSpell(cardRegistry.requireCard(name)) shouldBe listOf(TargetPolarity.HARMFUL)
+            }
+        }
+
+        test("a named group of targets shares its pump or shrink window") {
+            intentOf("Hope and Glory").tags shouldContain IntentTag.COMBAT_TRICK
+            val shrink = cardRegistry.requireCard("Sick and Tired").script.spellEffect!!
+            ExpiringGrantWindow.hasExpiringReading(shrink, creatureGrants = false) shouldBe true
         }
 
         test("the catalog is off by default and answers nothing") {

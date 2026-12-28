@@ -40,11 +40,17 @@ internal class JevActions(
         }
         if (action is CrewVehicle) return if (action.alternativeCostFrom != null) action else action.copy(crewCreatures = powerPayment(info))
         if (action is SaddleMount) return action.copy(saddleCreatures = powerPayment(info))
-        if (action !is CastSpell && action !is ActivateAbility && action !is CycleCard) return action
+        if (action !is CastSpell && action !is ActivateAbility && action !is CycleCard && action !is SuspendCardFromHand) return action
 
+        val xPrompt = if (info.xAlsoPaidInLife) "Choose X (you also pay X life)" else "Choose X"
         val x = if (info.hasXCost && info.maxAffordableX != null)
-            q.number("Choose X", info.minX, info.maxAffordableX!!) else null
-        if (action is CycleCard) return action.copy(xValue = x ?: action.xValue)
+            q.number(xPrompt, info.minX, info.maxAffordableX!!) else null
+        if (action is CycleCard) return action.copy(
+            xValue = x ?: action.xValue,
+            costPayment = info.additionalCostInfo?.takeIf { it.costType == "SacrificePermanent" }?.let { cost(it, null) }
+                ?: action.costPayment
+        )
+        if (action is SuspendCardFromHand) return action.copy(xValue = x ?: action.xValue)
 
         val modal = info.modalEnumeration
         val modes = if (modal == null) emptyList() else {
@@ -68,13 +74,15 @@ internal class JevActions(
                 maxTargets = info.targetCount, validTargets = info.validTargets.orEmpty(),
                 xConstrainsManaValue = info.xConstrainsTargetManaValue,
                 xConstrainsManaValueExactly = info.xConstrainsTargetManaValueExactly,
-                xConstrainsPower = info.xConstrainsTargetPower, xConstrainsCount = info.xConstrainsTargetCount,
+                xConstrainsPower = info.xConstrainsTargetPower,
+                xConstrainsPowerAtMost = info.xConstrainsTargetPowerAtMost,
+                xConstrainsCount = info.xConstrainsTargetCount,
                 xConstrainsCountExactly = info.xConstrainsTargetCountExactly,
             )) else emptyList(), x)
         val targets = targetGroups.flatten()
         val costs = listOfNotNull(info.additionalCostInfo) + info.additionalCostInfo?.alsoRequired.orEmpty() + modes.mapNotNull { it.additionalCostInfo } +
             List((modes.size - 1).coerceAtLeast(0)) { modal?.additionalCostPerExtraMode }.filterNotNull()
-        val payment = costs.map { cost(it, x.takeIf { action is CastSpell }) }.reduceOrNull(::combine)
+        val payment = costs.map { cost(it, x.takeIf { action is CastSpell || action is ActivateAbility }) }.reduceOrNull(::combine)
         val manaPayment = manaPayment(info)
         val alternative = alternative(info)
         // A total that reads a mana-paid {X} (Shatterskull Smashing) is priced per X by the server.
@@ -88,9 +96,11 @@ internal class JevActions(
         val groupCounts = targetGroups.map { it.size }.takeIf { modal == null && info.distributionTargetGroup != null }
         return when (action) {
             is CastSpell -> action.copy(targets = targets.ifEmpty { action.targets }, xValue = x ?: action.xValue,
-                // The engine pre-fills the named opponent of an "an opponent gains life" cost per cast.
-                additionalCostPayment = payment?.copy(lifeGainRecipient = action.additionalCostPayment?.lifeGainRecipient)
-                    ?: action.additionalCostPayment, paymentStrategy = manaPayment,
+                // Keep the choices already encoded in this cast variant when paying its other costs.
+                additionalCostPayment = payment?.copy(
+                    lifeGainRecipient = action.additionalCostPayment?.lifeGainRecipient,
+                    replicatePayments = action.additionalCostPayment?.replicatePayments.orEmpty(),
+                ) ?: action.additionalCostPayment, paymentStrategy = manaPayment,
                 alternativePayment = alternative.takeUnless { it.isEmpty } ?: action.alternativePayment, damageDistribution = damage,
                 targetGroupCounts = groupCounts ?: action.targetGroupCounts,
                 chosenModes = if (modal == null) action.chosenModes else modes.map { it.index },
@@ -122,7 +132,8 @@ internal class JevActions(
                 val card = state.cards[id]
                 (x == null || !r.xConstrainsManaValue || card == null || card.manaValue <= x) &&
                     (x == null || !r.xConstrainsManaValueExactly || card?.manaValue == x) &&
-                    (x == null || !r.xConstrainsPower || card?.power == x)
+                    (x == null || !r.xConstrainsPower || card?.power == x) &&
+                    (x == null || !r.xConstrainsPowerAtMost || card?.power?.let { it <= x } == true)
             }
             val max = if (r.xConstrainsCount && x != null) x else r.maxTargets
             val min = if (r.xConstrainsCountExactly && x != null) x else minOf(r.minTargets, max)
@@ -150,7 +161,11 @@ internal class JevActions(
             if (ids.isEmpty()) emptyList() else cards(prompt, ids, min, max)
         val removals = mutableListOf<DistributedCounterRemoval>()
         var remaining = c.distributedCounterRemovalTotal.takeIf { it > 0 || c.costType != "RemoveCounters" } ?: (x ?: 0)
-        for (creature in c.counterRemovalCreatures) {
+        val sources = if (c.counterRemovalSingleObject && remaining > 0) {
+            val eligible = c.counterRemovalCreatures.filter { it.availableCounters >= remaining }
+            listOf(q.pick("Choose a permanent to remove counters from", eligible) { label(it.entityId) })
+        } else c.counterRemovalCreatures
+        for (creature in sources) {
             for ((type, available) in creature.availableCountersByType) {
                 val amount = q.number("Remove $type counters from ${label(creature.entityId)} ($remaining required)", 0, minOf(remaining, available))
                 if (amount > 0) removals += DistributedCounterRemoval(creature.entityId, type, amount)
@@ -169,7 +184,7 @@ internal class JevActions(
                 if (c.countIsX) x ?: 0 else c.discardCount),
             tappedPermanents = if (variableTap) emptyList()
             else select("Tap for ${c.description}", c.validTapTargets, c.tapCount),
-            bouncedPermanents = select("Return to hand for ${c.description}", c.validBounceTargets, c.bounceCount),
+            bouncedPermanents = select("Return to hand for ${c.description}", c.validBounceTargets, if (c.countIsX) x ?: 0 else c.bounceCount),
             exiledCards = if (c.validCraftMaterials.isNotEmpty())
                 select("Exile craft materials", c.validCraftMaterials, c.craftMinCount, c.craftMaxCount ?: c.validCraftMaterials.size)
             else select(

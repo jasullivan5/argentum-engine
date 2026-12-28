@@ -368,7 +368,7 @@
                     "amount": {
                         "type": "Multiply",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         },
@@ -707,7 +707,8 @@
                                     "amount": 1
                                 }
                             },
-                            "storeSelected": "discarded"
+                            "storeSelected": "discarded",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -3004,8 +3005,9 @@
                             "gate": {
                                 "type": "Gate.WhenCondition",
                                 "condition": {
-                                    "type": "SacrificedPermanentHadSubtype",
-                                    "subtype": "Human"
+                                    "type": "EntityMatches",
+                                    "entity": "SacrificedAsCost",
+                                    "filter": "Human"
                                 }
                             },
                             "then": {
@@ -3067,8 +3069,9 @@
                             "gate": {
                                 "type": "Gate.WhenCondition",
                                 "condition": {
-                                    "type": "SacrificedPermanentHadSubtype",
-                                    "subtype": "Human"
+                                    "type": "EntityMatches",
+                                    "entity": "SacrificedAsCost",
+                                    "filter": "Human"
                                 }
                             },
                             "then": {
@@ -4115,7 +4118,7 @@
         "spellEffect": {
             "type": "DrawCards",
             "count": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Graveyard",
                 "filter": "creature"
@@ -4915,7 +4918,15 @@
                     {
                         "type": "TargetObject",
                         "filter": {
-                            "baseFilter": "creature ctrl:opponent"
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsCreature"
+                                ],
+                                "controllerPredicate": {
+                                    "type": "ControllerNot",
+                                    "predicate": "ControlledByYou"
+                                }
+                            }
                         },
                         "id": "t1"
                     }
@@ -5553,7 +5564,7 @@
             "gate": {
                 "type": "Gate.WhenCondition",
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             },
@@ -5667,7 +5678,7 @@
             "gate": {
                 "type": "Gate.WhenCondition",
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             },
@@ -5775,7 +5786,7 @@
             "count": {
                 "type": "Conditional",
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 },
                 "ifTrue": {
@@ -5829,7 +5840,7 @@
             "gate": {
                 "type": "Gate.WhenCondition",
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             },
@@ -5894,7 +5905,7 @@
             "gate": {
                 "type": "Gate.WhenCondition",
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             },
@@ -7271,17 +7282,16 @@
                     "effect": {
                         "type": "Gated",
                         "gate": {
-                            "type": "Gate.WhenCondition",
-                            "condition": {
-                                "type": "Exists",
-                                "player": "You",
-                                "zone": "Battlefield",
+                            "type": "Gate.DoAction",
+                            "action": {
+                                "type": "Sacrifice",
                                 "filter": "permanent Human"
-                            }
+                            },
+                            "successCriterion": "SuccessCriterion.PermanentsSacrificed"
                         },
                         "then": {
-                            "type": "Sacrifice",
-                            "filter": "permanent Human"
+                            "type": "Composite",
+                            "effects": []
                         },
                         "otherwise": {
                             "type": "Composite",
@@ -7300,7 +7310,8 @@
                                 }
                             ]
                         }
-                    }
+                    },
+                    "descriptionOverride": "At the beginning of your upkeep, sacrifice a Human. If you can't, tap this creature and it deals 9 damage to you."
                 }
             ]
         },
@@ -8644,7 +8655,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "nonland permanent",
+                        "group": {
+                            "baseFilter": "nonland permanent"
+                        },
                         "player": "TargetPlayer"
                     },
                     "storeAs": "gathered0"
@@ -10215,7 +10228,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "permanent Human"
+                                "group": {
+                                    "baseFilter": "permanent Human"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },

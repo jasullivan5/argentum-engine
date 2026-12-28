@@ -1,11 +1,9 @@
 package com.wingedsheep.engine.core
 
 import com.wingedsheep.engine.handlers.EffectContext
-import com.wingedsheep.engine.state.components.stack.ChosenTarget
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.effects.Effect
-import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import kotlinx.serialization.Serializable
 
 /**
@@ -14,6 +12,9 @@ import kotlinx.serialization.Serializable
  * The resumer stamps the chosen color onto [baseContext] and dispatches [then]
  * through the standard effect runner, so any composition of atomic effects can
  * read the chosen color from `EffectContext.chosenColor`.
+ *
+ * [controllerId] is the player **choosing** the color (`ChooseColorThenEffect.chooser`), who need
+ * not control the resolving ability; `then` resolves under [baseContext]'s controller.
  */
 @Serializable
 data class ChooseColorThenContinuation(
@@ -57,11 +58,9 @@ data class ChooseManaColorContinuation(
 ) : AnswerContinuation
 
 /**
- * One pending "additional one mana of any color" bonus from a [com.wingedsheep.sdk.scripting.AdditionalManaOnTap]
- * aura with `anyColor = true` (Fertile Ground, Market Festival). [amount] is the units of the bonus
- * still to be colored (evaluated from the aura's dynamic amount at tap time; each unit is chosen
- * independently, so a two-mana bonus resumes with `amount = 1` after its first pick), [controllerId] is the land controller who
- * gets the mana and chooses the color, and [auraId] is the aura source (for events/messages).
+ * One pending tap bonus, including a choice among the types a source produced.
+ * [amount] counts units still to be chosen. [controllerId] receives the mana and chooses
+ * each unit independently. [auraId] identifies the bonus source for events and messages.
  */
 @Serializable
 data class AnyColorTapBonus(
@@ -69,7 +68,12 @@ data class AnyColorTapBonus(
     val controllerId: EntityId,
     val amount: Int,
     /** The bonus's full size at tap time, so a multi-unit prompt can say which unit it is asking for. */
-    val total: Int = amount
+    val total: Int = amount,
+    /** With a fixed color the controller chooses whether to add the mana instead of its color. */
+    val fixedColor: com.wingedsheep.sdk.core.Color? = null,
+    val restriction: com.wingedsheep.sdk.scripting.effects.ManaRestriction? = null,
+    /** A mirror can copy only a type this activation produced. Null represents colorless. */
+    val producedTypes: List<com.wingedsheep.sdk.core.Color?> = emptyList()
 )
 
 /**
@@ -222,30 +226,10 @@ data class EachPlayerChoosesCreatureTypeContinuation(
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation
 
-/**
- * Resume casting a spell after the player chooses a creature type during casting.
- *
- * Used for spells like Aphetto Dredging where the creature type choice is part of
- * casting (not resolution), so the opponent can see the chosen type on the stack.
- *
- * @property cardId The card being cast
- * @property casterId The player casting the spell
- * @property targets The chosen targets
- * @property xValue The X value if applicable
- * @property sacrificedPermanents Snapshots of permanents sacrificed as additional costs
- * @property targetRequirements The target requirements for resolution-time re-validation
- * @property count Legacy field, unused by pipeline effects
- * @property creatureTypes The creature type options (indexed by OptionChosenResponse.optionIndex)
- */
+/** Resume announcement with the original spell, targets and payment choices intact. */
 @Serializable
 data class CastWithCreatureTypeContinuation(
-    val cardId: EntityId,
-    val casterId: EntityId,
-    val targets: List<ChosenTarget> = emptyList(),
-    val xValue: Int? = null,
-    val sacrificedPermanents: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList(),
-    val targetRequirements: List<TargetRequirement> = emptyList(),
-    val count: Int,
+    val action: CastSpell,
     val creatureTypes: List<String>
 ) : AnswerContinuation
 
@@ -263,8 +247,18 @@ data class VoteContinuation(
     val sourceName: String?,
     val currentPlayerId: EntityId,
     val remainingVoters: List<EntityId>,
+    val optionalVotesRemaining: Int = 0,
+    /** A voter may elect to cast an additional vote even when another player picks the result. */
+    val optionalVoteAccepted: Boolean = false,
     val choices: List<String>,
     val tallies: Map<String, Int>,
     val voteCounts: Map<String, String>,
+    val candidates: List<EntityId> = emptyList(),
+    val storeWinnersAs: String? = null,
+    val secret: Boolean = false,
+    val ballots: List<VoteCastEvent> = emptyList(),
+    val storeBallotsAs: String? = null,
+    val storeVoters: Map<String, String> = emptyMap(),
+    val excludeVoter: Boolean = false,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation

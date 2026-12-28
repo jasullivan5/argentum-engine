@@ -66,6 +66,8 @@ data class SpellPaymentContext(
     val colors: Set<Color> = emptySet(),
     val subtypes: Set<String> = emptySet(),
     val isFromExile: Boolean = false,
+    val spellCard: com.wingedsheep.engine.state.ObjectRef? = null,
+    val isOwnCommander: Boolean = false,
     /** True when the spell being cast is legendary (has the Legendary supertype). */
     val isLegendary: Boolean = false,
     /** Card types of the spell being cast (empty for non-spell contexts). */
@@ -105,6 +107,8 @@ data class SpellPaymentContext(
      * from it, because `copy(isFromGraveyard = …)` would not carry a derived default along.
      */
     val isFromAnyGraveyard: Boolean = false,
+    /** Whether the spell card is owned by someone other than the caster. */
+    val notOwnedByCaster: Boolean = false,
     /**
      * True when the spell is being cast for its disturb alternative cost (CR 702.146a). Read by
      * [ManaRestriction.DisturbCostOnly].
@@ -150,6 +154,7 @@ data class SpellPaymentContext(
      * so [faceDownCast] is the whole context for such a cast — see its factory below.
      */
     val isFaceDownCast: Boolean = false,
+    val hasNoAbilities: Boolean = false,
     /**
      * True when the payment is for an **equip** ability (CR 702.6) — the activation whose
      * `ActivatedAbility.isEquipAbility` flag is set. Always implies [isAbilityActivation]; it is a
@@ -161,6 +166,8 @@ data class SpellPaymentContext(
      * through, so a new activation site can't forget it.
      */
     val isEquipAbilityActivation: Boolean = false,
+    /** True when the payment is for a power-up ability (CR 702.193); read by [ManaRestriction.PowerUpOnly]. */
+    val isPowerUpActivation: Boolean = false,
     /**
      * True when the payment is for a Class's **level-up** ability (CR 716.2c) — the activation
      * whose effect is a `LevelUpClassEffect`. Like [isEquipAbilityActivation], a strictly narrower
@@ -182,11 +189,16 @@ data class SpellPaymentContext(
      * [ManaPool.payPartialExactly].
      */
     val spendAsAnyColor: ManaSpentAsAnyColor? = null,
+    /** A resolving cumulative upkeep payment, independently of the source’s printed keywords. */
+    val isCumulativeUpkeep: Boolean = false,
+    /** Only for this payment, mana of this color can stand in for any colored requirement. */
+    val substituteColor: Color? = null,
 ) {
     init {
         require(!isEquipAbilityActivation || isAbilityActivation) {
             "isEquipAbilityActivation implies isAbilityActivation"
         }
+        require(!isPowerUpActivation || isAbilityActivation)
         require(!isClassLevelUpActivation || isAbilityActivation) {
             "isClassLevelUpActivation implies isAbilityActivation"
         }
@@ -211,6 +223,7 @@ data class SpellPaymentContext(
          */
         fun faceDownCast(isFromHand: Boolean = true): SpellPaymentContext = SpellPaymentContext(
             isCreature = true,
+            hasNoAbilities = true,
             manaValue = 0,
             isColorless = true,
             colorCount = 0,
@@ -227,8 +240,8 @@ data class SpellPaymentContext(
          * plus [ManaRestriction.CostsContainingSymbolOnly] mana when [cost] carries its symbol,
          * which Cultivator Drone's ruling spells out for Bearer of Silence's cast trigger.
          */
-        fun forResolutionCost(cost: ManaCost): SpellPaymentContext =
-            SpellPaymentContext(costSymbols = cost.symbols.toSet())
+        fun forResolutionCost(cost: ManaCost, cumulativeUpkeep: Boolean = false): SpellPaymentContext =
+            SpellPaymentContext(costSymbols = cost.symbols.toSet(), isCumulativeUpkeep = cumulativeUpkeep)
 
         /**
          * [forResolutionCost] for "you may pay {X}[additionalManaCost]": the payment is generic
@@ -281,6 +294,8 @@ fun ManaRestriction.isSatisfiedBy(context: SpellPaymentContext): Boolean = when 
             (!creatureOnly || context.isCreature) &&
             (context.manaValue >= minManaValue || (orXInCost && context.hasXInCost))
     is ManaRestriction.CreatureSpellsOnly -> !context.isAbilityActivation && context.isCreature
+    is ManaRestriction.SpellsWithoutAbilitiesOnly -> context.isSpellCast && context.hasNoAbilities
+    ManaRestriction.CommanderSpellsOnly -> context.isSpellCast && context.isOwnCommander
     is ManaRestriction.LegendarySpellsOnly ->
         !context.isAbilityActivation && context.isLegendary && (!creatureOnly || context.isCreature)
     is ManaRestriction.ColorlessSpellsOrAbilitiesOnly ->
@@ -300,6 +315,8 @@ fun ManaRestriction.isSatisfiedBy(context: SpellPaymentContext): Boolean = when 
     is ManaRestriction.OfChosenType -> false
     // Bound to SpellsWithExactColorCount when the mana is made, like OfChosenType above.
     is ManaRestriction.SpellsOfChosenColor -> false
+    is ManaRestriction.SpecificCard -> context.isSpellCast && context.isFromExile && cardId != null &&
+        context.spellCard?.entityId == cardId && context.spellCard?.generation == generation
     is ManaRestriction.CastFromExileOnly -> !context.isAbilityActivation && context.isFromExile
     is ManaRestriction.CastFromGraveyardOnly -> !context.isAbilityActivation &&
         (context.isFromGraveyard || (anyGraveyard && context.isFromAnyGraveyard))
@@ -312,11 +329,14 @@ fun ManaRestriction.isSatisfiedBy(context: SpellPaymentContext): Boolean = when 
     is ManaRestriction.ForetellOnly -> context.isForetellAction
     is ManaRestriction.SpellsWithKeywordOnly -> context.isSpellCast && keyword in context.keywords
     is ManaRestriction.AbilityActivationOnly -> context.isAbilityActivation
+    is ManaRestriction.CumulativeUpkeepOnly -> context.isCumulativeUpkeep
     is ManaRestriction.EquipAbilityActivationOnly -> context.isEquipAbilityActivation
+    is ManaRestriction.PowerUpOnly -> context.isPowerUpActivation
     is ManaRestriction.ClassLevelUpOnly -> context.isClassLevelUpActivation
     is ManaRestriction.AnyOf -> restrictions.any { it.isSatisfiedBy(context) }
     is ManaRestriction.AllOf -> restrictions.all { it.isSatisfiedBy(context) }
     is ManaRestriction.SpellsOnly -> context.isSpellCast
+    is ManaRestriction.SpellsNotOwnedByCaster -> context.isSpellCast && context.notOwnedByCaster
     is ManaRestriction.SubtypeSpellsOnly ->
         !context.isAbilityActivation &&
             subtypes.any { sub -> context.subtypes.any { it.equals(sub, ignoreCase = true) } }
@@ -468,7 +488,7 @@ data class ManaPool(
      * Ephemeral payment configuration, never stored in the player's mana component: required
      * color -> the actual mana that may pay it (`null` = colorless), from [ManaSpendingRules].
      */
-    val spendingColors: Map<Color, Set<Color?>> = emptyMap(),
+    val spendingColors: Map<Color?, Set<Color?>> = emptyMap(),
     /** Payment-local selection memory, never stored in the player component. */
     val dischargedObligations: Set<String> = emptySet()
 ) {
@@ -480,7 +500,8 @@ data class ManaPool(
      */
     private fun substitutes(cost: ManaCost, context: SpellPaymentContext?): Boolean =
         spendingColors.isNotEmpty() ||
-            (context?.spendAsAnyColor == ManaSpentAsAnyColor.COLORLESS && cost.symbols.any { it.isColoredRequirement() })
+            ((context?.spendAsAnyColor == ManaSpentAsAnyColor.COLORLESS || context?.substituteColor != null) &&
+                cost.symbols.any { it.isColoredRequirement() })
 
     /**
      * Whether paying [cost] must match exact floating units ([allocateFloating]): activation
@@ -514,11 +535,6 @@ data class ManaPool(
      * Total unrestricted mana in the pool (does not include restricted mana).
      */
     val total: Int get() = white + blue + black + red + green + colorless
-
-    /**
-     * Total mana including restricted mana eligible for a given spell context.
-     */
-    fun totalForSpell(context: SpellPaymentContext): Int = total + getTotalEligibleRestricted(context)
 
     /**
      * Check if the pool is empty (including restricted mana).
@@ -628,13 +644,13 @@ data class ManaPool(
     }
 
     /**
-     * Float what one solver-tapped source produced — [coloredAmount] units of its color, or its
+     * Float what one solver-tapped source produced — the units of its color, or its
      * colorless amount — marked as snow when the source was snow, so a `{S}` pip paid from the
      * pool afterwards can find it.
      */
-    fun addProduction(production: ManaProduction, coloredAmount: Int = production.amount): ManaPool {
+    fun addProduction(production: ManaProduction): ManaPool {
         val color = production.color
-        val amount = if (color != null) coloredAmount else production.colorless
+        val amount = if (color != null) production.amount else production.colorless
         var added = if (color != null) add(color, amount) else addColorless(amount)
         if (production.snow) added = added.markSnow(color, amount)
         // The other colors of a "two mana of different colors" tap (ManaProduction.extraColors).
@@ -695,7 +711,7 @@ data class ManaPool(
      */
     fun xCoveragePlan(xAmount: Int, xManaRestriction: Set<Color>): List<Color?> {
         if (xAmount <= 0) return emptyList()
-        val allowed = if (xManaRestriction.isEmpty()) Color.entries.toSet() else xManaRestriction
+        val allowed = if (xManaRestriction.isEmpty()) Color.entries else spendingColors.allowedForX(xManaRestriction)
         val plan = ArrayList<Color?>(xAmount)
         var remaining = xAmount
         // Colorless pays generic X, but never a color-restricted X.
@@ -726,7 +742,7 @@ data class ManaPool(
         val eligibleRestricted = restrictedMana.count { entry ->
             entry.restriction.isEligibleForPayment(spellContext) && entry.restriction.paysGeneric &&
                 // A color-restricted X can't be paid with off-color or colorless restricted mana.
-                (xManaRestriction.isEmpty() || (entry.color != null && entry.color in xManaRestriction))
+                (xManaRestriction.isEmpty() || (entry.color != null && entry.color in spendingColors.allowedForX(xManaRestriction)))
         }
         val fromRestricted = minOf(xAmount, eligibleRestricted)
         val fromUnrestricted = xCoveragePlan(xAmount - fromRestricted, xManaRestriction).size
@@ -738,6 +754,7 @@ data class ManaPool(
      * Eligible tagged mana is considered first; without a context only AnySpend entries qualify.
      */
     fun canPay(cost: ManaCost, spellContext: SpellPaymentContext? = null): Boolean {
+        cost.colorlessHybridChoices()?.let { choices -> return choices.any { canPay(it, spellContext) } }
         if (allocatesExactly(cost, spellContext)) return allocateFloating(cost, spellContext) != null
         if (substitutes(cost, spellContext)) {
             return payPartialWithSpending(cost, spellContext, allowMonoHybridGeneric = true).remainingCost.symbols.all { it is ManaSymbol.X }
@@ -834,6 +851,7 @@ data class ManaPool(
      * Eligible tagged mana is spent first; without a context only AnySpend entries qualify.
      */
     fun pay(cost: ManaCost, spellContext: SpellPaymentContext? = null): ManaPool? {
+        cost.colorlessHybridChoices()?.let { choices -> return choices.firstNotNullOfOrNull { pay(it, spellContext) } }
         if (allocatesExactly(cost, spellContext)) return allocateFloating(cost, spellContext)?.pool
         if (substitutes(cost, spellContext)) {
             val partial = payPartialWithSpending(cost, spellContext, allowMonoHybridGeneric = true)
@@ -956,6 +974,11 @@ data class ManaPool(
      * Eligible tagged mana is spent first; without a context only AnySpend entries qualify.
      */
     fun payPartial(cost: ManaCost, spellContext: SpellPaymentContext? = null): PartialPaymentResult {
+        if (cost.symbols.any { it is ManaSymbol.MonocolorHybrid && it.colorlessAlternative }) {
+            allocateFloating(cost, spellContext)?.let {
+                return PartialPaymentResult(it.pool, ManaCost(cost.symbols.filterIsInstance<ManaSymbol.X>()), it.spent)
+            }
+        }
         if (allocatesExactly(cost, spellContext)) {
             allocateFloating(cost, spellContext)?.let {
                 return PartialPaymentResult(it.pool, ManaCost(cost.symbols.filterIsInstance<ManaSymbol.X>()), it.spent)
@@ -1137,20 +1160,22 @@ data class ManaPool(
         allowMonoHybridGeneric: Boolean = false
     ): PartialPaymentResult {
         val symbols = cost.symbols.filter { it !is ManaSymbol.Generic && it !is ManaSymbol.X && it !is ManaSymbol.Snow }
+        val permissions = spendingColors.withSubstitute(context?.substituteColor)
         fun options(symbol: ManaSymbol): List<Color?> {
             // Colorless spent as though it were a color comes last: native colors first.
             val anyColorless = context?.spendAsAnyColor == ManaSpentAsAnyColor.COLORLESS
             fun colors(vararg required: Color): List<Color?> {
-                val colored = required.flatMap { color -> listOf(color) + spendingColors[color].orEmpty().filter { it != color && it != null } }
-                val colorless = anyColorless || required.any { null in spendingColors[it].orEmpty() }
-                return colored.distinct() + if (colorless) listOf(null) else emptyList()
+                val colored = permissions.payableColors(required.asList())
+                val colorless = anyColorless || required.any { null in permissions[it].orEmpty() }
+                return colored + if (colorless) listOf(null) else emptyList()
             }
             return when (symbol) {
                 is ManaSymbol.Colored -> colors(symbol.color)
                 is ManaSymbol.Phyrexian -> colors(symbol.color)
                 is ManaSymbol.Hybrid, is ManaSymbol.HybridPhyrexian -> colors(symbol.color1, symbol.color2)
-                is ManaSymbol.MonocolorHybrid -> colors(symbol.color)
-                is ManaSymbol.Colorless -> listOf(null)
+                is ManaSymbol.MonocolorHybrid -> if (symbol.colorlessAlternative) colors(symbol.color) + listOf(null)
+                    else colors(symbol.color)
+                is ManaSymbol.Colorless -> listOf(null) + spendingColors[null].orEmpty().filterNotNull()
                 else -> emptyList()
             }
         }
@@ -1213,7 +1238,7 @@ data class ManaPool(
             val symbol = symbols[i]
             // Partial payment must preserve the colored alternative for the later source pass.
             // Full-pool payment can select generic once that entire alternative is available.
-            if (allowMonoHybridGeneric && symbol is ManaSymbol.MonocolorHybrid) {
+            if (allowMonoHybridGeneric && symbol is ManaSymbol.MonocolorHybrid && !symbol.colorlessAlternative) {
                 val fallback = ManaCost(listOf(ManaSymbol.Generic(symbol.generic)))
                 val paid = pool.payPartial(fallback, context)
                 if (paid.remainingCost.isEmpty()) {

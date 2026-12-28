@@ -46,6 +46,7 @@ function getEventPlayerId(event: { type: string; playerId?: string; casterId?: s
     case 'turnedFaceUp': return event.controllerId as EntityId
     case 'mutated': return event.controllerId as EntityId
     case 'transformed': return event.controllerId as EntityId
+    case 'variantDeck':
     case 'dieRolled':
     case 'coinFlipped': return event.playerId as EntityId
     case 'turnChanged': return event.activePlayerId as EntityId
@@ -131,6 +132,8 @@ type RawCardsRevealedEvent = {
   imageUris: readonly (string | null)[]
   source: string | null
   cardOwnerIds?: readonly EntityId[]
+  /** Client-side only: set by [mergeCardsRevealedEvents] when the merged events' revealers differ. */
+  multipleRevealers?: boolean
   fromZone?: string | null
   toZone?: string | null
 }
@@ -182,6 +185,7 @@ function mergeCardsRevealedEvents(
     imageUris,
     source: sources.length === 1 ? sources[0]! : null,
     ...(needOwners ? { cardOwnerIds } : {}),
+    ...(sameRevealer ? {} : { multipleRevealers: true }),
     fromZone: sameTransition ? first.fromZone ?? null : null,
     toZone: sameTransition ? first.toZone ?? null : null,
   }
@@ -209,6 +213,28 @@ export function battlefieldIdsAlreadyPublic(
 }
 
 /**
+ * Drop the draws everyone saw coming: a card already face up on top of its library before this
+ * update (Courser of Kruphix, Lantern of Insight). Only cards turned over and drawn within the
+ * update are news for the reveal overlay. That can only be a player's first library → hand reveal,
+ * and it is matched by name because a card gets a new ID in an opponent's hand.
+ */
+export function withoutKnownDraws<
+  T extends Pick<RawCardsRevealedEvent, 'revealingPlayerId' | 'cardNames' | 'fromZone' | 'toZone'>,
+>(events: readonly T[], previous: ClientGameState | null): readonly T[] {
+  const seen = new Set<EntityId>()
+  return events.filter((e) => {
+    if (e.fromZone !== ZoneType.LIBRARY || e.toZone !== ZoneType.HAND || seen.has(e.revealingPlayerId)) return true
+    seen.add(e.revealingPlayerId)
+    const library = previous?.zones.find(
+      (z) => z.zoneId.zoneType === ZoneType.LIBRARY && z.zoneId.ownerId === e.revealingPlayerId
+    )
+    const topId = library?.positions?.[0] === 0 ? library.cardIds[0] : undefined
+    const topName = topId && previous?.cards[topId]?.name
+    return !(topName && e.cardNames.length === 1 && e.cardNames[0] === topName)
+  })
+}
+
+/**
  * Common state update fields shared by both full and delta update messages.
  */
 interface StateUpdateEnvelope {
@@ -221,6 +247,7 @@ interface StateUpdateEnvelope {
   readonly stopOverrides?: { readonly myTurnStops: readonly string[]; readonly opponentTurnStops: readonly string[] } | null
   readonly undoAvailable?: boolean
   readonly priorityMode?: PriorityModeValue | null
+  readonly nextResponseArmed?: boolean
   readonly autoAnswer?: DecisionResponse | null
   readonly autoAnswerPublic?: boolean
 }
@@ -412,18 +439,19 @@ function processStateUpdate(
     (e) => e.type === 'handRevealed' && (e as { revealingPlayerId: EntityId }).revealingPlayerId !== playerId
   ) as { type: 'handRevealed'; cardIds: readonly EntityId[] } | undefined
 
-  const cardsRevealedEvents = msg.events.filter(
-    (e) => e.type === 'cardsRevealed'
-  ) as RawCardsRevealedEvent[]
+  const cardsRevealedEvents = withoutKnownDraws(
+    msg.events.filter((e) => e.type === 'cardsRevealed') as RawCardsRevealedEvent[],
+    get().gameState
+  )
 
   // A single resolution can reveal more than once (e.g. Defossilize's creature explores
   // twice → two cardsRevealed events in one update). Merge them into one overlay payload
   // instead of taking the first and silently dropping the rest.
   const cardsRevealedEventRaw = mergeCardsRevealedEvents(cardsRevealedEvents)
 
-  // A single effect can reveal cards from more than one player at once (Psychic Battle: each
-  // player reveals their top card). The event carries per-card owners in that case; derive a
-  // "revealed by the viewing player?" flag per card so the overlay can tag each one.
+  // The event carries per-card owners when any card isn't the revealing player's own (Psychic
+  // Battle, "target player reveals a card"); derive a "belongs to the viewing player?" flag per
+  // card so the overlay can say whose cards they are.
   const cardsRevealedEvent = cardsRevealedEventRaw
     ? {
         ...cardsRevealedEventRaw,
@@ -636,7 +664,8 @@ function processStateUpdate(
   const coinFlipEvents = msg.events.filter((e) => e.type === 'coinFlipped') as {
     type: 'coinFlipped'
     playerId: EntityId
-    won: boolean
+    heads: boolean
+    won: boolean | null
     sourceId: EntityId
     sourceName: string
     ignored?: boolean
@@ -650,7 +679,8 @@ function processStateUpdate(
     newCoinFlipAnimations.push({
       id: `coin-${event.sourceId}-${Date.now()}-${index}`,
       sourceName: event.sourceName,
-      won: isOpponent ? !event.won : event.won,
+      heads: event.heads,
+      won: event.won,
       isOpponent,
       startTime: Date.now() + index * 200,
       ignored: event.ignored ?? false,
@@ -717,6 +747,13 @@ function processStateUpdate(
       }
     : undefined
 
+  // While two edits are in flight, an older echo must not undo the later selection.
+  const { stopsPending, stopOverrides } = get()
+  const confirmedStops = serverOverrides && (!stopsPending || 'state' in msg ||
+    (['myTurnStops', 'opponentTurnStops'] as const).every(key =>
+      stopOverrides[key].length === serverOverrides[key].length &&
+      stopOverrides[key].every(step => serverOverrides[key].includes(step))))
+
   // Sync priority mode from server echo
   const serverPriorityMode = msg.priorityMode ?? undefined
 
@@ -746,12 +783,15 @@ function processStateUpdate(
     interactionEpoch: msg.interactionEpoch ?? null,
     legalActions: msg.legalActions.map((action) => ({ ...action, interactionEpoch: msg.interactionEpoch ?? null })),
     pendingDecision: autoAnswer ? null : msg.pendingDecision ?? null,
+    // An open card menu sits above the decision UI, so a new question closes it.
+    ...(msg.pendingDecision && msg.pendingDecision.id !== state.pendingDecision?.id ? { selectedCardId: null } : {}),
     autoAnswerPending: autoAnswer != null,
     opponentDecisionStatus: msg.opponentDecisionStatus ?? null,
     nextStopPoint: msg.nextStopPoint ?? null,
     undoAvailable: msg.undoAvailable ?? false,
     ...(serverPriorityMode ? { priorityMode: serverPriorityMode, fullControl: serverPriorityMode === 'fullControl' } : {}),
-    ...(serverOverrides ? { stopOverrides: serverOverrides } : {}),
+    nextResponseArmed: msg.nextResponseArmed ?? false,
+    ...(confirmedStops && serverOverrides ? { stopOverrides: serverOverrides, stopsPending: false } : {}),
     // The server resends the whole game log every update, but it only ever grows at the tail:
     // re-mapping all of it each time did work proportional to the game's length so far, so a
     // long game paid steadily more per click. Map only the new tail and keep the prefix's
@@ -805,7 +845,7 @@ function processStateUpdate(
            msg.pendingDecision.nonSelectableOptions ?? []
          )
           ? null
-          : { cardIds: filteredReveal.cardIds, cardNames: filteredReveal.cardNames, imageUris: filteredReveal.imageUris, source: filteredReveal.source, isYourReveal: filteredReveal.revealingPlayerId === playerId, revealingPlayerId: filteredReveal.revealingPlayerId, fromZone: filteredReveal.fromZone ?? null, toZone: filteredReveal.toZone ?? null, ...(filteredReveal.cardOwnerIsYours ? { cardOwnerIsYours: filteredReveal.cardOwnerIsYours } : {}), ...(filteredReveal.cardOwnerIds ? { cardOwnerIds: filteredReveal.cardOwnerIds } : {}) })
+          : { cardIds: filteredReveal.cardIds, cardNames: filteredReveal.cardNames, imageUris: filteredReveal.imageUris, source: filteredReveal.source, isYourReveal: filteredReveal.revealingPlayerId === playerId, revealingPlayerId: filteredReveal.revealingPlayerId, ...(filteredReveal.multipleRevealers ? { multipleRevealers: true } : {}), fromZone: filteredReveal.fromZone ?? null, toZone: filteredReveal.toZone ?? null, ...(filteredReveal.cardOwnerIsYours ? { cardOwnerIsYours: filteredReveal.cardOwnerIsYours } : {}), ...(filteredReveal.cardOwnerIds ? { cardOwnerIds: filteredReveal.cardOwnerIds } : {}) })
       : cardsRevealedEvent ? null : state.revealedCardsInfo,
     // The opponent's streamed declaration previews expire with their own declaration step.
     opponentAttackerTargets: keepAttackerPreview(resolvedState.currentStep, resolvedState.combat != null)
@@ -858,6 +898,7 @@ function processStateUpdate(
       minPerTarget: decision.minPerTarget,
       ...(decision.maxPerTarget ? { maxPerTarget: decision.maxPerTarget } : {}),
       ...(decision.allowPartial ? { allowPartial: decision.allowPartial } : {}),
+      ...(decision.preventsDamage ? { preventsDamage: true } : {}),
       distribution: initial,
     })
   } else if (!decision && get().distributeState) {
@@ -881,14 +922,20 @@ function applyGameplayPreferences(set: SetState) {
   const { priorityMode, myTurnStops, opponentTurnStops, ownStackStops, autoOrderTriggers } = getPreferences().gameplay
   set({
     stopOverrides: { myTurnStops, opponentTurnStops },
+    nextResponseArmed: false,
+    stopsPending: false,
     priorityMode,
     fullControl: priorityMode === 'fullControl',
   })
   const ws = getWebSocket()
-  if (myTurnStops.length || opponentTurnStops.length || ownStackStops.length) {
-    ws?.send(createSetStopOverridesMessage(myTurnStops, opponentTurnStops, ownStackStops))
+  if (priorityMode === 'fast') {
+    ws?.send(createSetPriorityModeMessage(priorityMode, { myTurnStops, opponentTurnStops, ownStackStops }))
+  } else {
+    if (myTurnStops.length || opponentTurnStops.length || ownStackStops.length) {
+      ws?.send(createSetStopOverridesMessage(myTurnStops, opponentTurnStops, ownStackStops))
+    }
+    if (priorityMode !== 'auto') ws?.send(createSetPriorityModeMessage(priorityMode))
   }
-  if (priorityMode !== 'auto') ws?.send(createSetPriorityModeMessage(priorityMode))
   if (!autoOrderTriggers) ws?.send(createSetTriggerOrderingMessage(true))
 }
 
@@ -1030,8 +1077,14 @@ export function createGameplayHandlers(set: SetState, get: GetState): Pick<Messa
       set({
         mulliganState: {
           phase: 'deciding',
+          startingHandSize: msg.startingHandSize ?? 7,
+          extraHands: msg.extraHands ?? 0,
+          pregameReveals: msg.pregameReveals ?? [],
           hand: msg.hand,
           mulliganCount: msg.mulliganCount,
+          freeMulligansRemaining: msg.freeMulligansRemaining ?? 0,
+          canMulligan: msg.canMulligan ?? true,
+          canExileAndRedraw: msg.canExileAndRedraw ?? false,
           cardsToPutOnBottom: msg.cardsToPutOnBottom,
           selectedCards: [],
           cards: msg.cards || {},
@@ -1047,8 +1100,9 @@ export function createGameplayHandlers(set: SetState, get: GetState): Pick<Messa
           hand: msg.hand,
           mulliganCount: 0,
           cardsToPutOnBottom: msg.cardsToPutOnBottom,
+          beforeKeeping: msg.beforeKeeping ?? false,
           selectedCards: [],
-          cards: state.mulliganState?.cards || {},
+          cards: msg.cards ?? state.mulliganState?.cards ?? {},
           isOnThePlay: state.mulliganState?.isOnThePlay ?? false,
         },
       }))
@@ -1106,6 +1160,7 @@ export function createGameplayHandlers(set: SetState, get: GetState): Pick<Messa
           message: msg.message,
           gameId: msg.gameId,
           ...(msg.ante ? { ante: msg.ante } : {}),
+          ...(msg.canPlayAgain ? { canPlayAgain: true } : {}),
         },
         ...CLEARED_ANIMATIONS,
       })

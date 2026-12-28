@@ -986,7 +986,8 @@
             {
                 "type": "TargetObject",
                 "count": 4,
-                "minCount": 1,
+                "minCount": 0,
+                "optional": true,
                 "filter": {
                     "baseFilter": "creature"
                 },
@@ -1278,7 +1279,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "Aura"
+                                "group": {
+                                    "baseFilter": "Aura"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -1355,7 +1358,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "Aura"
+                                "group": {
+                                    "baseFilter": "Aura"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -2525,19 +2530,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -2572,6 +2579,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -2615,6 +2627,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -3304,7 +3321,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "nonland permanent"
+                        "group": {
+                            "baseFilter": "nonland permanent"
+                        }
                     },
                     "storeAs": "returnAllToHand_gathered"
                 },
@@ -3420,19 +3439,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -3467,6 +3488,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -3510,6 +3536,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -3607,43 +3638,17 @@
                 "id": "Dread Slaver:1",
                 "trigger": "CreatureDealtDamageBySourceDiesEvent",
                 "effect": {
-                    "type": "Gated",
-                    "gate": {
-                        "type": "Gate.WhenCondition",
-                        "condition": {
-                            "type": "EntityMatches",
-                            "entity": "TriggeringEntity",
-                            "filter": {
-                                "statePredicates": [
-                                    {
-                                        "type": "InZone",
-                                        "zone": "Graveyard"
-                                    }
-                                ]
-                            }
-                        }
-                    },
-                    "then": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "MoveToZone",
-                                "target": "TriggeringEntity",
-                                "destination": "Battlefield",
-                                "controllerOverride": "Controller"
-                            },
-                            {
-                                "type": "AddColor",
-                                "colors": [
-                                    "BLACK"
-                                ],
-                                "target": "TriggeringEntity"
-                            },
-                            {
-                                "type": "AddCreatureType",
-                                "subtype": "Zombie",
-                                "target": "TriggeringEntity"
-                            }
+                    "type": "MoveToZone",
+                    "target": "TriggeringEntity",
+                    "destination": "Battlefield",
+                    "controllerOverride": "Controller",
+                    "fromZone": "Graveyard",
+                    "entersWith": {
+                        "addedSubtypes": [
+                            "Zombie"
+                        ],
+                        "addedColors": [
+                            "BLACK"
                         ]
                     }
                 }
@@ -3823,19 +3828,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -3870,6 +3877,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -3913,6 +3925,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -4165,19 +4182,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -4212,6 +4231,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -4255,6 +4279,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -4308,7 +4337,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "permanent",
+                                "group": {
+                                    "baseFilter": "permanent"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -4991,19 +5022,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -5038,6 +5071,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -5081,6 +5119,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -5247,19 +5290,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -5294,6 +5339,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -5337,6 +5387,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -6093,19 +6148,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -6140,6 +6197,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -6184,6 +6246,11 @@
                         ]
                     }
                 },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
+                },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
         ],
@@ -6213,7 +6280,7 @@
     "name": "Harvester of Souls",
     "manaCost": "{4}{B}{B}",
     "typeLine": "Creature — Demon",
-    "oracleText": "Deathtouch\nWhenever another nontoken creature dies, you may draw a card.",
+    "oracleText": "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)\nWhenever another nontoken creature dies, you may draw a card.",
     "creatureStats": {
         "power": 5,
         "toughness": 5
@@ -6303,9 +6370,11 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature",
-                                "player": "You",
-                                "excludeSelf": true
+                                "group": {
+                                    "baseFilter": "creature",
+                                    "excludeSelf": true
+                                },
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -7346,19 +7415,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -7393,6 +7464,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -7436,6 +7512,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -8533,19 +8614,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -8580,6 +8663,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -8623,6 +8711,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -8819,19 +8912,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -8866,6 +8961,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -8909,6 +9009,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -9053,19 +9158,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -9100,6 +9207,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -9143,6 +9255,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -10867,19 +10984,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -10914,6 +11033,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -10957,6 +11081,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -11350,19 +11479,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -11397,6 +11528,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -11440,6 +11576,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -11581,19 +11722,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -11628,6 +11771,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -11671,6 +11819,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -11847,19 +12000,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -11894,6 +12049,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -11937,6 +12097,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -12042,12 +12207,11 @@
                 "effect": {
                     "type": "DrawCards",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": {
                             "type": "BoundVariable",
                             "name": "t1"
                         },
-                        "zone": "Battlefield",
                         "filter": "creature tapped"
                     }
                 },
@@ -12164,19 +12328,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -12211,6 +12377,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -12254,6 +12425,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -12362,7 +12538,9 @@
                         "type": "GatherCards",
                         "source": {
                             "type": "BattlefieldMatching",
-                            "filter": "creature own:you"
+                            "group": {
+                                "baseFilter": "creature own:you"
+                            }
                         },
                         "storeAs": "gathered0"
                     },
@@ -12610,7 +12788,8 @@
                                             "amount": 1
                                         }
                                     },
-                                    "storeSelected": "discarded"
+                                    "storeSelected": "discarded",
+                                    "randomDiscard": true
                                 },
                                 {
                                     "type": "MoveCollection",
@@ -13158,19 +13337,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -13205,6 +13386,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -13248,6 +13434,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -14163,19 +14354,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -14210,6 +14403,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -14253,6 +14451,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -14349,19 +14552,21 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsPaired"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsPaired"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true
                                 },
-                                "player": "You",
-                                "excludeSelf": true
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -14396,6 +14601,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "Soulbond (You may pair this creature with another unpaired creature when either enters. They remain paired for as long as you control both of them.)"
             },
@@ -14439,6 +14649,11 @@
                             }
                         ]
                     }
+                },
+                "triggerRestriction": {
+                    "type": "EntityMatches",
+                    "entity": "Self",
+                    "filter": "kw:soulbond"
                 },
                 "descriptionOverride": "You may pair that creature with this creature"
             }
@@ -14490,16 +14705,24 @@
                 "effect": {
                     "type": "ModifyStats",
                     "powerModifier": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "EntityProperty",
                             "entity": "Self",
                             "numericProperty": "Power"
                         }
                     },
                     "toughnessModifier": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "EntityProperty",
                             "entity": "Self",
                             "numericProperty": "Power"

@@ -33,9 +33,17 @@ internal object SdkSurface {
         /** The class discriminator a card's JSON carries for this leaf. */
         val serialName: String,
         val packageName: String,
+        val type: Class<*>,
     ) {
         val simpleName: String get() = name.substringAfterLast('.')
         val key: String get() = "$name — $family"
+    }
+
+    /** Every concrete class compiled into `mtg-sdk` main. */
+    val classes: List<Class<*>> by lazy {
+        sdkClassNames()
+            .mapNotNull { runCatching { Class.forName(it, false, Effect::class.java.classLoader) }.getOrNull() }
+            .filterNot { it.isInterface || Modifier.isAbstract(it.modifiers) }
     }
 
     val leaves: List<Leaf> by lazy { discover() }
@@ -80,6 +88,7 @@ internal object SdkSurface {
                         .map { Field(it.name ?: "_", simpleType(it.type.toString())) },
                     serialName = leafClass.findAnnotation<SerialName>()?.value ?: leafClass.qualifiedName!!,
                     packageName = leafClass.java.`package`.name,
+                    type = leafClass.java,
                 )
             }
         }.distinctBy { it.key }.sortedWith(compareBy({ it.family }, { it.name }))

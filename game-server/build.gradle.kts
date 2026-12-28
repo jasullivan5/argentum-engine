@@ -11,6 +11,16 @@ plugins {
     alias(libs.plugins.kover)
 }
 
+// The Spring Boot BOM (io.spring.dependency-management) manages Kotlin and kotlinx-serialization
+// at its own, older versions; without these overrides the server's runtime classpath silently
+// resolved kotlinx-serialization-core/json-jvm below the version the serialization plugin targets.
+extra["kotlin.version"] = libs.versions.kotlin.get()
+extra["kotlin-serialization.version"] = libs.versions.kotlinxSerializationJSON.get()
+
+// Temporary: security patch newer than what the Spring Boot BOM manages. Remove the override once
+// the BOM manages that version or a newer one, so it never holds the library back.
+extra["jackson-bom.version"] = libs.versions.jackson3.get()
+
 dependencies {
     implementation(project(":rules-engine"))
     implementation(project(":mtg-sdk"))
@@ -50,6 +60,14 @@ dependencies {
     // Self-skips when Docker is unavailable (see PostgresAccountsRepositoryTest).
     testImplementation(libs.testcontainersPostgresql)
     testImplementation(libs.testcontainersJunit)
+}
+
+// The baked AI history changes with every commit and no test reads its content, so keep it out of the
+// test inputs: otherwise each local commit throws away the cached `:game-server:test` result.
+normalization {
+    runtimeClasspath {
+        ignore("engine-ai-history.tsv")
+    }
 }
 
 /**
@@ -162,4 +180,11 @@ val generateEngineAiHistory = tasks.register<GenerateEngineAiHistory>("generateE
 
 sourceSets.main {
     resources.srcDir(generateEngineAiHistory)
+}
+
+tasks.withType<Test>().configureEach {
+    // The whole server suite, with every Spring context it caches, runs in one test JVM. With coverage
+    // instrumentation on top, the shared 2g default ran out (OutOfMemoryError, or lobby and tournament
+    // tests timing out just before it).
+    maxHeapSize = "3g"
 }

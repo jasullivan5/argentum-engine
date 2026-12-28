@@ -61,7 +61,8 @@ data class DecisionContext(
      *
      * Set from the enclosing per-entity iteration (`EffectContext.iterationEntityId` — the object
      * `EffectTarget.IterationEntity` names inside a `ForEachInGroup` body), so any gate raised
-     * inside such a loop names its subject for free.
+     * inside such a loop names its subject for free. A gate that names its own `GatedEffect.subject`
+     * (the card an opponent just chose, for Shrouded Lore) uses that instead.
      *
      * Only the id travels: the client resolves the card through its already-masked state map, so a
      * face-down subject can never leak its name through the prompt.
@@ -308,6 +309,8 @@ data class SelectCardsDecision(
     val remainderLabel: String? = null,
     /** Cards shown to the player but not selectable (used for "look at" effects) */
     val nonSelectableOptions: List<EntityId> = emptyList(),
+    /** Public battlefield picks from earlier players in this choice, for display only. */
+    val previouslyChosenPermanents: List<EntityId> = emptyList(),
     /** When true, at most one card of each card type may be selected */
     val onePerCardType: Boolean = false,
     /** When true, at most one card of each colour may be selected (colourless cards unconstrained) */
@@ -323,7 +326,7 @@ data class SelectCardsDecision(
     /**
      * When true, at most one land of each basic land type may be selected; a selected
      * land claims every basic land type it has, and a land with no basic land type can't
-     * be selected at all (Global Ruin). The server enforces this; the UI should disable
+     * be selected at all (Yasharn’s library search). The server enforces this; the UI should disable
      * lands sharing an already-claimed basic land type.
      */
     val onePerBasicLandType: Boolean = false,
@@ -367,6 +370,10 @@ data class SelectCardsDecision(
      * also trims oversubmits in selection order.
      */
     val maxTotalPower: Int? = null,
+    /** Minimum sum of projected powers of a nonempty selection. As with [minTotalManaValue], zero picks decline. */
+    val minTotalPower: Int? = null,
+    /** A nonempty selection must cover this many different card types. */
+    val minDistinctCardTypes: Int? = null,
     /** Conditional lower minimums for decisions like "discard two unless one is a creature". */
     val conditionalMinimums: List<ConditionalSelectionMinimum> = emptyList(),
     /**
@@ -390,8 +397,27 @@ data class SelectCardsDecision(
      * what may be submitted, and must itself be a legal selection. null means no suggestion
      * (proliferate fills it: see `ProliferateExecutor.recommendedRecipients`).
      */
-    val recommendedSelection: List<EntityId>? = null
-) : PendingDecision
+    val recommendedSelection: List<EntityId>? = null,
+    /**
+     * Server-computed pools a selection must stay inside: every selected option belongs to one
+     * group (a card may sit in several). null means no constraint. "Reveal two cards from your
+     * hand that share a color" (Illuminated Folio) sends one group per color — the
+     * [ChooseTargetsDecision]'s `selectionGroups` shape, for a card selection. The client keeps a
+     * pick inside one group; the server rejects a selection that isn't.
+     */
+    val selectionGroups: List<List<EntityId>>? = null
+) : PendingDecision {
+    /**
+     * This decision with [options] narrowed to its first group that can supply [minSelections],
+     * and the group constraint dropped — so a responder that picks freely among [options] stays
+     * legal. Unchanged without [selectionGroups].
+     */
+    fun narrowedToSelectionGroup(): SelectCardsDecision {
+        val groups = selectionGroups ?: return this
+        val group = groups.firstOrNull { g -> g.count { it in options } >= minSelections } ?: return this
+        return copy(options = options.filter { it in group }, selectionGroups = null)
+    }
+}
 
 @Serializable
 data class ConditionalSelectionMinimum(
@@ -555,6 +581,11 @@ data class ChooseColorDecision(
 
 /**
  * Player must choose a number (e.g., X value, divide damage).
+ *
+ * @property maxValue The largest legal answer; [GameLimits.MAX_QUANTITY] for "any number".
+ * @property practicalMax The largest answer worth considering when the legal range is unbounded in
+ *   practice, or null when the whole range is. It never restricts what a player may answer: it is
+ *   for whatever has to walk the range ([practicalRange]).
  */
 @Serializable
 @SerialName("ChooseNumberDecision")
@@ -564,8 +595,13 @@ data class ChooseNumberDecision(
     override val prompt: String,
     override val context: DecisionContext,
     val minValue: Int,
-    val maxValue: Int
-) : PendingDecision
+    val maxValue: Int,
+    val practicalMax: Int? = null
+) : PendingDecision {
+    /** The answers an AI, a search or a gym enumerates; always a non-empty part of the legal range. */
+    val practicalRange: IntRange
+        get() = minValue..(practicalMax ?: maxValue).coerceIn(minValue, maxValue)
+}
 
 /**
  * Player must distribute a value among targets (e.g., divide 4 damage).
@@ -573,6 +609,10 @@ data class ChooseNumberDecision(
  * @property totalAmount The total to distribute
  * @property targets The targets to distribute among
  * @property minPerTarget Minimum each target must receive (usually 1 for damage)
+ * @property preventsDamage The shares are prevention shields on the targets (Angel of Salvation), so
+ *   the most goes to what needs protecting, not to what should die
+ * @property dealsDamage The shares are damage dealt to the targets, so absorb comes off each one;
+ *   false when they are counters or anything else
  */
 @Serializable
 @SerialName("DistributeDecision")
@@ -585,7 +625,9 @@ data class DistributeDecision(
     val targets: List<EntityId>,
     val minPerTarget: Int = 0,
     val maxPerTarget: Map<EntityId, Int> = emptyMap(),
-    val allowPartial: Boolean = false
+    val allowPartial: Boolean = false,
+    val preventsDamage: Boolean = false,
+    val dealsDamage: Boolean = false
 ) : PendingDecision
 
 /**
@@ -609,7 +651,12 @@ data class OrderObjectsDecision(
     val firstLabel: String? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val lastLabel: String? = null
-) : PendingDecision
+) : PendingDecision {
+    /** What the player is doing, for those waiting on them: "Order Copies" reads "Ordering copies". */
+    val activityText: String
+        get() = orderingTitle?.lowercase()?.replaceFirst("order ", "ordering ")?.replaceFirstChar { it.uppercase() }
+            ?: "Ordering blockers"
+}
 
 /**
  * Player puts their own simultaneous triggered abilities on the stack in an order they choose
@@ -916,13 +963,20 @@ data class SelectManaSourcesDecision(
      * set it, and the client shows its Mana | 2 Life toggles only when it is set.
      */
     val phyrexianLifePayable: Boolean = false,
+    /**
+     * Set when the engine checked that auto-pay can pay this, which [autoPaySuggestion] can't always
+     * show: floating mana may cover it all, or auto-pay may need a source that can't be picked.
+     */
+    val autoPaySucceeds: Boolean = false,
 ) : PendingDecision {
     /**
-     * Whether `autoPay = true` can pay this: the solver found sources, or the whole cost goes to
-     * life (Norn's Annex's {W/P} with no white source), which leaves no sources to suggest.
+     * Whether `autoPay = true` can pay this: it was checked ([autoPaySucceeds]), the solver found sources, the whole cost goes to
+     * life (Norn's Annex's {W/P} with no white source), which leaves no sources to suggest, or no
+     * mana is owed at all (Heat Wave's life-only block tax, War Cadence's {0} with X = 0).
      */
     val autoPayable: Boolean
-        get() = autoPaySuggestion.isNotEmpty() || suggestedPhyrexianLifePayments.isNotEmpty()
+        get() = autoPaySucceeds || autoPaySuggestion.isNotEmpty() || suggestedPhyrexianLifePayments.isNotEmpty() ||
+            requiredCost.isEmpty() || requiredCost == "{0}"
 }
 
 /**

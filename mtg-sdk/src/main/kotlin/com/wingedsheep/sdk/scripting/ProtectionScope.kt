@@ -1,5 +1,9 @@
 package com.wingedsheep.sdk.scripting
 
+import com.wingedsheep.sdk.scripting.conditions.ComparisonOperator
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
+import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -10,16 +14,26 @@ import kotlinx.serialization.Serializable
  * [KeywordAbility.Hexproof] share a single sealed cost shape (Rule 702.16, 702.11b).
  */
 @Serializable
-sealed interface ProtectionScope {
+sealed interface ProtectionScope : TextReplaceable<ProtectionScope> {
     /** Protection / hexproof from a single color. */
     @SerialName("ProtectionScope.Color")
     @Serializable
-    data class Color(val color: com.wingedsheep.sdk.core.Color) : ProtectionScope
+    data class Color(val color: com.wingedsheep.sdk.core.Color) : ProtectionScope {
+        override fun applyTextReplacement(replacer: TextReplacer): ProtectionScope {
+            val newColor = replacer.replaceColor(color)
+            return if (newColor != color) copy(color = newColor) else this
+        }
+    }
 
     /** Protection from multiple colors — "from white and from blue". */
     @SerialName("ProtectionScope.Colors")
     @Serializable
-    data class Colors(val colors: Set<com.wingedsheep.sdk.core.Color>) : ProtectionScope
+    data class Colors(val colors: Set<com.wingedsheep.sdk.core.Color>) : ProtectionScope {
+        override fun applyTextReplacement(replacer: TextReplacer): ProtectionScope {
+            val newColors = colors.replaceColorWords(replacer)
+            return if (newColors != colors) copy(colors = newColors) else this
+        }
+    }
 
     /**
      * The complement of a single color — "from nongreen". Matches every source that is **not**
@@ -32,7 +46,12 @@ sealed interface ProtectionScope {
      */
     @SerialName("ProtectionScope.NonColor")
     @Serializable
-    data class NonColor(val color: com.wingedsheep.sdk.core.Color) : ProtectionScope
+    data class NonColor(val color: com.wingedsheep.sdk.core.Color) : ProtectionScope {
+        override fun applyTextReplacement(replacer: TextReplacer): ProtectionScope {
+            val newColor = replacer.replaceColor(color)
+            return if (newColor != color) copy(color = newColor) else this
+        }
+    }
 
     /**
      * From multicolored — matches a source with two or more colors (CR 105.2b: a multicolored
@@ -45,9 +64,9 @@ sealed interface ProtectionScope {
 
     /**
      * From monocolored — matches a source with exactly one color (CR 105.2a), the twin of
-     * [Multicolored]. Engine-wired for *hexproof*, printed ([KeywordAbility.Hexproof]) or granted
-     * (Dragonfire Blade, via [GrantHexproofFromToGroup]), and for player protection; creature
-     * *protection* from monocolored is not projected, and [KeywordAbility.Protection] rejects it.
+     * [Multicolored], so neither a colorless nor a multicolored source has the quality. Protection
+     * from it covers damage, enchanting/equipping, blocking and targeting (Guardian of the
+     * Guildpact); hexproof from it is Dragonfire Blade's.
      */
     @SerialName("ProtectionScope.Monocolored")
     @Serializable
@@ -67,17 +86,23 @@ sealed interface ProtectionScope {
      * only (one-shot grants, `GrantProtectionFromToGroup`, player protection); a printed
      * [KeywordAbility.Protection] rejects it. On hexproof it is redundant (hexproof already ignores
      * its controller's own sources, CR 702.11d) and reads as the plain card type.
+     *
+     * @property spellsOnly "from instant spells" (Devoted Caretaker): only a spell of the type
+     *   matches, never an ability whose source is such a card (an instant's cycling trigger).
+     *   One-shot permanent grants only; the other protection and hexproof carriers reject it.
      */
     @SerialName("ProtectionScope.CardType")
     @Serializable
     data class CardType(
         val cardType: String,
-        val controller: com.wingedsheep.sdk.scripting.predicates.ControllerPredicate? = null
+        val controller: com.wingedsheep.sdk.scripting.predicates.ControllerPredicate? = null,
+        val spellsOnly: Boolean = false
     ) : ProtectionScope {
         init {
             require(controller == null ||
                 controller == com.wingedsheep.sdk.scripting.predicates.ControllerPredicate.ControlledByOpponent
             ) { "ProtectionScope.CardType supports only ControlledByOpponent as its controller, not $controller" }
+            require(!spellsOnly || controller == null) { "A spell-only quality cannot also specify a controller" }
         }
 
         /**
@@ -85,7 +110,8 @@ sealed interface ProtectionScope {
          * or `PROTECTION_FROM_OPPONENTS_CARDTYPE_<TYPE>` when scoped to opponents' objects.
          */
         fun protectionKeyword(): String =
-            (if (controller == null) KEYWORD_PREFIX else OPPONENTS_KEYWORD_PREFIX) + cardType.uppercase()
+            if (spellsOnly) "PROTECTION_FROM_${cardType.uppercase()}_SPELLS"
+            else (if (controller == null) KEYWORD_PREFIX else OPPONENTS_KEYWORD_PREFIX) + cardType.uppercase()
 
         companion object {
             const val KEYWORD_PREFIX = "PROTECTION_FROM_CARDTYPE_"
@@ -191,6 +217,11 @@ sealed interface ProtectionScope {
         fun describe(): String =
             (if (negated) "non-" else "") + subtype + (cardType?.let { " ${it.lowercase()}s" } ?: "s")
 
+        override fun applyTextReplacement(replacer: TextReplacer): ProtectionScope {
+            val newSubtype = replacer.replaceCreatureType(subtype)
+            return if (newSubtype != subtype) copy(subtype = newSubtype) else this
+        }
+
         companion object {
             const val KEYWORD_PREFIX = "PROTECTION_FROM_SUBTYPE_"
             const val NEGATION_MARK = '!'
@@ -207,7 +238,10 @@ sealed interface ProtectionScope {
     @Serializable
     data class Supertype(val supertype: String, val cardType: String? = null) : ProtectionScope
 
-    /** Protection from everything (Rule 702.16i). */
+    /**
+     * Protection from everything (CR 702.16j) — its own ability, not protection from each color, so
+     * losing protection from a color leaves it.
+     */
     @SerialName("ProtectionScope.Everything")
     @Serializable
     data object Everything : ProtectionScope
@@ -258,6 +292,14 @@ sealed interface ProtectionScope {
     @Serializable
     data object RingBearers : ProtectionScope
 
+    /** Matches a permanent with at least one counter of the given type. */
+    @Serializable
+    @SerialName("ProtectionScope.WithCounter")
+    data class WithCounter(val counterType: com.wingedsheep.sdk.core.CounterType) : ProtectionScope {
+        fun describe() = "permanents with ${counterType.printed} counters on them"
+        fun protectionKeyword() = "PROTECTION_FROM_COUNTER_${counterType.name}"
+    }
+
     /**
      * From activated abilities — only the targeting leg applies, since an ability never deals
      * damage, blocks, or enchants on its own (its *source* does). Volatile Stormdrake's "hexproof
@@ -290,21 +332,49 @@ sealed interface ProtectionScope {
     data class ManaValueParity(val parity: Parity) : ProtectionScope
 
     /**
-     * From each mana value other than [value] — "protection from each mana value other than the
-     * chosen number" (Haktos the Unscarred, with one conditional grant per number it can choose).
-     * Covers every leg of protection exactly as [ManaValueParity] does (CR 702.16b–f): a spell's
-     * {X} counts as the number chosen for it (CR 202.3e), and tokens that aren't copies and
-     * face-down permanents have mana value 0, so they match unless [value] is 0. A source with no
-     * mana value at all — an emblem — never matches.
+     * From each mana value that compares to [value] by [comparison] — "protection from mana value 3
+     * or greater" (Mistmeadow Skulk) is `ManaValue(GTE, 3)`; "protection from each mana value other
+     * than the chosen number" (Haktos the Unscarred, one conditional grant per number) is
+     * `ManaValue(NEQ, n)`. Covers every leg of protection exactly as [ManaValueParity] does (CR
+     * 702.16b–f): a spell's {X} counts as the number chosen for it (CR 202.3e), and tokens that
+     * aren't copies and face-down permanents have mana value 0. A source with no mana value at all
+     * — an emblem — never matches.
      *
-     * Its own type rather than an axis on [ManaValueParity]: a parity names half of all mana
-     * values, this names all but one, and neither is a type-line word ([CardType], [Subtype]).
-     * Granted statics only — `GrantProtectionFromToGroup` and `GrantProtectionToController`; a
-     * printed [KeywordAbility.Protection] and every hexproof spelling reject it.
+     * Its own type rather than an axis on [ManaValueParity]: a parity is not a threshold, and
+     * neither is a type-line word ([CardType], [Subtype]). Printed ([KeywordAbility.Protection])
+     * or granted (`GrantProtectionFromToGroup`, `GrantProtectionToController`); every hexproof
+     * spelling rejects it.
      */
-    @SerialName("ProtectionScope.ManaValueOtherThan")
+    @SerialName("ProtectionScope.ManaValue")
     @Serializable
-    data class ManaValueOtherThan(val value: Int) : ProtectionScope
+    data class ManaValue(
+        val comparison: ComparisonOperator,
+        val value: Int
+    ) : ProtectionScope {
+        init {
+            require(value >= 0) { "ProtectionScope.ManaValue needs a non-negative value, not $value" }
+        }
+
+        /** Whether a source of mana value [manaValue] has this quality. */
+        fun matches(manaValue: Int): Boolean = when (comparison) {
+            ComparisonOperator.LT -> manaValue < value
+            ComparisonOperator.LTE -> manaValue <= value
+            ComparisonOperator.EQ -> manaValue == value
+            ComparisonOperator.NEQ -> manaValue != value
+            ComparisonOperator.GT -> manaValue > value
+            ComparisonOperator.GTE -> manaValue >= value
+        }
+
+        /** The quality as rules text after "from" — "mana value 3 or greater", "each mana value other than 2". */
+        fun describe(): String = when (comparison) {
+            ComparisonOperator.LT -> "mana value less than $value"
+            ComparisonOperator.LTE -> "mana value $value or less"
+            ComparisonOperator.EQ -> "mana value $value"
+            ComparisonOperator.NEQ -> "each mana value other than $value"
+            ComparisonOperator.GT -> "mana value greater than $value"
+            ComparisonOperator.GTE -> "mana value $value or greater"
+        }
+    }
 }
 
 /** Odd or even — "choose odd or even. (Zero is even.)" */

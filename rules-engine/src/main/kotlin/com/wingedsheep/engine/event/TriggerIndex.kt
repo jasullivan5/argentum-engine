@@ -46,6 +46,7 @@ enum class TriggerCategory {
     ATTACKERS_DECLARED,
     BLOCKERS_DECLARED,
     DAMAGE_RECEIVED,
+    DAMAGE_PREVENTED,
     SPELL_CAST,
     SPELL_COPIED,
     SPELL_OR_ABILITY,
@@ -54,6 +55,7 @@ enum class TriggerCategory {
     TAPPED,
     UNTAPPED,
     PHASES_IN,
+    PHASES_OUT,
     LIFE_GAIN,
     LIFE_LOSS,
     BECOMES_TARGET,
@@ -78,9 +80,11 @@ enum class TriggerCategory {
     DISCARD,
     MILLED,
     RING_TEMPTED,
+    VOTING_FINISHED,
     VENTURED,
     DUNGEON_COMPLETED,
     DESIGNATION_TAKEN,
+    VARIANT_DECK,
     CLASHED,
     SCRIED,
     SPELL_COUNTERED,
@@ -99,7 +103,9 @@ enum class TriggerCategory {
     FOUGHT,
     EXPLOITED,
     TRAINED,
+    KEYWORD_COST_PAID,
     EVOLVED,
+    COIN_FLIPPED,
     DIE_ROLLED,
     ENLISTED,
     EXERTED,
@@ -147,6 +153,11 @@ class TriggerIndex(
     val subtypeDamageObservers: List<IndexedEntity>,
     val damageObservers: List<IndexedEntity>,
     val creatureDamageDeathTrackers: List<IndexedEntity>,
+    /**
+     * Cards in a graveyard, exile or the command zone with triggered abilities that function there
+     * (CR 113.6b), each entry holding only those abilities and controlled by the card's owner.
+     */
+    val outsideBattlefield: List<IndexedEntity>,
 ) {
     /**
      * Get indexed entities that might have triggers matching the given engine event.
@@ -187,7 +198,16 @@ class TriggerIndex(
         val grant: GrantTriggeredAbility,
         val sourceControllerId: EntityId,
         val sourceEntityId: EntityId,
+        /**
+         * A granter that has left the battlefield since: its layer timestamp and object generation
+         * as it left, which its entity no longer carries ([LookBackGrants.providedTriggerGrants]).
+         * Null for one on the battlefield, which is read live.
+         */
+        val departed: DepartedGranter? = null,
     )
+
+    /** The look-back identity of a [GrantProviderEntry] whose granter has left the battlefield. */
+    data class DepartedGranter(val layerTimestamp: Long, val generation: Long?)
 
     companion object {
         /**
@@ -228,6 +248,7 @@ class TriggerIndex(
             subtypeDamageObservers = emptyList(),
             damageObservers = emptyList(),
             creatureDamageDeathTrackers = emptyList(),
+            outsideBattlefield = emptyList(),
         )
 
         /**
@@ -250,6 +271,7 @@ class TriggerIndex(
                 !(trigger is SdkGameEvent.BlockEvent && trigger.attackerFilter != null) &&
                 trigger !is SdkGameEvent.BecomesBlockedEvent &&
                 trigger !is SdkGameEvent.BlocksOrBecomesBlockedByEvent &&
+                trigger !is SdkGameEvent.Mentored &&
                 trigger !is SdkGameEvent.BecomesUnblockedEvent
             ) return emptyList()
 
@@ -291,6 +313,7 @@ class TriggerIndex(
                 is SdkGameEvent.CycleEvent -> listOf(TriggerCategory.CARD_CYCLED)
                 is SdkGameEvent.TapEvent -> listOf(TriggerCategory.TAPPED)
                 is SdkGameEvent.UntapEvent -> listOf(TriggerCategory.UNTAPPED)
+                SdkGameEvent.PhasesOutEvent -> listOf(TriggerCategory.PHASES_OUT)
                 is SdkGameEvent.PhasesInEvent -> listOf(TriggerCategory.PHASES_IN)
                 is SdkGameEvent.LifeGainEvent -> listOf(TriggerCategory.LIFE_GAIN)
                 is SdkGameEvent.LifeLossEvent -> listOf(TriggerCategory.LIFE_LOSS)
@@ -324,8 +347,10 @@ class TriggerIndex(
                 // triggered abilities, where it observes the CardsMilledEvent.
                 is SdkGameEvent.MillEvent -> MILLED_LIST
                 is SdkGameEvent.RingTemptedEvent -> RING_TEMPTED_LIST
+                SdkGameEvent.VotingFinished -> VOTING_FINISHED_LIST
                 is SdkGameEvent.VenturedIntoDungeonEvent -> VENTURED_LIST
                 is SdkGameEvent.DungeonCompletedEvent -> DUNGEON_COMPLETED_LIST
+                is SdkGameEvent.Variant -> VARIANT_DECK_LIST
                 is SdkGameEvent.DesignationTakenEvent -> DESIGNATION_TAKEN_LIST
                 is SdkGameEvent.ClashedEvent -> CLASHED_LIST
                 is SdkGameEvent.ScriedEvent -> SCRIED_LIST
@@ -349,8 +374,11 @@ class TriggerIndex(
                 is SdkGameEvent.ConnivedEvent -> CONNIVED_LIST
                 is SdkGameEvent.FoughtEvent -> FOUGHT_LIST
                 is SdkGameEvent.ExploitedEvent -> EXPLOITED_LIST
+                is SdkGameEvent.RandomChoiceEvent -> CHOOSE_TARGETS_LIST
+                is SdkGameEvent.CoinFlippedEvent -> COIN_FLIPPED_LIST
                 is SdkGameEvent.DieRolledEvent -> DIE_ROLLED_LIST
                 is SdkGameEvent.TrainedEvent -> TRAINED_LIST
+                is SdkGameEvent.KeywordCostPaidEvent -> KEYWORD_COST_PAID_LIST
                 is SdkGameEvent.EvolvedEvent -> EVOLVED_LIST
                 is SdkGameEvent.EnlistedEvent -> ENLISTED_LIST
                 is SdkGameEvent.ExertedEvent -> EXERTED_LIST
@@ -369,19 +397,19 @@ class TriggerIndex(
                 is SdkGameEvent.BecomesUnattachedEvent -> BECOMES_UNATTACHED_LIST
                 is SdkGameEvent.SagaChapterResolvedEvent -> SAGA_CHAPTER_RESOLVED_LIST
                 is SdkGameEvent.PlayerLostGameEvent -> PLAYER_LOST_LIST
+                is SdkGameEvent.DamagePreventedEvent -> if (trigger.player != null) DAMAGE_PREVENTED_LIST else emptyList()
                 is SdkGameEvent.RoomFullyUnlockedEvent -> ROOM_FULLY_UNLOCKED_LIST
 
                 // Detected by a dedicated pass in TriggerDetector or the observer detectors, which
                 // need data the per-event loop doesn't carry (the source face of a door, the damage
-                // source, the dying creature's damage history). DamagePreventedEvent and
-                // CardPlayedFromPermissionEvent back linked delayed triggers only. Indexing any of
+                // source, the dying creature's damage history).
+                // CardPlayedFromPermissionEvent backs linked delayed triggers only. Indexing any of
                 // these here would fire them a second time. DamageReceivedEvent with a source filter
                 // ("a source deals damage to this") goes to the damage detector too (branch above).
                 is SdkGameEvent.BecomesPlottedEvent,
                 is SdkGameEvent.CardPlayedFromPermissionEvent,
                 is SdkGameEvent.ControlChangeEvent,
                 is SdkGameEvent.CreatureDealtDamageBySourceDiesEvent,
-                is SdkGameEvent.DamagePreventedEvent,
                 is SdkGameEvent.DealsDamageEvent,
                 is SdkGameEvent.DoorUnlockedEvent -> emptyList()
 
@@ -402,6 +430,7 @@ class TriggerIndex(
                 // stack. A mana-adding one is a triggered mana ability (CR 605.1b), authored as
                 // AdditionalManaOnSourceTap so it resolves immediately instead.
                 is SdkGameEvent.PermanentTappedForMana -> PERMANENT_TAPPED_FOR_MANA_LIST
+                SdkGameEvent.Mentored -> SPELL_OR_ABILITY_LIST
                 // "Whenever a mana ability of this creature resolves" (Tyvar the Bellicose's grant).
                 is SdkGameEvent.ManaAbilityResolved -> MANA_ABILITY_RESOLVED_LIST
             }
@@ -417,14 +446,18 @@ class TriggerIndex(
             is AttackersDeclaredEvent -> ATTACKERS_DECLARED_LIST
             is BlockersDeclaredEvent, is com.wingedsheep.engine.core.BlocksCreatedEvent -> BLOCKERS_DECLARED_LIST
             is DamageDealtEvent -> DAMAGE_RECEIVED_LIST
+            is com.wingedsheep.engine.core.DamagePreventedEvent -> DAMAGE_PREVENTED_LIST
             is SpellCastEvent -> SPELL_CAST_AND_ABILITY_LIST
             is com.wingedsheep.engine.core.SpellCopiedEvent -> SPELL_COPIED_LIST
             is com.wingedsheep.engine.core.LandPlayedEvent -> LAND_PLAYED_LIST
             is AbilityActivatedEvent -> SPELL_OR_ABILITY_LIST
             is AbilityTriggeredEvent -> SPELL_OR_ABILITY_LIST
+            is com.wingedsheep.engine.core.AbilityResolvedEvent ->
+                if (event.mentoredCreatureId != null) SPELL_OR_ABILITY_LIST else emptyList()
             is CardCycledEvent -> CARD_CYCLED_LIST
             is TappedEvent -> TAPPED_LIST
             is UntappedEvent -> UNTAPPED_LIST
+            is com.wingedsheep.engine.core.PhasedOutEvent -> PHASES_OUT_LIST
             is com.wingedsheep.engine.core.PhasedInEvent -> PHASES_IN_LIST
             is LifeChangedEvent -> when (event.reason) {
                 LifeChangeReason.LIFE_GAIN -> LIFE_GAIN_LIST
@@ -438,12 +471,17 @@ class TriggerIndex(
             is GiftGivenEvent -> GIFT_GIVEN_LIST
             is com.wingedsheep.engine.core.TransformedEvent -> TRANSFORM_LIST
             is com.wingedsheep.engine.core.CommitCrimeEvent -> COMMIT_CRIME_LIST
+            is com.wingedsheep.engine.core.PlayerActionTakenEvent -> if (event.randomChoice) CHOOSE_TARGETS_LIST else emptyList()
             is com.wingedsheep.engine.core.TargetsChosenEvent -> CHOOSE_TARGETS_LIST
             is CardsDiscardedEvent -> DISCARD_LIST
             is com.wingedsheep.engine.core.CardsMilledEvent -> MILLED_LIST
             is com.wingedsheep.engine.core.RingTemptedEvent -> RING_TEMPTED_LIST
+            is com.wingedsheep.engine.core.VotingFinishedEvent -> VOTING_FINISHED_LIST
             is com.wingedsheep.engine.core.VenturedIntoDungeonEvent -> VENTURED_LIST
             is com.wingedsheep.engine.core.DungeonCompletedEvent -> DUNGEON_COMPLETED_LIST
+            is com.wingedsheep.engine.core.VariantDeckEvent ->
+                if (event.kind == com.wingedsheep.sdk.scripting.VariantEventKind.ROLL) VARIANT_DECK_LIST + DIE_ROLLED_LIST
+                else VARIANT_DECK_LIST
             is com.wingedsheep.engine.core.InitiativeTakenEvent -> DESIGNATION_TAKEN_LIST
             is com.wingedsheep.engine.core.MonarchChangedEvent -> DESIGNATION_TAKEN_LIST
             is com.wingedsheep.engine.core.ClashedEvent -> CLASHED_LIST
@@ -463,9 +501,11 @@ class TriggerIndex(
             is com.wingedsheep.engine.core.PermanentConnivedEvent -> CONNIVED_LIST
             is com.wingedsheep.engine.core.CreatureFoughtEvent -> FOUGHT_LIST
             is com.wingedsheep.engine.core.ExploitedEvent -> EXPLOITED_LIST
+            is com.wingedsheep.engine.core.CoinFlipEvent -> COIN_FLIPPED_LIST
             is com.wingedsheep.engine.core.DieRolledEvent -> DIE_ROLLED_LIST
             is com.wingedsheep.engine.core.DiceRolledEvent -> DIE_ROLLED_LIST
             is com.wingedsheep.engine.core.TrainedEvent -> TRAINED_LIST
+            is com.wingedsheep.engine.core.KeywordCostPaidEvent -> KEYWORD_COST_PAID_LIST
             is com.wingedsheep.engine.core.EvolvedEvent -> EVOLVED_LIST
             is com.wingedsheep.engine.core.EnlistedEvent -> ENLISTED_LIST
             is com.wingedsheep.engine.core.ExertedEvent -> EXERTED_LIST
@@ -487,24 +527,22 @@ class TriggerIndex(
 
             // Read by a dedicated pass in TriggerDetector rather than the per-event loop:
             // sacrifice batches, control changes, plotting, door unlocks and step boundaries
-            // (StepEvent triggers). DamagePreventedEvent and CardPlayedFromPermissionEvent match
-            // only the delayed trigger whose link id they echo back.
+            // (StepEvent triggers). CardPlayedFromPermissionEvent matches its linked delayed trigger.
             is PermanentsSacrificedEvent,
             is ControlChangedEvent,
             is com.wingedsheep.engine.core.CardPlottedEvent,
             is com.wingedsheep.engine.core.DoorUnlockedEvent,
             is com.wingedsheep.engine.core.StepChangedEvent,
-            is com.wingedsheep.engine.core.DamagePreventedEvent,
             is com.wingedsheep.engine.core.CardPlayedFromPermissionEvent -> emptyList()
 
             // No trigger watches these today. A new "whenever …" pattern over one of them needs a
             // TriggerCategory here and a branch in TriggerMatcher.
             is com.wingedsheep.engine.core.PlayerActionPermissionsChangedEvent,
-            is com.wingedsheep.engine.core.PlayerActionTakenEvent,
             is com.wingedsheep.engine.core.CompanionPutIntoHandEvent,
             is com.wingedsheep.engine.core.StaticEffectIgnoredEvent,
             is com.wingedsheep.engine.core.DelayedTriggerStoppedEvent,
             is com.wingedsheep.engine.core.OwnershipChangedEvent,
+            is com.wingedsheep.engine.core.TurnOrderReversedEvent,
             is com.wingedsheep.engine.core.TurnEndedByEffectEvent,
             is com.wingedsheep.engine.core.GameRestartedEvent,
             is com.wingedsheep.engine.core.SubgameStartedEvent,
@@ -514,16 +552,15 @@ class TriggerIndex(
             is com.wingedsheep.engine.core.TriggersOrderedAutomaticallyEvent,
             is com.wingedsheep.engine.core.AbilityCounteredEvent,
             is com.wingedsheep.engine.core.AbilityFizzledEvent,
-            is com.wingedsheep.engine.core.AbilityResolvedEvent,
             is com.wingedsheep.engine.core.AttackerOrderDeclaredEvent,
             is com.wingedsheep.engine.core.RemovedFromCombatEvent,
+            is com.wingedsheep.engine.core.AttackDefenderChangedEvent,
             is com.wingedsheep.engine.core.BlockerOrderDeclaredEvent,
             is com.wingedsheep.engine.core.CardExiledWithMadnessEvent,
             is com.wingedsheep.engine.core.CardRevealedForMiracleEvent,
             is com.wingedsheep.engine.core.CardsRevealedEvent,
             is com.wingedsheep.engine.core.CitysBlessingGainedEvent,
             is com.wingedsheep.engine.core.ClassLevelChangedEvent,
-            is com.wingedsheep.engine.core.CoinFlipEvent,
             is com.wingedsheep.engine.core.CardFlippedOntoBattlefieldEvent,
             is com.wingedsheep.engine.core.CreatureDestroyedEvent,
             is com.wingedsheep.engine.core.CreatureGoadedEvent,
@@ -556,6 +593,7 @@ class TriggerIndex(
             is com.wingedsheep.engine.core.ManaPoolChangedEvent,
             is com.wingedsheep.engine.core.StaticAbilityGrantedEvent,
             is com.wingedsheep.engine.core.CopiableCharacteristicsChangedEvent,
+            is com.wingedsheep.engine.core.SpellXChangedEvent,
             is com.wingedsheep.engine.core.CopiableTriggeredAbilityAddedEvent,
             is com.wingedsheep.engine.core.DamagePreventionShieldCreatedEvent,
             is com.wingedsheep.engine.core.BlockerDeclarationPolicyChangedEvent,
@@ -564,7 +602,6 @@ class TriggerIndex(
             is com.wingedsheep.engine.core.MaximumHandSizeReducedEvent,
             is com.wingedsheep.engine.core.MaximumHandSizeRemovedEvent,
             is com.wingedsheep.engine.core.PhaseChangedEvent,
-            is com.wingedsheep.engine.core.PhasedOutEvent,
             is com.wingedsheep.engine.core.PlayerLeftGameEvent,
             is com.wingedsheep.engine.core.PriorityChangedEvent,
             is com.wingedsheep.engine.core.ReflexiveAbilityTriggeredEvent,
@@ -591,6 +628,7 @@ class TriggerIndex(
         private val ATTACKERS_DECLARED_LIST = listOf(TriggerCategory.ATTACKERS_DECLARED)
         private val BLOCKERS_DECLARED_LIST = listOf(TriggerCategory.BLOCKERS_DECLARED)
         private val DAMAGE_RECEIVED_LIST = listOf(TriggerCategory.DAMAGE_RECEIVED)
+        private val DAMAGE_PREVENTED_LIST = listOf(TriggerCategory.DAMAGE_PREVENTED)
         private val SPELL_CAST_AND_ABILITY_LIST = listOf(TriggerCategory.SPELL_CAST, TriggerCategory.SPELL_OR_ABILITY)
         private val SPELL_COPIED_LIST = listOf(TriggerCategory.SPELL_COPIED)
         private val LAND_PLAYED_LIST = listOf(TriggerCategory.LAND_PLAYED)
@@ -598,6 +636,7 @@ class TriggerIndex(
         private val CARD_CYCLED_LIST = listOf(TriggerCategory.CARD_CYCLED)
         private val TAPPED_LIST = listOf(TriggerCategory.TAPPED)
         private val UNTAPPED_LIST = listOf(TriggerCategory.UNTAPPED)
+        private val PHASES_OUT_LIST = listOf(TriggerCategory.PHASES_OUT)
         private val PHASES_IN_LIST = listOf(TriggerCategory.PHASES_IN)
         private val LIFE_GAIN_LIST = listOf(TriggerCategory.LIFE_GAIN)
         private val LIFE_LOSS_LIST = listOf(TriggerCategory.LIFE_LOSS)
@@ -613,8 +652,10 @@ class TriggerIndex(
         private val DISCARD_LIST = listOf(TriggerCategory.DISCARD)
         private val MILLED_LIST = listOf(TriggerCategory.MILLED)
         private val RING_TEMPTED_LIST = listOf(TriggerCategory.RING_TEMPTED)
+        private val VOTING_FINISHED_LIST = listOf(TriggerCategory.VOTING_FINISHED)
         private val VENTURED_LIST = listOf(TriggerCategory.VENTURED)
         private val DUNGEON_COMPLETED_LIST = listOf(TriggerCategory.DUNGEON_COMPLETED)
+        private val VARIANT_DECK_LIST = listOf(TriggerCategory.VARIANT_DECK)
         private val DESIGNATION_TAKEN_LIST = listOf(TriggerCategory.DESIGNATION_TAKEN)
         private val CLASHED_LIST = listOf(TriggerCategory.CLASHED)
         private val SCRIED_LIST = listOf(TriggerCategory.SCRIED)
@@ -634,8 +675,10 @@ class TriggerIndex(
         private val CONNIVED_LIST = listOf(TriggerCategory.CONNIVED)
         private val FOUGHT_LIST = listOf(TriggerCategory.FOUGHT)
         private val EXPLOITED_LIST = listOf(TriggerCategory.EXPLOITED)
+        private val COIN_FLIPPED_LIST = listOf(TriggerCategory.COIN_FLIPPED)
         private val DIE_ROLLED_LIST = listOf(TriggerCategory.DIE_ROLLED)
         private val TRAINED_LIST = listOf(TriggerCategory.TRAINED)
+        private val KEYWORD_COST_PAID_LIST = listOf(TriggerCategory.KEYWORD_COST_PAID)
         private val EVOLVED_LIST = listOf(TriggerCategory.EVOLVED)
         private val ENLISTED_LIST = listOf(TriggerCategory.ENLISTED)
         private val EXERTED_LIST = listOf(TriggerCategory.EXERTED)

@@ -2096,38 +2096,26 @@
     "typeLine": "Enchantment — Aura",
     "oracleText": "Enchant creature\nWhenever enchanted creature attacks or blocks, its controller loses 3 life.",
     "script": {
-        "staticAbilities": [
+        "triggeredAbilities": [
             {
-                "type": "GrantTriggeredAbility",
-                "ability": {
-                    "id": "Contaminated Bond:1",
-                    "trigger": "AttackEvent",
-                    "effect": {
-                        "type": "LoseLife",
-                        "amount": {
-                            "type": "Fixed",
-                            "amount": 3
-                        },
-                        "target": "Controller"
+                "id": "Contaminated Bond:1",
+                "trigger": {
+                    "type": "AnyOfEvents",
+                    "events": [
+                        "AttackEvent",
+                        "BlockEvent"
+                    ]
+                },
+                "binding": "ATTACHED",
+                "effect": {
+                    "type": "LoseLife",
+                    "amount": {
+                        "type": "Fixed",
+                        "amount": 3
                     },
-                    "descriptionOverride": "Whenever this creature attacks, its controller loses 3 life."
-                }
-            },
-            {
-                "type": "GrantTriggeredAbility",
-                "ability": {
-                    "id": "Contaminated Bond:2",
-                    "trigger": "BlockEvent",
-                    "effect": {
-                        "type": "LoseLife",
-                        "amount": {
-                            "type": "Fixed",
-                            "amount": 3
-                        },
-                        "target": "Controller"
-                    },
-                    "descriptionOverride": "Whenever this creature blocks, its controller loses 3 life."
-                }
+                    "target": "ControllerOfTriggeringEntity"
+                },
+                "descriptionOverride": "Whenever enchanted creature attacks or blocks, its controller loses 3 life."
             }
         ],
         "auraTarget": {
@@ -2487,6 +2475,35 @@
     "typeLine": "Artifact — Equipment",
     "oracleText": "Whenever equipped creature blocks or becomes blocked by a creature, destroy both creatures.\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)",
     "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Dead-Iron Sledge:1",
+                "trigger": {
+                    "type": "BlocksOrBecomesBlockedByEvent",
+                    "partnerFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ]
+                    }
+                },
+                "binding": "ATTACHED",
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "MoveCollection",
+                            "from": "trigger.captured",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Destroy"
+                        }
+                    ]
+                },
+                "descriptionOverride": "Whenever equipped creature blocks or becomes blocked by a creature, destroy both creatures."
+            }
+        ],
         "activatedAbilities": [
             {
                 "id": "Dead-Iron Sledge:2",
@@ -2515,40 +2532,6 @@
                 ],
                 "timing": "SorcerySpeed",
                 "isEquipAbility": true
-            }
-        ],
-        "staticAbilities": [
-            {
-                "type": "GrantTriggeredAbility",
-                "ability": {
-                    "id": "Dead-Iron Sledge:1",
-                    "trigger": {
-                        "type": "BlocksOrBecomesBlockedByEvent",
-                        "partnerFilter": {
-                            "cardPredicates": [
-                                "IsCreature"
-                            ]
-                        }
-                    },
-                    "effect": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "MoveToZone",
-                                "target": "Self",
-                                "destination": "Graveyard",
-                                "byDestruction": true
-                            },
-                            {
-                                "type": "MoveToZone",
-                                "target": "TriggeringEntity",
-                                "destination": "Graveyard",
-                                "byDestruction": true
-                            }
-                        ]
-                    },
-                    "descriptionOverride": "Whenever this creature blocks or becomes blocked by a creature, destroy both creatures."
-                }
             }
         ]
     },
@@ -3326,12 +3309,12 @@
                     "scope": "AttachedTo"
                 },
                 "powerBonus": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Hand"
                 },
                 "toughnessBonus": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Hand"
                 }
@@ -3398,7 +3381,8 @@
                         }
                     ],
                     "controllerPredicate": "ControlledByAny"
-                }
+                },
+                "recipient": "PERMANENT_CONTROLLER"
             }
         ]
     },
@@ -7681,43 +7665,48 @@
     "script": {
         "staticAbilities": [
             {
-                "type": "GrantCardType",
-                "cardType": "CREATURE",
-                "filter": {
-                    "baseFilter": {
-                        "cardPredicates": [
-                            "IsArtifact",
-                            {
-                                "type": "Not",
-                                "predicate": "IsCreature"
+                "type": "CompositeStaticAbility",
+                "abilities": [
+                    {
+                        "type": "GrantCardType",
+                        "cardType": "CREATURE",
+                        "filter": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsArtifact",
+                                    {
+                                        "type": "Not",
+                                        "predicate": "IsCreature"
+                                    }
+                                ]
                             }
-                        ]
-                    }
-                }
-            },
-            {
-                "type": "SetBasePowerToughnessDynamicStatic",
-                "power": {
-                    "type": "EntityProperty",
-                    "entity": "AffectedEntity",
-                    "numericProperty": "ManaValue"
-                },
-                "toughness": {
-                    "type": "EntityProperty",
-                    "entity": "AffectedEntity",
-                    "numericProperty": "ManaValue"
-                },
-                "filter": {
-                    "baseFilter": {
-                        "cardPredicates": [
-                            "IsArtifact",
-                            {
-                                "type": "Not",
-                                "predicate": "IsCreature"
+                        }
+                    },
+                    {
+                        "type": "SetBasePowerToughnessDynamicStatic",
+                        "power": {
+                            "type": "EntityProperty",
+                            "entity": "AffectedEntity",
+                            "numericProperty": "ManaValue"
+                        },
+                        "toughness": {
+                            "type": "EntityProperty",
+                            "entity": "AffectedEntity",
+                            "numericProperty": "ManaValue"
+                        },
+                        "filter": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsArtifact",
+                                    {
+                                        "type": "Not",
+                                        "predicate": "IsCreature"
+                                    }
+                                ]
                             }
-                        ]
+                        }
                     }
-                }
+                ]
             }
         ]
     },
@@ -9642,20 +9631,22 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsNonland",
-                                        "IsPermanent"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": {
-                                                "type": "HasCounter",
-                                                "counterType": "FATE"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsNonland",
+                                            "IsPermanent"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": {
+                                                    "type": "HasCounter",
+                                                    "counterType": "FATE"
+                                                }
                                             }
-                                        }
-                                    ]
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -10414,12 +10405,12 @@
                         ],
                         "imageUri": "https://cards.scryfall.io/normal/front/c/6/c6df5992-9c1c-407d-9602-a6c659342a15.jpg?1783927202",
                         "dynamicPower": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         },
                         "dynamicToughness": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -10835,13 +10826,30 @@
                 },
                 "binding": "ANY",
                 "effect": {
-                    "type": "AddCounters",
-                    "counterType": "FLOOD",
-                    "count": 1,
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "t0"
-                    }
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "AddCounters",
+                            "counterType": "FLOOD",
+                            "count": 1,
+                            "target": {
+                                "type": "BoundVariable",
+                                "name": "t0"
+                            }
+                        },
+                        {
+                            "type": "SetLandType",
+                            "landType": "Island",
+                            "target": {
+                                "type": "BoundVariable",
+                                "name": "t0"
+                            },
+                            "duration": {
+                                "type": "WhileAffectedHasCounter",
+                                "counterType": "FLOOD"
+                            }
+                        }
+                    ]
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -10860,7 +10868,7 @@
                     "id": "t0",
                     "chooser": "TriggeringPlayer"
                 },
-                "descriptionOverride": "At the beginning of each player's upkeep, that player puts a flood counter on target non-Island land they control of their choice."
+                "descriptionOverride": "At the beginning of each player's upkeep, that player puts a flood counter on target non-Island land they control of their choice. That land is an Island for as long as it has a flood counter on it."
             },
             {
                 "id": "Quicksilver Fountain:2",
@@ -10906,13 +10914,6 @@
                     }
                 },
                 "descriptionOverride": "At the beginning of each end step, if all lands on the battlefield are Islands, remove all flood counters from them."
-            }
-        ],
-        "staticAbilities": [
-            {
-                "type": "AddLandTypeByCounter",
-                "landType": "Island",
-                "counterType": "FLOOD"
             }
         ]
     },
@@ -11080,15 +11081,17 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        "IsNonartifact",
-                                        {
-                                            "type": "NotColor",
-                                            "color": "BLACK"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            "IsNonartifact",
+                                            {
+                                                "type": "NotColor",
+                                                "color": "BLACK"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -11105,7 +11108,12 @@
                         }
                     ]
                 },
-                "interveningIf": "WasCastFromHand",
+                "interveningIf": {
+                    "type": "WasCast",
+                    "zone": "Hand",
+                    "caster": "You",
+                    "zoneOwner": "You"
+                },
                 "descriptionOverride": "When this creature enters, if you cast it from your hand, destroy all nonartifact, nonblack creatures. They can't be regenerated."
             }
         ]
@@ -11347,19 +11355,17 @@
                 "effect": {
                     "type": "Gated",
                     "gate": {
-                        "type": "Gate.WhenCondition",
-                        "condition": {
-                            "type": "Exists",
-                            "player": "You",
-                            "zone": "Battlefield",
+                        "type": "Gate.DoAction",
+                        "action": {
+                            "type": "Sacrifice",
                             "filter": "artifact",
-                            "excludeSelf": true
-                        }
+                            "excludeSource": true
+                        },
+                        "successCriterion": "SuccessCriterion.PermanentsSacrificed"
                     },
                     "then": {
-                        "type": "Sacrifice",
-                        "filter": "artifact",
-                        "excludeSource": true
+                        "type": "Composite",
+                        "effects": []
                     },
                     "otherwise": {
                         "type": "Composite",
@@ -11381,7 +11387,8 @@
                             }
                         ]
                     }
-                }
+                },
+                "descriptionOverride": "At the beginning of your upkeep, sacrifice another artifact. If you can't, tap this creature and you lose 4 life."
             }
         ]
     },
@@ -12004,6 +12011,7 @@
                 "replacementEffect": {
                     "type": "Composite",
                     "effects": [
+                        "ChooseOpponentForSource",
                         {
                             "type": "GatherCards",
                             "source": {
@@ -12012,13 +12020,13 @@
                                     "type": "Fixed",
                                     "amount": 1
                                 },
-                                "player": "AnOpponent"
+                                "player": "ChosenOpponent"
                             },
-                            "storeAs": "gathered0"
+                            "storeAs": "gathered1"
                         },
                         {
                             "type": "MoveCollection",
-                            "from": "gathered0",
+                            "from": "gathered1",
                             "destination": {
                                 "type": "ToZone",
                                 "zone": "Exile"
@@ -12028,7 +12036,7 @@
                         },
                         {
                             "type": "GrantMayPlayFromExile",
-                            "from": "gathered0",
+                            "from": "gathered1",
                             "expiry": {
                                 "type": "WhileSourceOnBattlefield",
                                 "sourceDescription": "this enchantment"
@@ -12695,7 +12703,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "creature pow<=2"
+                                    "group": {
+                                        "baseFilter": "creature pow<=2"
+                                    }
                                 },
                                 "storeAs": "destroyAll_gathered"
                             },
@@ -12720,7 +12730,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "creature pow>=3"
+                                    "group": {
+                                        "baseFilter": "creature pow>=3"
+                                    }
                                 },
                                 "storeAs": "destroyAll_gathered"
                             },
@@ -14749,7 +14761,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "enchantment"
+                        "group": {
+                            "baseFilter": "enchantment"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -16918,16 +16932,18 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsPermanent"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsSource"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsPermanent"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsSource"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"

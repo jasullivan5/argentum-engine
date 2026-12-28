@@ -1,11 +1,13 @@
 package com.wingedsheep.sdk.scripting.conditions
 
 import com.wingedsheep.sdk.core.Color
+import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.scripting.references.Player
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -42,32 +44,6 @@ data class YouControlMostOfChosenType(val chosenValueKey: String = "chosenCreatu
 }
 
 /**
- * Condition: "If enchanted creature is a [subtype]"
- * Used by auras like Lavamancer's Skill that have different effects based on
- * the creature type of the enchanted creature.
- */
-@SerialName("EnchantedCreatureHasSubtype")
-@Serializable
-data class EnchantedCreatureHasSubtype(val subtype: Subtype) : Condition {
-    override val description: String = "if enchanted creature is a ${subtype.value}"
-    override fun applyTextReplacement(replacer: TextReplacer): Condition {
-        val new = replacer.replaceSubtype(subtype)
-        return if (new == subtype) this else EnchantedCreatureHasSubtype(new)
-    }
-}
-
-/**
- * Condition: "If enchanted creature is legendary"
- * Used by auras whose continuous effects apply only while the enchanted creature
- * has the legendary supertype.
- */
-@SerialName("EnchantedCreatureIsLegendary")
-@Serializable
-data object EnchantedCreatureIsLegendary : Condition {
-    override val description: String = "if enchanted creature is legendary"
-}
-
-/**
  * Condition: "if it was historic" (legendary, artifact, or Saga).
  * Checks the triggering entity's card definition for the historic quality.
  * Used for Curator's Ward's "if it was historic" intervening-if condition.
@@ -79,28 +55,45 @@ data object TriggeringEntityWasHistoric : Condition {
 }
 
 /**
- * Condition: "if you cast it" referring to the *triggering* entity (not the ability's source).
- * True when the entering permanent that triggered the ability was cast — i.e. it carries a
- * cast-origin marker — and false when it was put onto the battlefield by another effect (token,
- * reanimation, "put onto the battlefield"). This is the sibling of
- * [com.wingedsheep.sdk.scripting.conditions.WasCast] for "whenever a creature you control enters,
- * if you cast it" triggers, where the source is a separate permanent and the cast subject is the
- * entering creature (e.g. The Sibsig Ceremony).
+ * Condition: "if it was cast" / "if you cast it" about the *triggering* entity (not the ability's
+ * source). True when the entering permanent that triggered the ability resolved from a cast spell,
+ * and false when it was put onto the battlefield by another effect (token, reanimation, "put onto
+ * the battlefield", a copy of a permanent spell). The sibling of
+ * [com.wingedsheep.sdk.scripting.conditions.WasCast] for "whenever a creature enters, if …"
+ * triggers, where the source is a separate permanent.
  *
- * [zone] narrows it to a cast from one zone — `Zone.HAND` reads "if you cast it from your hand",
- * the triggering-entity sibling of [com.wingedsheep.sdk.scripting.conditions.WasCastFromHand].
- * Negated, that is Chainer, Nightmare Adept's "if you didn't cast it from your hand", which holds
- * for a creature cast from another zone *and* for one that wasn't cast at all. Null (the default)
- * accepts a cast from any zone. The engine records a cast origin for hand, graveyard, library and
- * exile; any other zone never matches.
+ * [caster] narrows it to a cast by one player: [Player.You] is the printed "if **you** cast it"
+ * (The Sibsig Ceremony, Wild Pair). It names who cast the spell, which a control change on the
+ * stack doesn't alter. Null (the default) accepts anyone's cast, so negated it is "if it wasn't
+ * cast" (Preston, the Vanisher).
+ *
+ * [zone] narrows it to a cast from one zone and [zoneOwner] to that player's own: `Zone.HAND` with
+ * [Player.You] for both reads "if you cast it from your hand", which a card cast from an
+ * opponent's hand (Sen Triplets) doesn't satisfy. Negated, that is Chainer, Nightmare Adept's "if
+ * you didn't cast it from your hand", which holds for a creature cast from another zone, cast by
+ * someone else, *and* not cast at all. The axes mean what they do on
+ * [com.wingedsheep.sdk.scripting.conditions.WasCast].
+ *
+ * Rechecked on resolution it reads last-known information if the permanent has left.
  */
 @SerialName("TriggeringEntityWasCast")
 @Serializable
-data class TriggeringEntityWasCast(val zone: Zone? = null) : Condition {
-    override val description: String = when (zone) {
-        null -> "if you cast it"
-        Zone.HAND -> "if you cast it from your hand"
-        else -> "if you cast it from ${zone.displayName}"
+data class TriggeringEntityWasCast(
+    val zone: Zone? = null,
+    val caster: Player? = null,
+    val zoneOwner: Player? = null,
+    /** Require payment of this keyword's alternative cost, whether printed or granted. */
+    val castUsing: Keyword? = null
+) : Condition {
+    init {
+        require(castUsing == null || castUsing in setOf(Keyword.EMERGE, Keyword.DASH, Keyword.BLITZ))
+        require(zoneOwner == null || zone?.hasOwner == true) { "zoneOwner needs a zone each player has their own of" }
+    }
+
+    override val description: String = when {
+        castUsing == Keyword.EMERGE && zone == null && caster == null -> "if it emerged"
+        else -> "if " + describeCast("it", zone, caster, zoneOwner) +
+            (castUsing?.let { " using ${it.displayName.lowercase()}" } ?: "")
     }
 }
 
@@ -271,6 +264,16 @@ data object TriggeringSpellHasSingleTarget : Condition {
 }
 
 /**
+ * "When you do", for a source whose own once-each-turn permission lets you play a card: the triggering
+ * card is the one just played with that permission, not one played some other way (The Fourth Doctor).
+ */
+@SerialName("TriggeringCardPlayedWithSourcePermission")
+@Serializable
+data object TriggeringCardPlayedWithSourcePermission : Condition {
+    override val description: String = "if you played it this way"
+}
+
+/**
  * Condition: "if [target] is a player".
  *
  * True when the context target at [targetIndex] is a player (rather than a permanent, spell, or
@@ -413,7 +416,29 @@ data class TargetSharesMostCommonColor(
  */
 @SerialName("ColorIsMostCommon")
 @Serializable
-data class ColorIsMostCommon(val color: Color) : Condition {
-    override val description: String =
-        "as long as ${color.displayName.lowercase()} is the most common color among all permanents, or is tied for most common"
+data class ColorIsMostCommon(
+    /** Null means the color chosen as this permanent entered. */
+    val color: Color? = null,
+    val player: Player = Player.Each,
+    val filter: GameObjectFilter = GameObjectFilter.Permanent,
+    val includeTies: Boolean = true,
+    /**
+     * The text prints no word for [color], as "the most common color" asked about color by color
+     * (Heroic Defiance), so a text change leaves it (CR 612.2).
+     */
+    val fixedColor: Boolean = false
+) : Condition {
+    override val description: String = buildString {
+        append("as long as ${color?.displayName?.lowercase() ?: "the chosen color"} is the most common color")
+        if (includeTies) append(", or is tied for most common,")
+        append(" among ${filter.description}")
+        if (player != Player.Each) append(" controlled by ${player.description}")
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Condition {
+        val newFilter = filter.applyTextReplacement(replacer)
+        val newColor = if (fixedColor) color else color?.let(replacer::replaceColor)
+        return if (newFilter === filter && newColor == color) this
+        else copy(filter = newFilter, color = newColor)
+    }
 }

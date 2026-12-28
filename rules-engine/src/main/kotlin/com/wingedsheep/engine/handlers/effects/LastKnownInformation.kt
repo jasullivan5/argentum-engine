@@ -1,8 +1,14 @@
 package com.wingedsheep.engine.handlers.effects
 
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.state.ComponentContainer
+import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.battlefield.BattlefieldEntryTimestampComponent
+import com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent
+import com.wingedsheep.engine.state.components.identity.copiableContainer
 import com.wingedsheep.engine.state.components.stack.EntitySnapshot
 import com.wingedsheep.engine.state.components.stack.snapshotFor
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 
@@ -60,6 +66,8 @@ fun lkiPolicyFor(reference: EffectTarget.SingleEntity): LkiPolicy = when (refere
     // Never on the battlefield either, but its read is the in-hand capture — its live object may
     // since have been cast or discarded (Titan's Presence's ruling: "as it last existed in your hand").
     is EffectTarget.RevealedAsCost,
+    // Likewise: "that card" is the card the cost moved, wherever it has gone since.
+    is EffectTarget.PutIntoGraveyardAsCost,
     -> LkiPolicy.LIVE_THEN_LKI
 
     // A loop's current object is read live — unless this very resolution moved it off the
@@ -95,6 +103,9 @@ fun lkiPolicyFor(reference: EffectTarget.SingleEntity): LkiPolicy = when (refere
     is EffectTarget.DiscardedAsCost,
     // The spell or ability that did the targeting is a stack object, never a permanent.
     EffectTarget.TargetingSource,
+    // The source of an ability on the stack is read where it is now: a source that left the
+    // battlefield names nothing ("if a permanent's ability is countered this way").
+    is EffectTarget.SourceOfAbility,
     // The damage source is read where it is now; a departed one is simply gone (no snapshot taken).
     EffectTarget.DamageSource,
     EffectTarget.DamageRecipient,
@@ -114,6 +125,7 @@ fun EffectContext.lkiSnapshotFor(reference: EffectTarget.SingleEntity, entityId:
         is EffectTarget.TappedAsCost -> tappedEntitySnapshots.snapshotFor(entityId)
         is EffectTarget.ExiledAsCost -> exiledAsCostSnapshots.snapshotFor(entityId)
         is EffectTarget.RevealedAsCost -> revealedAsCostSnapshots.snapshotFor(entityId)
+        is EffectTarget.PutIntoGraveyardAsCost -> putIntoGraveyardAsCostSnapshots.snapshotFor(entityId)
         is EffectTarget.PipelineTarget -> chosenEntitySnapshots.snapshotFor(entityId)
         EffectTarget.TriggeringEntity -> triggerContext?.triggeringLastKnownSnapshot?.takeIf { it.entityId == entityId }
         EffectTarget.Self -> lastKnownSourceSnapshot?.takeIf { it.entityId == entityId }
@@ -127,9 +139,60 @@ fun EffectContext.lkiSnapshotFor(reference: EffectTarget.SingleEntity, entityId:
     }
 
 /**
+ * The snapshot a value read of [reference], resolved to [entityId], takes instead of the live object — null
+ * when it reads the live object, or when nothing was captured and only base characteristics are left. One
+ * rule for every characteristic read off a reference (CR 113.7a / 603.10 / 608.2h), per [lkiPolicyFor].
+ */
+fun EffectContext.lastKnownRead(
+    reference: EffectTarget.SingleEntity, entityId: EntityId, state: GameState,
+): EntitySnapshot? {
+    val policy = lkiPolicyFor(reference)
+    if (policy == LkiPolicy.LIVE_ONLY) return null
+    val staleSource = reference == EffectTarget.Self &&
+        if (objectReferences.captured) {
+            !objectReferences.isCurrent(objectReferences.source, state)
+        } else {
+            sourceBattlefieldTimestamp != null && sourceBattlefieldTimestamp !=
+                state.getEntity(entityId)?.get<BattlefieldEntryTimestampComponent>()?.timestamp
+        }
+    val captured = lkiSnapshotFor(reference, entityId)
+    val onBattlefield = entityId in state.getBattlefield()
+    // A loop's object back on the battlefield is the new object the loop is visiting (it was returned by
+    // this resolution) — read it live, never its old capture. That goes for LIVE_THEN_OWN_MOVE_LKI as a
+    // whole, which also takes only the capture of this resolution's own move: a card that left the
+    // battlefield some other time is a new object.
+    if (policy == LkiPolicy.LIVE_THEN_OWN_MOVE_LKI) return captured.takeIf { !onBattlefield }
+    // A triggered ability that functions only off the battlefield (CR 113.6b — one an exiled card gained
+    // there, Cosima, God of the Voyage) reads its source where it is: the card's battlefield-exit snapshot
+    // describes an earlier object.
+    val sourceLiveOffBattlefield = reference == EffectTarget.Self && !staleSource &&
+        resolvingTriggeredAbility?.activeZones?.let { Zone.BATTLEFIELD !in it } == true
+    val capturedObjectLeft = captured?.objectRef?.let { !state.isCurrentObject(it) } == true
+    if (sourceLiveOffBattlefield || (onBattlefield && !staleSource && !capturedObjectLeft)) return null
+    // A reference-specific capture (the cost-paid snapshot) wins; otherwise the departed object's own
+    // battlefield-exit snapshot, which the entity carries until its next zone change — Archfiend of the
+    // Dross killed with its upkeep trigger on the stack counts the oil counters it left with (ruling
+    // 2023-02-04).
+    return captured ?: state.getEntity(entityId)?.get<LastKnownPermanentComponent>()?.snapshot
+}
+
+/**
  * The source as it last existed on the battlefield: the snapshot stamped on its ability when it
  * left, or — for an ability its own departure triggered — the one the trigger carries.
  */
 fun EffectContext.departedSourceSnapshot(): EntitySnapshot? =
     lastKnownSourceSnapshot?.takeIf { it.entityId == sourceId }
         ?: triggerContext?.triggeringLastKnownSnapshot?.takeIf { it.entityId == sourceId }
+
+/**
+ * The copiable values of the ability's source as it last existed on the battlefield (CR 608.2h,
+ * CR 707.2), once it is no longer that permanent: what "a token that's a copy of it" names, for an
+ * ability the source's own departure triggered (Chronozoa) as for one it left behind on the stack.
+ * A source that died as a copy is copied as what it was copying, and a token that has ceased to
+ * exist (CR 704.5d) is still copied. Null while the source is still there, or when it never was a
+ * permanent (a card copying itself from a graveyard): those read the live object.
+ */
+fun EffectContext.departedSourceCopiableContainer(state: GameState): ComponentContainer? =
+    departedSourceSnapshot()
+        ?.takeIf { sourceReferenceLost || sourceId !in state.getBattlefield() }
+        ?.copiableContainer()

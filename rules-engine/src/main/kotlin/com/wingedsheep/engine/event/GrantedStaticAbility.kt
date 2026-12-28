@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.event
 
+import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.StaticAbility
@@ -36,8 +38,12 @@ import kotlinx.serialization.Serializable
  *   attack, keyword grants, P/T changes, ...) into continuous effects sourced from the holder, at
  *   this timestamp — the later of the holder's and the grant's (CR 613.7a). Null for records that
  *   only mirror statics already baked into the holder's `ContinuousEffectSourceComponent` (a
- *   token's own statics), which must not be applied a second time, and for player- or
- *   graveyard-anchored grants, which have no battlefield object to project onto.
+ *   token's own statics), which must not be applied a second time, and for
+ *   player-anchored grants, which have no object to project onto. A graveyard card's grant carries
+ *   the grant's own timestamp, which is not projected but decides whether the grant outlived
+ *   "Cards in graveyards lose all abilities" (CR 613.7).
+ * @property isAbility False when the effect only states a quality of the permanent ("target creature
+ *   can't be blocked this turn"): no ability it has, so it still has no abilities (CR 113.12).
  */
 @Serializable
 data class GrantedStaticAbility(
@@ -46,5 +52,23 @@ data class GrantedStaticAbility(
     val duration: Duration,
     val sourceId: EntityId? = null,
     val controllerId: EntityId? = null,
-    val layerTimestamp: Long? = null
-)
+    val layerTimestamp: Long? = null,
+    val isAbility: Boolean = true,
+    /** Turn floor for a grant waiting for the affected player's next turn. */
+    val startsAfterTurn: Int? = null,
+    /** For [Duration.WhileControlledByController]: the player whose control of [entityId] keeps the grant alive. */
+    val whileControlledBy: EntityId? = null,
+    /** A player grant that ends the first time this card leaves the top of their library. */
+    val whileLibraryTop: EntityId? = null
+) {
+    /**
+     * This grant as [state] has it: a permanent's own ability kept here (one with no [layerTimestamp], a
+     * token's) with the permanent's text changes, any other as it was given (CR 612.3, 612.4).
+     */
+    fun asItReads(state: GameState): GrantedStaticAbility {
+        if (layerTimestamp != null) return this
+        val text = TextChanges.of(state, entityId) ?: return this
+        val changed = ability.applyTextReplacement(text)
+        return if (changed === ability) this else copy(ability = changed)
+    }
+}

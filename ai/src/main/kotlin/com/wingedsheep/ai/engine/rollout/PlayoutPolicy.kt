@@ -82,11 +82,11 @@ class PlayoutPolicy(
         enumerate: () -> List<LegalAction>,
     ): Pair<GameAction, GameRng> {
         val forced = state.pendingDecision is com.wingedsheep.engine.core.PlayCardDecision
-        if (!forced && MeaningfulActionFilter.canAutoPassWithoutEnumerating(state, playerId)) {
+        if (!forced && MeaningfulActionFilter.canAutoPassWithoutEnumerating(state, playerId, cardRegistry)) {
             return PassPriority(playerId) to rng
         }
 
-        val legalActions = enumerate()
+        val legalActions = enumerate().let { if (forced) it else MeaningfulActionFilter.actionsForWindow(state, playerId, it) }
 
         // Combat declaration is never optional — the enumerator offers exactly one of these and the
         // engine will not move on until it is answered.
@@ -161,7 +161,7 @@ class PlayoutPolicy(
 
         var score = when (action.actionType) {
             "PlayLand" -> LAND_SCORE
-            "CastSpell", "CastWithKicker", "CastWithSplice", "CastWithSurge" -> BASE_CAST_SCORE
+            "CastSpell", "CastWithKicker", "CastWithSplice", "CastWithSurge", "CastWithProwl" -> BASE_CAST_SCORE
             else -> BASE_ACTIVATION_SCORE
         }
 

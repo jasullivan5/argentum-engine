@@ -27,7 +27,8 @@ import kotlin.reflect.KClass
  * Drives the "cast any number of spells from among them for free" loop **during resolution**.
  * One invocation = one loop iteration: it presents the controller a 0..1 [SelectCardsDecision]
  * over the cards in the collection that are still castable from where they were gathered — their
- * owner's exile, hand, graveyard or sideboard ("outside the game") — then pauses. The actual cast and
+ * owner's exile, hand, graveyard or sideboard ("outside the game"), or library when the effect says
+ * `fromLibrary` — then pauses. The actual cast and
  * the next iteration are run by `resumeCastAnyNumberFromCollection`
  * ([com.wingedsheep.engine.handlers.continuations.LibraryAndZoneContinuationResumer]), which
  * re-enters this effect over the remaining cards.
@@ -38,19 +39,11 @@ import kotlin.reflect.KClass
  * are ignored because the synthesized casts go through `CastSpellHandler.execute` directly
  * (the player-action `validate()` timing gate never runs), exactly like Cascade.
  *
- * A non-null `maxCasts` is the remaining budget for the "cast **up to N** spells from among
- * them" wording: an exhausted budget (`<= 0`) ends the loop before the decision is offered, and
- * the budget rides on the continuation so the resumer can re-enter with one fewer once a cast
- * actually initiates (a pick that can't be cast for want of a legal target doesn't spend one).
+ * Each iteration consumes the preceding single cast's result once. That result drives both
+ * limits and the optional "cast this way" record, including after a pause for targets or modes.
+ * An unsuccessful pick leaves the pool but spends nothing.
  *
- * A non-null `maxTotalManaValue` is the remaining budget for the "spells with total mana value N
- * or less" wording: only cards whose mana value fits are offered, and the resumer re-enters with
- * the cast card's mana value spent (again only once the cast actually initiates).
- *
- * With `playLands` ("play lands and cast spells from among them" — Gix, Yawgmoth Praetor) land
- * cards are offered too, but only while the controller could play one right now (their turn, a
- * land play left, no lock — asked of the land-play pipeline itself). Without it, land cards are
- * offered exactly as before: callers filter them out upstream.
+ * Lands are only offered with `playLands` and only when a land play is legal right now.
  *
  * With `storeCastTo` the loop keeps a running record of what it cast. Each iteration's single
  * cast publishes its card under a private per-iteration key ([lastCastKey]) only when the cast
@@ -63,6 +56,7 @@ import kotlin.reflect.KClass
 class CastAnyNumberFromCollectionWithoutPayingCostExecutor(
     private val playLandHandlerProvider: () -> PlayLandHandler,
     private val castSpellHandlerProvider: () -> CastSpellHandler,
+    private val amounts: com.wingedsheep.engine.handlers.DynamicAmountEvaluator,
 ) : EffectExecutor<CastAnyNumberFromCollectionWithoutPayingCostEffect> {
 
     override val effectType: KClass<CastAnyNumberFromCollectionWithoutPayingCostEffect> =
@@ -73,37 +67,37 @@ class CastAnyNumberFromCollectionWithoutPayingCostExecutor(
         effect: CastAnyNumberFromCollectionWithoutPayingCostEffect,
         context: EffectContext,
     ): EffectResult {
-        // The running "cast this way" record: what earlier iterations cast, plus the card the
-        // previous iteration's single cast just published (absent when that cast never initiated).
+        val collections = context.pipeline.storedCollections
+        val lastKey = lastCastKey(effect)
+        val lastCast = lastKey?.let { collections[it] }.orEmpty()
         val castSoFar = effect.storeCastTo?.let { key ->
-            val collections = context.pipeline.storedCollections
-            collections[castSoFarKey(key)].orEmpty() + collections[lastCastKey(key)].orEmpty()
+            collections[castSoFarKey(key)].orEmpty() + lastCast
         }
         val recorded = effect.storeCastTo?.let { key -> mapOf(key to castSoFar.orEmpty()) }.orEmpty()
         val done = EffectResult.success(state).copy(updatedCollections = recorded)
 
-        val remainingCasts = effect.maxCasts
+        val remainingCasts = effect.maxCasts?.minus(lastCast.size)
         if (remainingCasts != null && remainingCasts <= 0) return done
 
-        val remainingManaValue = effect.maxTotalManaValue
+        val budgetLimit = effect.dynamicManaValueBudget?.let { amounts.evaluate(state, it, context) }
+            ?: effect.maxTotalManaValue
+        val remainingManaValue = budgetLimit?.let { budget ->
+            budget - lastCast.sumOf { manaValueOf(state, it) }
+        }
         if (remainingManaValue != null && remainingManaValue < 0) return done
 
         // A "total mana value N or less" budget offers only the cards that still fit in it; a card
         // that doesn't fit now never will (the budget only shrinks), so it leaves the pool.
-        val candidates = stillCastable(state, context.pipeline.storedCollections[effect.from].orEmpty())
+        val candidates = stillCastable(state, collections[effect.from].orEmpty(), effect.fromLibrary)
             .filter { id -> remainingManaValue == null || manaValueOf(state, id) <= remainingManaValue }
             .filter { id ->
-                // A land is never cast; under "play lands" it is offered only while it could be
-                // played now. A land the controller can't play stays out of the pool.
-                !effect.playLands || !isLand(state, id) ||
-                    PlayFromCollectionWithoutPayingCostExecutor.canPlayLandNow(
+                if (isLand(state, id)) {
+                    effect.playLands && PlayFromCollectionWithoutPayingCostExecutor.canPlayLandNow(
                         state, playLandHandlerProvider(), context.controllerId, context.sourceId, id
                     )
-            }
-            .filter { id ->
-                // A spell a cast prohibition forbids (Drannith Magistrate) isn't offered at all.
-                isLand(state, id) ||
+                } else {
                     castSpellHandlerProvider().resolutionCastProhibition(state, CastSpell(context.controllerId, id)) == null
+                }
             }
         if (candidates.isEmpty()) return done
 
@@ -154,9 +148,14 @@ class CastAnyNumberFromCollectionWithoutPayingCostExecutor(
         // decline publishes it and the next cast's publication is the only thing under that key.
         val normalizedContext = context.copy(
             pipeline = context.pipeline.copy(
-                storedCollections = context.pipeline.storedCollections + (effect.from to candidates) +
-                    effect.storeCastTo?.let { key -> mapOf(castSoFarKey(key) to castSoFar.orEmpty()) }.orEmpty() -
-                    listOfNotNull(effect.storeCastTo?.let(::lastCastKey)).toSet()
+                storedCollections = buildMap {
+                    putAll(collections)
+                    put(effect.from, candidates)
+                    // A composite exports new keys. Seed this one so a second loop over the
+                    // same pool cannot inherit the last cast from the first.
+                    if (lastKey != null) put(lastKey, emptyList())
+                    effect.storeCastTo?.let { put(castSoFarKey(it), castSoFar.orEmpty()) }
+                }
             )
         )
 
@@ -164,11 +163,12 @@ class CastAnyNumberFromCollectionWithoutPayingCostExecutor(
             from = effect.from,
             effectContext = normalizedContext,
             payManaCost = effect.payManaCost,
-            maxCasts = effect.maxCasts,
-            maxTotalManaValue = effect.maxTotalManaValue,
+            maxCasts = remainingCasts,
+            maxTotalManaValue = remainingManaValue,
             playLands = effect.playLands,
             insteadOfGraveyard = effect.insteadOfGraveyard,
             storeCastTo = effect.storeCastTo,
+            fromLibrary = effect.fromLibrary,
         )
 
         return EffectResult.from(state.withPriority(controllerId).suspendForDecision(decision, continuation, emptyList()))
@@ -183,11 +183,16 @@ class CastAnyNumberFromCollectionWithoutPayingCostExecutor(
         private val CASTABLE_ZONES = listOf(Zone.EXILE, Zone.HAND, Zone.GRAVEYARD, Zone.SIDEBOARD)
 
         /** A card's mana value off the stack — X counts as 0, which a free cast also forces (CR 107.3b). */
-        fun manaValueOf(state: GameState, id: EntityId): Int =
+        private fun manaValueOf(state: GameState, id: EntityId): Int =
             state.getEntity(id)?.get<CardComponent>()?.manaValue ?: 0
 
         /** Where one iteration's single cast publishes its card, for the next iteration to fold in. */
-        fun lastCastKey(storeCastTo: String): String = "$storeCastTo\$lastCast"
+        fun lastCastKey(effect: CastAnyNumberFromCollectionWithoutPayingCostEffect): String? =
+            when {
+                effect.storeCastTo != null -> "${effect.storeCastTo}\$lastCast"
+                effect.maxCasts != null || effect.maxTotalManaValue != null || effect.dynamicManaValueBudget != null -> "${effect.from}\$lastCast"
+                else -> null
+            }
 
         /** Where the loop carries what earlier iterations cast, between a pause and its resume. */
         fun castSoFarKey(storeCastTo: String): String = "$storeCastTo\$castSoFar"
@@ -199,11 +204,12 @@ class CastAnyNumberFromCollectionWithoutPayingCostExecutor(
     /**
      * Cards from the collection that are still in their owner's exile, hand, graveyard or sideboard — the
      * zones a synthesized cast takes a card from. A card cast earlier in the loop (now on the stack)
-     * or moved anywhere else since it was gathered drops out.
+     * or moved anywhere else since it was gathered drops out. With [fromLibrary] the library is one of them.
      */
-    private fun stillCastable(state: GameState, ids: List<EntityId>): List<EntityId> =
+    private fun stillCastable(state: GameState, ids: List<EntityId>, fromLibrary: Boolean): List<EntityId> =
         ids.filter { id ->
             val ownerId = state.getEntity(id)?.get<OwnerComponent>()?.playerId ?: return@filter false
-            CASTABLE_ZONES.any { zone -> id in state.getZone(ZoneKey(ownerId, zone)) }
+            CASTABLE_ZONES.any { zone -> id in state.getZone(ZoneKey(ownerId, zone)) } ||
+                (fromLibrary && id in state.getZone(ZoneKey(ownerId, Zone.LIBRARY)))
         }
 }

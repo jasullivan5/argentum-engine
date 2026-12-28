@@ -23,6 +23,33 @@ import io.kotest.matchers.shouldBe
  */
 class TargetDeclarationsTest : DescribeSpec({
 
+    describe("implicit single targets and named handles") {
+        it("uses the implicit target only until a builder declares a handle") {
+            val builders = listOf(
+                SpellBuilder(), ModeBuilder("Choose"), TriggeredAbilityBuilder(),
+                ActivatedAbilityBuilder(), LoyaltyAbilityBuilder(1), SagaChapterBuilder(1)
+            )
+            for (builder in builders) {
+                builder.targetRequirements shouldBe emptyList()
+                builder.target = Targets.Opponent
+                val implicit = builder.targetRequirements
+                builder.target(TargetFilter.Creature)
+                builder.target(TargetFilter.Artifact)
+
+                implicit shouldBe listOf(Targets.Opponent)
+                builder.targetRequirements.map { it.id } shouldBe listOf("t0", "t1")
+            }
+        }
+
+        it("keeps injected target lists local to their block") {
+            val declared = TargetList()
+            val room = DungeonRoomBuilder(declared)
+            room.target(Targets.Player)
+            room.targetRequirements shouldBe declared.requirements
+            OpusBuilder().targetRequirements shouldBe emptyList()
+        }
+    }
+
     describe("binding ids are minted unique across the card") {
         it("each target gets the next positional id, and effects read it through the handle") {
             val bolt = card("Twin Bolt") {
@@ -137,6 +164,15 @@ class TargetDeclarationsTest : DescribeSpec({
             prompt(TargetFilter(GameObjectFilter.NonbasicLand)) shouldBe "target nonbasic land"
         }
 
+        it("keeps a shared noun and the alternatives of a second union") {
+            val eligible = GameObjectFilter.Any.youControl() or GameObjectFilter.Any.withKeyword(Keyword.FLYING)
+            prompt(TargetFilter(GameObjectFilter.Creature and eligible)) shouldBe
+                "target creature you control or creature with flying"
+            val objects = GameObjectFilter.Artifact or GameObjectFilter.Creature.tapped()
+            prompt(TargetFilter(objects and eligible)) shouldBe
+                "target artifact you control, artifact with flying, tapped creature you control, or tapped creature with flying"
+        }
+
         it("names the zone: a card in a graveyard, a spell on the stack") {
             prompt(TargetFilter.CreatureInYourGraveyard) shouldBe "target creature card in your graveyard"
             prompt(TargetFilter.CardInGraveyard) shouldBe "target card in a graveyard"
@@ -212,6 +248,8 @@ class TargetDeclarationsTest : DescribeSpec({
                 .description shouldBe "X target creatures"
             TargetObject(filter = TargetFilter(GameObjectFilter.Any, zone = Zone.GRAVEYARD), count = 2, optional = true, sameOwner = true)
                 .description shouldBe "up to two target cards from a single graveyard"
+            TargetObject(filter = TargetFilter(GameObjectFilter.Any.ownedByOpponent(), zone = Zone.GRAVEYARD), count = 2, sameOwner = true)
+                .description shouldBe "two target cards from one opponent's graveyard"
             TargetObject(
                 filter = TargetFilter.CreatureOpponentControls,
                 optional = true,

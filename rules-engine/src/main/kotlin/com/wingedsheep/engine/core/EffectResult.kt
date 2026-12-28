@@ -50,6 +50,8 @@ data class EffectResult(
      * pause reports the moves made before it. Merged with any the caller authorises from [events].
      */
     val updatedPermittedMoves: List<com.wingedsheep.engine.handlers.PermittedObjectMove> = emptyList(),
+    /** The mana this step spent on a cost it asked for; see [com.wingedsheep.engine.handlers.PipelineState.manaPaid]. */
+    val updatedManaPaid: com.wingedsheep.engine.mechanics.mana.SpentMana? = null,
 ) {
     /** The rejection's message, or null when the effect was not rejected. */
     val error: String? get() = (outcome as? Outcome.Rejected)?.reason?.message
@@ -57,6 +59,24 @@ data class EffectResult(
     /** The question the effect stopped on, or null when it did not pause. */
     val pendingDecision: PendingDecision? get() = (outcome as? Outcome.Paused)?.decision
     val newState: GameState get() = state
+
+    /** The innermost resolving effect owns the move, including after a choice resumes. */
+    internal fun withDepartureController(controllerId: EntityId): EffectResult {
+        fun GameEvent.unattributed() = this is ZoneChangeEvent && isBattlefieldDeparture && movedByEffectController == null
+        if (events.none { it.unattributed() }) return this
+        return copy(events = events.map {
+            if (it is ZoneChangeEvent && it.unattributed()) it.copy(movedByEffectController = controllerId) else it
+        })
+    }
+
+    /**
+     * What a resolution carries on from once this instruction is over: one that couldn't be carried
+     * out ("put a counter on this creature", with that creature gone) does nothing (CR 609.3), and
+     * the rest still happens. An effect program skips such a step itself. A resumer that runs an
+     * effect on the way back from a player's answer has to say so, because a rejection there refuses
+     * the answer and leaves the game stuck on the question. Not for paying a cost, which can fail.
+     */
+    fun orNothing(): EffectResult = if (outcome is Outcome.Rejected) copy(outcome = Outcome.Done) else this
 
     fun toExecutionResult() =
         ExecutionResult(state, events, outcome)

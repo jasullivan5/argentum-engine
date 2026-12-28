@@ -14,18 +14,30 @@ import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.effects.UnattachEquipmentEffect
 import com.wingedsheep.sdk.scripting.effects.ZonePlacement
 import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
+import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.targets.TargetChooser
 import com.wingedsheep.sdk.scripting.targets.TargetObject
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
+import com.wingedsheep.sdk.scripting.util.numberToWord
+import com.wingedsheep.sdk.scripting.util.pluralNounPhrase
+import com.wingedsheep.sdk.scripting.util.quantify
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.values.ManaColorSet
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /**
  * An activated ability is an ability that a player can activate by paying a cost.
@@ -146,7 +158,8 @@ data class ActivatedAbility(
      * you activate a ninjutsu ability" (Satoru Umezawa — [EventPattern.AbilityActivatedEvent.keywords]),
      * "whenever you activate an eternalize or embalm ability" (Vizier of the Anointed) and "ninjutsu
      * abilities you activate cost {1} less" (Silver-Fur Master — [ReduceActivatedAbilityCost.keyword]).
-     * Set today by `ninjutsu`, `embalm` and `eternalize`. A *granted* copy of the ability (Satoru's
+     * Set today by `ninjutsu`, `embalm` and `eternalize`, and by the engine on the ability a cycling or
+     * typecycling activation puts on the stack ([Keyword.CYCLING]). A *granted* copy of the ability (Satoru's
      * "each creature card in your hand has ninjutsu", Cursecloth Wrappings' granted embalm) carries
      * the same marker, so it counts too.
      */
@@ -225,6 +238,8 @@ data class ActivatedAbility(
      * your graveyard" (Corpseweft) is `minimumXValue = 1`.
      */
     val minimumXValue: Int = 0,
+    /** Roll this die as a cost. Its result fixes the ability's X even if the ability is copied. */
+    val rollForX: Int? = null,
     /**
      * The value of the `{X}` in this ability's activation cost, **defined by the ability's own
      * text** (CR 107.3c) instead of chosen by its controller (CR 107.3a).
@@ -254,14 +269,30 @@ data class ActivatedAbility(
      */
     val xDefinedAs: DynamicAmount? = null,
     /**
+     * Choose one player from this group, without targeting, as the ability is announced.
+     * Evaluate [xDefinedAs] from that player's perspective. Only X is bound by this choice,
+     * so the ability itself and any references to "you" still belong to the activator.
+     */
+    val xPlayerChoices: Player? = null,
+    /** Announce a matching exiled card without targeting it. Its mana value gives X (CR 107.3c). */
+    val xExiledCardChoices: GameObjectFilter? = null,
+    /**
      * When true, this activated ability can't be copied by effects that copy abilities (CR 707.10e).
      * The engine tags the ability instance on the stack with a can't-be-copied marker so a
      * copy-ability effect (e.g. another Gogo, Master of Mimicry) produces no copy of it. Models
      * "This ability can't be copied."
      */
-    val cantBeCopied: Boolean = false
+    val cantBeCopied: Boolean = false,
+    /** "Activate only as an instant" on a mana ability requires priority even though it bypasses the stack. */
+    val requiresPriority: Boolean = false
 ) : TextReplaceable<ActivatedAbility> {
     init {
+        require(xExiledCardChoices == null || (xDefinedAs != null && !isManaAbility && xPlayerChoices == null)) {
+            "An exiled card may define X for a non-mana ability with no player choice"
+        }
+        require(xPlayerChoices == null || (
+            xDefinedAs != null && !isManaAbility && xPlayerChoices in setOf(Player.Each, Player.EachOpponent)
+        )) { "xPlayerChoices needs a non-mana ability with X defined for a player or opponent" }
         // Only the non-mana activation pipeline applies payOnlyWithManaOf; a mana ability would
         // silently ignore it, so refuse the combination when the card is built.
         require(payOnlyWithManaOf == null || !isManaAbility) {
@@ -274,6 +305,10 @@ data class ActivatedAbility(
         require((targetRequirements + modeTargets).none { it.chooser == TargetChooser.Random } ||
             (targetRequirements.size == 1 && modeTargets.isEmpty() && !isManaAbility)) {
             "A TargetChooser.Random target must be a non-mana activated ability's only target requirement"
+        }
+        require(targetRequirements.count { it.chooser == TargetChooser.ControllingOpponent } <= 1 &&
+            modeTargets.none { it.chooser == TargetChooser.ControllingOpponent }) {
+            "An ability takes at most one TargetChooser.ControllingOpponent target, and never on a mode"
         }
     }
 
@@ -320,6 +355,15 @@ data class ActivatedAbility(
             else -> null
         }
 
+    /**
+     * Whether this ability, granted by another permanent, refers to that permanent in its cost, targets or
+     * effect ("Put a blood counter on Rakdos Riteknife", "Sacrifice Blazing Torch"). The same ability granted
+     * by two permanents is then two different abilities rather than two copies of one.
+     */
+    val namesGranter: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        namesGrantingPermanent(Json.encodeToJsonElement(serializer(), this))
+    }
+
     val description: String
         get() = descriptionOverride ?: describeWithCost(cost)
 
@@ -365,17 +409,31 @@ data class ActivatedAbility(
     override fun applyTextReplacement(replacer: TextReplacer): ActivatedAbility {
         val newCost = cost.applyTextReplacement(replacer)
         val newEffect = effect.applyTextReplacement(replacer)
-        var trChanged = false
-        val newTargetReqs = targetRequirements.map {
-            val n = it.applyTextReplacement(replacer)
-            if (n !== it) trChanged = true
-            n
-        }
-        return if (newCost !== cost || newEffect !== effect || trChanged)
-            copy(cost = newCost, effect = newEffect, targetRequirements = newTargetReqs) else this
+        val newTargetReqs = targetRequirements.applyTextReplacement(replacer)
+        val newRestrictions = restrictions.applyTextReplacement(replacer)
+        val newEquipQuality = equipQuality?.let(replacer::replaceCreatureType)
+        val newGenericReduction = genericCostReduction?.applyTextReplacement(replacer)
+        val newConditionalReduction = conditionalCostReduction?.applyTextReplacement(replacer)
+        val newXMana = xManaRestriction.replaceColorWords(replacer)
+        val newDefinedX = xDefinedAs?.applyTextReplacement(replacer)
+        val newXExiled = xExiledCardChoices?.applyTextReplacement(replacer)
+        val newPayOnlyWithManaOf = payOnlyWithManaOf?.applyTextReplacement(replacer)
+        return if (newCost !== cost || newEffect !== effect || newTargetReqs !== targetRequirements ||
+            newRestrictions !== restrictions || newEquipQuality != equipQuality ||
+            newGenericReduction !== genericCostReduction || newConditionalReduction !== conditionalCostReduction ||
+            newXMana != xManaRestriction || newDefinedX !== xDefinedAs ||
+            newXExiled !== xExiledCardChoices || newPayOnlyWithManaOf !== payOnlyWithManaOf)
+            copy(cost = newCost, effect = newEffect, targetRequirements = newTargetReqs,
+                restrictions = newRestrictions, equipQuality = newEquipQuality,
+                genericCostReduction = newGenericReduction, conditionalCostReduction = newConditionalReduction,
+                xManaRestriction = newXMana, xDefinedAs = newDefinedX, xExiledCardChoices = newXExiled,
+                payOnlyWithManaOf = newPayOnlyWithManaOf) else this
     }
 
     companion object {
+
+        /** Pipeline binding shared by the cost and the resolving effect. */
+        const val X_EXILED_CARD = "xExiledCard"
 
         /**
          * The ability "Equip [cost]" *is* — CR 702.6a's "attach this Equipment to target creature you
@@ -707,11 +765,45 @@ sealed interface AbilityCost : TextReplaceable<AbilityCost> {
      * Closest neighbours: [DiscardSelf] moves the card, so it can't take a "stay in hand" axis
      * without stopping being a discard; `CostAtom.RevealFromHand` is a choose-N-cards-matching
      * selection over the whole hand, and "this card" isn't a property a hand filter can name.
+     *
+     * @property until How long the card's owner then plays with it revealed in their hand — a forecast
+     *   card stays face up until its owner's upkeep is over (CR 702.57b). Null for the ordinary
+     *   momentary reveal (CR 701.20a). Takes the durations of a
+     *   [com.wingedsheep.sdk.scripting.effects.RevealCardInHandEffect].
      */
     @SerialName("CostRevealSelf")
     @Serializable
-    data object RevealSelf : AbilityCost {
+    data class RevealSelf(val until: Duration? = null) : AbilityCost {
         override val description: String = "Reveal this card from your hand"
+    }
+
+    /**
+     * Reveal X cards from your hand, where X is the ability's X value — "{1}, Reveal X white cards
+     * from your hand, Sacrifice this creature: You gain three times X life." (Martyr of Sands).
+     *
+     * The stay-in-hand sibling of [DiscardX]: X *is* the size of the selection, bound as the ability
+     * is activated and unaffected by a revealed card leaving the hand afterwards. Revealing none is
+     * legal and makes X = 0. Without `{X}` mana, targets are chosen after the reveal, so a target
+     * count or bound may read X ("up to X target cards", Martyr of Bones); with `{X}` mana the mana
+     * fixes the count.
+     *
+     * Paying it is a [CostAtom.RevealFromHand] of X cards. It is not that atom with an X count
+     * because the atom is shared with spell and "unless you pay" costs, which have no X to bind.
+     *
+     * @property filter Which cards in hand may be revealed.
+     */
+    @SerialName("CostRevealX")
+    @Serializable
+    data class RevealX(val filter: GameObjectFilter = GameObjectFilter.Any) : AbilityCost {
+        /** What is revealed, one of it: "card", "white card". */
+        val cardNoun: String get() = filter.description.let { if (it.endsWith("card")) it else "$it card" }
+
+        override val description: String = "Reveal X ${cardNoun}s from your hand"
+
+        override fun applyTextReplacement(replacer: TextReplacer): AbilityCost {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -894,13 +986,8 @@ sealed interface AbilityCost : TextReplaceable<AbilityCost> {
         override val description: String = costs.joinToString(", ") { it.description }
 
         override fun applyTextReplacement(replacer: TextReplacer): AbilityCost {
-            var changed = false
-            val newCosts = costs.map {
-                val n = it.applyTextReplacement(replacer)
-                if (n !== it) changed = true
-                n
-            }
-            return if (changed) copy(costs = newCosts) else this
+            val newCosts = costs.applyTextReplacement(replacer)
+            return if (newCosts !== costs) copy(costs = newCosts) else this
         }
     }
 
@@ -973,11 +1060,11 @@ sealed interface AbilityCost : TextReplaceable<AbilityCost> {
         override val description: String = "pay its mana cost"
     }
 
-    /** Tap the creature this aura is attached to ({T} enchanted creature) */
+    /** Tap enchanted creature as a cost on the Aura itself. */
     @SerialName("CostTapAttachedCreature")
     @Serializable
     data object TapAttachedCreature : AbilityCost {
-        override val description: String = "{T} enchanted creature"
+        override val description: String = "Tap enchanted creature"
     }
 
     /** Loyalty cost for planeswalker abilities */
@@ -1072,40 +1159,51 @@ sealed interface AbilityCost : TextReplaceable<AbilityCost> {
          * [minCount] == [maxCount] == `slots.size`. Build via `craft(slots = ...)`.
          */
         val slots: List<GameObjectFilter> = emptyList(),
+        /** The selected materials must all have a common card type before exile. */
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val sharedCardType: Boolean = false,
     ) : AbilityCost {
+        /** The keyword spells out counts and omits the article in "Craft with artifact". */
+        internal val materialDescription: String get() = materials(short = true)
+
+        private fun materials(short: Boolean): String {
+            if (slots.isNotEmpty()) {
+                val nouns = slots.map { quantify(1, it.description) }
+                return when (nouns.size) {
+                    1 -> nouns.single()
+                    2 -> nouns.joinToString(" and ")
+                    else -> nouns.dropLast(1).joinToString(", ") + ", and " + nouns.last()
+                }
+            }
+
+            val noun = filter.description
+            if (minCount == 1 && maxCount == 1) return if (short) noun else quantify(1, noun)
+            val minimum = if (short || (maxCount == null && minCount == 1)) numberToWord(minCount) else minCount.toString()
+            val quantity = when (maxCount) {
+                null -> "$minimum or more"
+                minCount -> minimum
+                else -> "$minimum to ${if (short) numberToWord(maxCount) else maxCount}"
+            }
+            return "$quantity ${pluralNounPhrase(noun)}"
+        }
+
         override val description: String = buildString {
             append("Exile this permanent, Exile ")
+            append(materials(short = false))
             if (slots.isNotEmpty()) {
-                // Heterogeneous: "a Dinosaur, a Merfolk, a Pirate, and a Vampire from among ...".
-                slots.forEachIndexed { i, slot ->
-                    if (i > 0) append(if (i == slots.size - 1) ", and " else ", ")
-                    val d = slot.description
-                    append(if (d.firstOrNull()?.lowercaseChar() in listOf('a', 'e', 'i', 'o', 'u')) "an " else "a ")
-                    append(d)
-                }
                 append(" from among permanents you control and/or cards in your graveyard")
             } else {
-                val exactlyOne = maxCount == 1
-                val article = if (filter.description.firstOrNull()?.lowercaseChar() in listOf('a', 'e', 'i', 'o', 'u')) "an" else "a"
-                when {
-                    maxCount == null && minCount == 1 -> append("one or more ")
-                    maxCount == null -> append("$minCount or more ")
-                    exactlyOne -> append("$article ")
-                    else -> append("$minCount ")
-                }
-                append(filter.description)
-                if (!exactlyOne) append("s")
-                append(" you control and/or ")
-                if (exactlyOne) append("$article ")
-                append(filter.description)
-                append(if (exactlyOne) " card from your graveyard" else " cards from your graveyard")
+                append(if (maxCount == 1) " you control or " else " you control and/or ")
+                val noun = filter.description
+                append(if (maxCount == 1) quantify(1, "$noun card") else "$noun cards")
+                append(" from your graveyard")
             }
         }
 
         override fun applyTextReplacement(replacer: TextReplacer): AbilityCost {
             val newFilter = filter.applyTextReplacement(replacer)
-            val newSlots = slots.map { it.applyTextReplacement(replacer) }
-            val slotsChanged = newSlots.zip(slots).any { (new, old) -> new !== old }
+            val newSlots = slots.applyTextReplacement(replacer)
+            val slotsChanged = newSlots !== slots
             return if (newFilter !== filter || slotsChanged) copy(filter = newFilter, slots = newSlots) else this
         }
     }
@@ -1120,4 +1218,23 @@ sealed interface AbilityCost : TextReplaceable<AbilityCost> {
 data class ConditionalCostReduction(
     val reduction: ManaCost,
     val condition: Condition
-)
+) : TextReplaceable<ConditionalCostReduction> {
+    override fun applyTextReplacement(replacer: TextReplacer): ConditionalCostReduction {
+        val newCondition = condition.applyTextReplacement(replacer)
+        return if (newCondition !== condition) copy(condition = newCondition) else this
+    }
+}
+
+/** Encoding reaches every nesting site; each reference to the granter has it in its serial name or its flag's name. */
+private fun namesGrantingPermanent(element: JsonElement): Boolean = when (element) {
+    is JsonObject -> element.any { (key, value) ->
+        when (value) {
+            is JsonPrimitive ->
+                (key == "type" && ("GrantingSource" in value.content || "GrantingPermanent" in value.content)) ||
+                    ("GrantingPermanent" in key && value.booleanOrNull == true)
+            else -> namesGrantingPermanent(value)
+        }
+    }
+    is JsonArray -> element.any(::namesGrantingPermanent)
+    is JsonPrimitive -> false
+}

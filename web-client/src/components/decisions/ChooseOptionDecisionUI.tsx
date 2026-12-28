@@ -4,6 +4,7 @@ import type { EntityId, ChooseOptionDecision } from '@/types'
 import { useResponsive } from '@/hooks/useResponsive.ts'
 import { getCardImageUrl } from '@/utils/cardImages.ts'
 import { optionIcon } from '@/assets/icons/options'
+import { AbilityText } from '@/components/ui/ManaSymbols'
 import { DecisionCardPreview } from './DecisionComponents'
 import styles from './DecisionUI.module.css'
 
@@ -71,8 +72,15 @@ export function ChooseOptionDecisionUI({
     && decision.optionMetadata!.some((m) => !!optionIcon(m.iconKey))
 
   const filteredOptions = useMemo(() => {
+    // Options that all show the same one card are ways to use it (a split card's halves), so a
+    // card count says nothing about them.
+    const listed = decision.options.map((_, i) => decision.optionCardIds?.[i])
+    const sharedCard = listed[0]?.length === 1 ? listed[0][0] : undefined
+    const sameCard = sharedCard != null && listed.every((ids) => ids?.length === 1 && ids[0] === sharedCard)
+    // Nor when each option is simply one card.
+    const countSaysNothing = sameCard || listed.every((ids) => (ids?.length ?? 1) === 1)
     const mapped = decision.options.map((opt, i) => {
-      const cardCount = decision.optionCardIds?.[i]?.length
+      const cardCount = countSaysNothing ? undefined : decision.optionCardIds?.[i]?.length
       const label = cardCount != null ? `${opt} (${cardCount})` : opt
       return { label, index: i }
     })
@@ -182,7 +190,8 @@ export function ChooseOptionDecisionUI({
                 onClick={() => setSelectedIndex(opt.index)}
                 className={`${styles.optionItem} ${selectedIndex === opt.index ? styles.optionItemSelected : ''}`}
               >
-                <span>{opt.label}</span>
+                {/* "Pay {1}{R}" / "Pay {0}" — cost options draw their mana symbols. */}
+                <AbilityText text={opt.label} />
                 {description && (
                   <span className={styles.optionTileDescription}> — {description}</span>
                 )}
@@ -245,7 +254,7 @@ export function ChooseOptionDecisionUI({
         {decision.canCancel && (
           <button
             onClick={() => submitCancelDecision(decision.id)}
-            className={styles.confirmButton}
+            className={styles.viewBattlefieldButton}
           >
             Cancel
           </button>

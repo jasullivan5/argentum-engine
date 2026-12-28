@@ -1,11 +1,11 @@
 package com.wingedsheep.engine.mechanics.cost.spell
 
+import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.engine.handlers.CostHandler
+import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
-import com.wingedsheep.engine.mechanics.cost.PlayerCounterPayment
 import com.wingedsheep.engine.legalactions.AdditionalCostData
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AdditionalCost
 import com.wingedsheep.sdk.scripting.AdditionalCostPayment
@@ -21,6 +21,22 @@ import kotlin.reflect.KClass
  * new subtype without a kind fails the build instead of silently doing nothing.
  */
 object SpellCosts {
+    /** Resolve proportional costs into ordinary fixed payments for the picker and the validator. */
+    fun resolveCounts(
+        costs: List<AdditionalCost>, state: GameState, payer: EntityId, evaluator: PredicateEvaluator,
+    ): List<AdditionalCost> {
+        if (costs.none { ((it as? AdditionalCost.Atom)?.atom as? CostAtom.Sacrifice)?.halfRoundedUp == true }) return costs
+        val projected = state.projectedState
+        val context = PredicateContext(controllerId = payer)
+        return costs.mapNotNull { cost ->
+            val atom = (cost as? AdditionalCost.Atom)?.atom as? CostAtom.Sacrifice
+            if (atom?.halfRoundedUp != true) return@mapNotNull cost
+            val total = projected.getBattlefieldControlledBy(payer).count {
+                evaluator.matches(state, projected, it, atom.filter, context)
+            }
+            if (total == 0) null else AdditionalCost.Atom(atom.copy(count = (total + 1) / 2, halfRoundedUp = false))
+        }
+    }
 
     private val kinds: Map<KClass<*>, SpellCostKind<*>> = buildMap {
         // Shared atoms carried by AdditionalCost.Atom.
@@ -44,8 +60,9 @@ object SpellCosts {
         put(CostAtom.PutCountersOnSelf::class, AbilityOnlyAtomCostKind)
         put(CostAtom.PutCountersOnPermanent::class, PutCountersOnPermanentCostKind)
         put(CostAtom.RevealNotedCreatureType::class, AbilityOnlyAtomCostKind)
+        put(CostAtom.RevealChosenOpponent::class, AbilityOnlyAtomCostKind)
         put(CostAtom.Unattach::class, AbilityOnlyAtomCostKind)
-        put(CostAtom.PutFromHandOnTopOfLibrary::class, AbilityOnlyAtomCostKind)
+        put(CostAtom.PutOnLibrary::class, AbilityOnlyAtomCostKind)
 
         // Casting-context-specific costs.
         put(AdditionalCost.PayLifePerTarget::class, PayLifePerTargetCostKind)
@@ -97,7 +114,8 @@ object SpellCosts {
      */
     fun enumerateAll(env: SpellCostEnumeration, costs: List<AdditionalCost>, offer: SpellCostOffer): Boolean {
         var payable = com.wingedsheep.engine.mechanics.cost.PlayerCounterPayment.canAffordSpell(env.state, env.playerId, costs, env.castCardId)
-        for (cost in costs.flatMap { if (it is AdditionalCost.Composite) it.steps else listOf(it) }) {
+        val counted = resolveCounts(costs, env.state, env.playerId, env.predicateEvaluator)
+        for (cost in counted.flatMap { if (it is AdditionalCost.Composite) it.steps else listOf(it) }) {
             if (!enumerate(env, cost, offer)) payable = false
         }
         return payable
@@ -118,6 +136,78 @@ object SpellCosts {
     fun selectionSupplied(cost: AdditionalCost, payment: AdditionalCostPayment?): Boolean =
         payment != null && dispatch(cost) { kind, leaf -> kind.selectionSupplied(leaf, payment) }
 
+    /**
+     * The ways [cost] can be paid, as what each takes from the payment lists ([PaymentChannel]). An
+     * either/or offers its mana half (taking nothing) first, then its non-mana half's draws; a
+     * composite takes what all its steps take.
+     */
+    fun draws(cost: AdditionalCost): List<Draw> = when (cost) {
+        is AdditionalCost.OrPay -> NO_DRAWS + draws(cost.cost).filter { it.isNotEmpty() }
+        is AdditionalCost.Composite -> cost.steps.fold(NO_DRAWS) { acc, step ->
+            acc.flatMap { a -> draws(step).map { b -> merge(a, b) } }
+        }
+        is AdditionalCost.Choice -> NO_DRAWS
+        else -> dispatch(cost) { kind, leaf -> kind.draws(leaf) }
+    }
+
+    private fun merge(a: Draw, b: Draw): Draw = (a.keys + b.keys).associateWith { channel ->
+        val x = a[channel]
+        val y = b[channel]
+        when {
+            channel !in a -> y
+            channel !in b -> x
+            x == null || y == null -> null
+            else -> x + y
+        }
+    }
+
+    /**
+     * Whether each [AdditionalCost.OrPay] in [costs] (flattened) is paid by its non-mana half. When
+     * the half draws from a payment list another of [costs] also fills (an escape exile beside
+     * "exile two cards … or pay {1}{W}", a forage Food beside "sacrifice a creature or pay {3}"),
+     * the half is taken only if the list holds its objects on top of everyone else's
+     * ([SharedPayment.interpret]); otherwise, as ever, when the payment fills its field at all.
+     */
+    fun orPayHalvesTaken(costs: List<AdditionalCost>, payment: AdditionalCostPayment?): Map<Int, Boolean> {
+        val flat = flattenComposites(costs)
+        val choice = SharedPayment.interpret(flat.map(::draws), payment)
+        return flat.withIndex().filter { it.value is AdditionalCost.OrPay }.associate { (i, cost) ->
+            val half = (cost as AdditionalCost.OrPay).cost
+            // A half that fills no shared list ("pay 2 life") has nothing to count: its field says.
+            val counted = choice != null && draws(half).any { it.isNotEmpty() }
+            i to if (counted) choice!![i] > 0 else selectionSupplied(half, payment)
+        }
+    }
+
+    /**
+     * Each of [costs]' share of [payment] ([SharedPayment.apportion]): the whole payment for a cost
+     * no other cost shares a payment list with, else only the objects it pays with. [check] judges
+     * which objects a cost accepts.
+     */
+    fun shares(check: SpellCostCheck, costs: List<AdditionalCost>): List<AdditionalCostPayment?> =
+        SharedPayment.apportion(costs, costs.map(::draws), check.payment) { cost, share ->
+            validate(check.sharing(share), cost) == null
+        }
+
+    /**
+     * The values of X the caster can announce for the costs [announcement] owes, or null when none of
+     * them has an X. All of a spell's X are one number (CR 107.3), so they must agree on it.
+     */
+    fun announceableX(announcement: SpellCostAnnouncement): AnnounceableX? =
+        announcement.owed.mapNotNull { cost -> dispatch(cost) { kind, leaf -> kind.announceableX(announcement, leaf) } }
+            .reduceOrNull(AnnounceableX::intersect)
+
+    /** [payment] with the announced [x] recorded for those of [costs] that are paid by an amount. */
+    fun announceX(costs: List<AdditionalCost>, x: Int, payment: AdditionalCostPayment?): AdditionalCostPayment? {
+        val recorded = flattenComposites(costs).fold(payment ?: AdditionalCostPayment.NONE) { acc, cost ->
+            dispatch(cost) { kind, leaf -> kind.announceX(leaf, x, acc) }
+        }
+        return recorded.takeIf { payment != null || it != AdditionalCostPayment.NONE }
+    }
+
+    fun selection(announcement: SpellCostAnnouncement, cost: AdditionalCost): SpellCostSelection? =
+        dispatch(cost) { kind, leaf -> kind.selection(announcement, leaf) }
+
     fun validate(check: SpellCostCheck, cost: AdditionalCost): String? =
         dispatch(cost) { kind, leaf -> kind.validate(check, leaf) }
 
@@ -126,6 +216,9 @@ object SpellCosts {
 
     fun pay(ledger: SpellCostLedger, cost: AdditionalCost): String? =
         dispatch(cost) { kind, leaf -> kind.pay(ledger, leaf) }
+
+    fun payAfterMana(cost: AdditionalCost): Boolean =
+        dispatch(cost) { kind, leaf -> kind.payAfterMana(leaf) }
 
     fun paysUnprompted(cost: AdditionalCost): Boolean =
         dispatch(cost) { kind, leaf -> kind.paysUnprompted(leaf) }
@@ -150,24 +243,37 @@ object SpellCosts {
     }
 
     /**
-     * The X ceiling [costs] put on the cast's announcement when they themselves read X — "pay X
+     * The X ceiling [costs] put on an offer to cast [castCardId] when they themselves read X — "pay X
      * energy", "remove X counters from among …", "sacrifice X creatures", "discard X cards" —
-     * independent of any `{X}` in the mana cost; null when none does. The tightest of the pools.
-     * [castCardId] is the card being cast, which is on the stack before its costs are paid
-     * (CR 601.2a) and so never pays its own discard.
+     * independent of any `{X}` in the mana cost; null when none does.
      */
     fun additionalCostMaxX(
-        state: GameState,
-        payer: EntityId,
+        env: SpellCostEnumeration,
         costs: List<AdditionalCost>,
-        predicateEvaluator: PredicateEvaluator,
-        castCardId: EntityId? = null,
-    ): Int? = listOfNotNull(
-        PlayerCounterPayment.spellMaxX(state, payer, costs),
-        RemoveCountersCostKind.maxX(state, payer, costs, predicateEvaluator),
-        VariablePermanentsCostKind.maxX(state, payer, costs, predicateEvaluator),
-        VariableCardsCostKind.maxX(state, payer, costs, predicateEvaluator, castCardId),
-    ).minOrNull()
+        /** Whether this cast's mana cost has an `{X}`, which an "exile X cards" cost then shares. */
+        manaHasX: Boolean,
+        /** The spell's own additional costs, when its mana cost prints an `{X}` this cast doesn't pay ([xIsZero]). */
+        beside: List<AdditionalCost>? = null,
+    ): Int? {
+        val asked = flattenComposites(costs).filter { cost -> dispatch(cost) { kind, leaf -> kind.offersX(leaf, manaHasX) } }
+        if (asked.isEmpty()) return null
+        val announcement = SpellCostAnnouncement(env, CastSpell(env.playerId, env.castCardId), costs)
+        val x = asked.mapNotNull { cost -> dispatch(cost) { kind, leaf -> kind.announceableX(announcement, leaf) } }
+            .reduceOrNull(AnnounceableX::intersect) ?: return null
+        return if (beside != null && xIsZero(announcement, beside)) 0 else x.max.coerceAtLeast(0)
+    }
+
+    /**
+     * Whether X can only be 0 for a cast that doesn't pay the `{X}` in the spell's mana cost (CR
+     * 107.3b): it can, unless the cost paid instead has an X itself ("Flashback—Remove X loyalty
+     * counters"). [own] are the additional costs the spell prints, which aren't that cost.
+     */
+    fun xIsZero(announcement: SpellCostAnnouncement, own: List<AdditionalCost>): Boolean {
+        val printed = flattenComposites(own)
+        return announcement.owed.none { cost ->
+            cost !in printed && dispatch(cost) { kind, leaf -> kind.announceableX(announcement, leaf) } != null
+        }
+    }
 
     /** Expand [AdditionalCost.Composite] wrappers so every cost in the list stands on its own. */
     fun flattenComposites(costs: List<AdditionalCost>): List<AdditionalCost> =
@@ -186,13 +292,17 @@ object SpellCosts {
      *  4. the first option (nothing payable — downstream validation/selection then rejects the cast).
      *
      * Cost-vs-mana ([AdditionalCost.OrPay]) reduces to its leg cost when the caster populated that
-     * cost's payment field, and to *nothing* otherwise: declining the leg means they took the pay
-     * path, whose only consequence — the extra mana — is already folded into the spell's cost by
-     * [applyManaSurcharges]. Paying the leg then runs through that cost's ordinary kind, so the
+     * cost's payment field — or, when another cost fills the same field, when the field holds the
+     * leg's objects on top of the others' ([orPayHalvesTaken]) — and to *nothing* otherwise: declining the leg means they took the pay
+     * path, whose only consequence — the extra mana — is already part of the spell's cost: the
+     * totaller prices the [CostLeg] the payment announces ([CostLegs.paidBy]). Paying the leg then runs through that cost's ordinary kind, so the
      * or-pay shape needs no validation or payment code of its own.
      *
      * Composite steps are flattened on the way in and out, so an alternative nested inside a
      * composite is reduced (and priced) like a top-level one.
+     *
+     * An announced [leg] (`CastSpell.costLeg`) decides every either/or by itself: its Choice
+     * options and the or-pay halves it takes instead of mana, before anything is paid.
      */
     fun reduceAlternatives(
         costs: List<AdditionalCost>,
@@ -201,28 +311,24 @@ object SpellCosts {
         payment: AdditionalCostPayment?,
         costHandler: CostHandler,
         choices: Map<com.wingedsheep.sdk.scripting.ChoiceSlot, Int> = emptyMap(),
-    ): List<AdditionalCost> = flattenComposites(costs).flatMap { cost ->
-        when (cost) {
-            is AdditionalCost.Choice -> listOf(
-                cost.choiceSlot?.let { choices[it] }?.let { cost.options.getOrNull(it) }
-                    ?: cost.options.firstOrNull { selectionSupplied(it, payment) }
-                    ?: cost.options.firstOrNull { canPay(state, it, playerId, costHandler) }
-                    ?: cost.options.first()
-            )
-            is AdditionalCost.OrPay ->
-                if (selectionSupplied(cost.cost, payment)) listOf(cost.cost) else emptyList()
-            else -> listOf(cost)
-        }
-    }.let(::flattenComposites)
-
-    /**
-     * Folds every surcharge the caster's payment incurs across [costs] into [cost] (CR 601.2f — the
-     * total cost is locked in as the spell is cast). Composites are flattened the way
-     * [reduceAlternatives] flattens them, so the two always agree on which costs they see.
-     */
-    fun applyManaSurcharges(cost: ManaCost, costs: List<AdditionalCost>, payment: AdditionalCostPayment?): ManaCost =
-        flattenComposites(costs).fold(cost) { acc, additionalCost ->
-            val surcharge = dispatch(additionalCost) { kind, leaf -> kind.manaSurcharge(leaf, payment) }
-            if (surcharge == null) acc else acc + ManaCost.parse(surcharge)
-        }
+        leg: CostLeg? = null,
+    ): List<AdditionalCost> {
+        val declared = if (leg == null) choices else leg.choices + choices
+        val withChoices = flattenComposites(flattenComposites(costs).map { cost ->
+            if (cost !is AdditionalCost.Choice) cost
+            else cost.choiceSlot?.let { declared[it] }?.let { cost.options.getOrNull(it) }
+                ?: leg?.let { l -> cost.options.firstOrNull { it in l.options } }
+                ?: cost.options.firstOrNull { selectionSupplied(it, payment) }
+                ?: cost.options.firstOrNull { canPay(state, it, playerId, costHandler) }
+                ?: cost.options.first()
+        })
+        val taken = orPayHalvesTaken(withChoices, payment)
+        return withChoices.flatMapIndexed { i, cost ->
+            when (cost) {
+                is AdditionalCost.OrPay ->
+                    if (leg?.let { cost.cost in it.insteadOfMana } ?: (taken[i] == true)) listOf(cost.cost) else emptyList()
+                else -> listOf(cost)
+            }
+        }.let(::flattenComposites)
+    }
 }

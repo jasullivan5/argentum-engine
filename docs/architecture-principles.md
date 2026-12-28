@@ -40,7 +40,7 @@ design decisions made, and the reasoning behind them.
    - [4.3 Zustand Slice Architecture](#43-zustand-slice-architecture)
    - [4.4 Intent Capture, Not Computation](#44-intent-capture-not-computation)
 5. [Testing: Multi-Layered Verification](#5-testing-multi-layered-verification)
-   - [5.1 Unit and Integration Tests (Engine Layer)](#51-unit-and-integration-tests-engine-layer)
+   - [5.1 The Rules Suite (Engine Layer)](#51-the-rules-suite-engine-layer)
    - [5.2 Scenario Tests (Card Interaction Layer)](#52-scenario-tests-card-interaction-layer)
    - [5.3 End-to-End Tests with Dev Scenario API (Full Stack Layer)](#53-end-to-end-tests-with-dev-scenario-api-full-stack-layer)
 
@@ -121,33 +121,39 @@ effect = DealDamageEffect(DynamicAmount.XValue, target)
 - **Lazy evaluation.** The AST is evaluated at the moment the engine needs the value, against the current
   game state. This naturally handles values that change over time without any special caching logic.
 - **Composability.** Arithmetic operations like `Add`, `Subtract`, and `Multiply` compose cleanly:
-  `DynamicAmount.Add(Fixed(1), Count(...))` is "1 plus the count of matching permanents."
+  `DynamicAmount.Add(Fixed(1), AggregateBattlefield(...))` is "1 plus the count of matching permanents."
 
 ### 1.3 Composable Filtering
 
 **Principle:** One universal filter type replaces hundreds of specific enum cases.
 
-Instead of maintaining separate filter types for every combination of card properties (e.g.,
-`TargetRedCreature`, `TargetTappedPermanent`, `ControlledCreatureWithFlying`), the engine uses a single
-`GameObjectFilter` that composes three predicate types:
+`GameObjectFilter` combines card, state and controller predicates. A candidate must satisfy all
+three groups. If `anyOf` contains alternatives, it must also match at least one complete branch.
 
 ```kotlin
 data class GameObjectFilter(
     val cardPredicates: List<CardPredicate> = emptyList(),
     val statePredicates: List<StatePredicate> = emptyList(),
     val controllerPredicate: ControllerPredicate? = null,
-    val matchAll: Boolean = true  // true = AND all predicates, false = OR
+    val anyOf: List<GameObjectFilter> = emptyList()
 )
 ```
 
-This enables fluent construction:
+Put restrictions shared by all branches outside the parentheses.
 
 ```kotlin
 GameObjectFilter.Creature                              // any creature
 GameObjectFilter.Creature.withColor(Color.BLACK)       // black creature
 GameObjectFilter.Creature.tapped().opponentControls()  // tapped creature opponent controls
 GameObjectFilter.Creature.powerAtMost(2)               // creature with power 2 or less
+(GameObjectFilter.Artifact or GameObjectFilter.Creature.tapped()).youControl()
 ```
+
+In the last example you must control the permanent. An untapped artifact qualifies, while a
+nonartifact creature must be tapped. The engine's `matchesFilterTree` applies that structure
+to live objects, intermediate projections and last-known information. Each caller supplies the
+predicate checks for its view of the same candidate. A projection shortcut is valid only when
+it represents the entire filter, including exclusions.
 
 **Why this matters:**
 
@@ -1148,6 +1154,18 @@ replayed when the shield is consumed.
   pipeline and saves a `ReplacementChoiceContinuation`, which the `ReplacementContinuationResumer`
   pops when the decision arrives — no per-card bespoke dispatchers for each choice point.
 
+**Optional zone-change replacements: rewind and replay.** "If this permanent would be put into a
+graveyard, you may put it on top of its owner's library instead" (Pulmonic Sliver) is answered as the
+event would happen — and a permanent leaves the battlefield from dozens of places (a resolving spell,
+a sacrifice paid as a cost, a state-based action, combat damage), none of which can stop half-way
+through a zone change. Because an action is a pure function of the state it starts from, randomness
+included, the `ActionProcessor` doesn't pause the mover: a run that meets an unanswered optional
+replacement reads it as declined and finishes, the processor throws that run away, asks the question
+on the state the action started from (stacked above any question that state was already waiting on),
+and replays the action with the answer recorded in `GameState.replacementChoices`. Each new question
+costs one more rewind; the replay that meets none is the action's real result, and the players never
+see a discarded run. `engine/replacement/OptionalReplacements` holds the protocol.
+
 ### 2.8 State-Based Actions
 
 **Principle:** The engine continuously enforces game invariants via automatic state-based actions.
@@ -1365,7 +1383,10 @@ Basic lands (priority 0-1) → Single-color nonbasics (2) → Dual lands (3)
 ```
 
 This priority system preserves strategic value — creatures that could attack, utility lands with
-activated abilities, and pain lands that cost life are tapped last.
+activated abilities, and pain lands that cost life are tapped last. A source counts as a pain
+land however it hurts its controller: a life payment, damage or life loss in the mana ability itself
+(read through a condition as the board stands now, so Tomb of Urami is free to tap while you control an
+Ogre), or its own "whenever this becomes tapped" trigger (City of Brass).
 
 4. **Consider hand requirements.** The solver analyzes the player's hand to avoid tapping sources
    needed for future casts. If you have a red spell and a blue spell in hand with one Mountain and
@@ -1861,7 +1882,7 @@ phases advance. Without auto-pass, players would click "pass" dozens of times pe
    targets are invisible. Counterspells only matter when the stack is non-empty.
 2. **Opponent's Turn Compression:** Auto-pass through upkeep and draw, but stop during combat
    (crucial window for removal) and end step (control player's golden window).
-3. **My Turn Optimization:** Auto-pass through upkeep and draw, but stop during combat (for
+3. **My Turn Optimization:** Auto-pass through upkeep (unless you can pay for an ability usable in no other step) and draw, but stop during combat (for
    tricks like Giant Growth).
 4. **Stack Response:** Auto-pass if your own spell is on top; stop if opponent's non-permanent
    spell is on top (counterspell opportunity).
@@ -2080,32 +2101,39 @@ of card interactions, complex rules edge cases, and a full client-server pipelin
 tests must be fast, deterministic, and focused. The engine addresses this with three test layers,
 each answering a different question.
 
-### 5.1 Unit and Integration Tests (Engine Layer)
+### 5.1 The Rules Suite (Engine Layer)
 
-**Question: Does the engine implement individual rules correctly?**
+**Question: Does the engine implement the rules correctly?**
 
-Engine-level tests use Kotest's FunSpec with a `GameTestDriver` that wraps the `ActionProcessor`:
+The [`rules-suite`](../rules-suite/README.md) module is the primary verification of engine behaviour. It tests every
+keyword and every SDK building block once, organised by rules area, with the smallest inline card that shows the
+behaviour:
 
 ```kotlin
-class CreatureStatsTest : FunSpec({
-    test("Giant Growth gives +3/+3 until end of turn") {
-        val driver = GameTestDriver()
-        // ... setup, cast Giant Growth, assert stats
-    }
-})
+rule("702.2c", "one damage is lethal when a trampler assigns damage") {
+    val rhino = you.controls(creature(4, 4, Keyword.TRAMPLE, Keyword.DEATHTOUCH))
+    val wall = opponent.controls(creature(0, 5))
+    attack(rhino)
+    block(wall to rhino)
+    assign(rhino, wall to 1, opponent to 3)
+    opponent.life shouldBe 17
+}
 ```
 
-These tests run in milliseconds against the pure functional engine — no server, no network, no UI.
-They verify individual mechanics (damage, combat, triggered abilities, state-based actions) in
-isolation. Because the engine is a pure function `(GameState, GameAction) -> ExecutionResult`, tests
-can construct any `GameState` directly and assert against the output state — no mocking required.
+Every move goes through the real `ActionProcessor`: no server, no network, no mocks. The suite also checks each move
+against what the engine offers as legal, and fails when a keyword or SDK type has no test. Every new engine feature
+and every engine bug fix adds a rule here.
+
+Tests in `rules-engine` itself, usually on a `GameTestDriver`, cover what no game action can show: serialization,
+algorithms, performance guards.
 
 ### 5.2 Scenario Tests (Card Interaction Layer)
 
 **Question: Does each card work correctly in realistic game situations?**
 
-Scenario tests are the primary verification for card correctness, and they live in the engine
-(`rules-engine`, package `com.wingedsheep.engine.scenarios`). They use
+A card composed of existing features gets no test: the rules suite covers the features, and the snapshot and lint
+nets cover the card. The per-card scenario tests under `mtg-sets/<era>/tests` predate the suite; they are kept and
+still run in CI, but not added to. They use
 `com.wingedsheep.engine.support.ScenarioTestBase` (in `rules-engine/src/testFixtures`), which
 provides a declarative builder for constructing specific board states. (`GameTestDriver`, alongside it,
 is the live-game alternative when a test needs the real turn/priority flow.)
@@ -2155,7 +2183,6 @@ class GravediggerScenarioTest : ScenarioTestBase() {
   instantiates entities with full `CardComponent` data, and wires static abilities via
   `StaticAbilityHandler` — exactly as the real engine would.
 
-Each card typically has one or more scenario tests covering its main functionality and edge cases.
 The `TestGame` wrapper returned by the builder is a thin layer over the real `ActionProcessor` — no
 mocked engine, no faked rules.
 

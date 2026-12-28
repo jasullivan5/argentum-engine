@@ -304,7 +304,9 @@ class ScenarioBuilderService(
             val playerId = playerFor(playerNumber)
             val cardId = createCard(cardName, playerId)
 
-            state = state.addToZone(ZoneKey(playerId, Zone.BATTLEFIELD), cardId)
+            // Stamped like a real entry (CR 613.7d), so what happens later sorts after its statics.
+            state = com.wingedsheep.engine.mechanics.layers.LayerTimestamps.renew(
+                state.addToZone(ZoneKey(playerId, Zone.BATTLEFIELD), cardId), cardId)
 
             var container = state.getEntity(cardId)!!
             container = container.with(ControllerComponent(playerId))
@@ -628,8 +630,8 @@ class ScenarioBuilderService(
                 spellEffect = cardDef.spellEffect,
                 imageUri = cardDef.metadata.imageUri,
                 // Mirror CardEntityFactory: predicates like CardPredicate.HasActivatedAbility /
-                // HasNonManaActivatedAbility read these precomputed flags (e.g. The Enigma Jewel's
-                // craft material filter). Omitting them made scenario permanents look ability-less.
+                // HasNonManaActivatedAbility read these precomputed flags (e.g. Tsabo's Web's
+                // land filter). Omitting them made scenario permanents look ability-less.
                 hasNonManaActivatedAbility = cardDef.hasNonManaActivatedAbility,
                 hasActivatedAbility = cardDef.hasActivatedAbility,
                 hasCycling = cardDef.hasCycling,

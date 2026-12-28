@@ -1,16 +1,20 @@
 package com.wingedsheep.ai.engine.knowledge
 
+import com.wingedsheep.ai.engine.castingCosts
 import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.legalactions.utils.CastPermissionUtils
+import com.wingedsheep.engine.mechanics.combat.CombatTaxes
 import com.wingedsheep.engine.mechanics.mana.ManaSolver
+import com.wingedsheep.ai.engine.castingCost
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.identity.RoomComponent
+import com.wingedsheep.engine.state.components.identity.roomDoors
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.engine.state.components.identity.RoomComponent
 import com.wingedsheep.engine.state.components.identity.RoomFaceId
 import com.wingedsheep.engine.state.components.stack.AbilityOnStackComponent
 import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent
@@ -22,6 +26,7 @@ import com.wingedsheep.sdk.scripting.AbilityId
 import com.wingedsheep.sdk.scripting.ControlEnchantedPermanent
 import com.wingedsheep.sdk.scripting.ActivatedAbility
 import com.wingedsheep.sdk.scripting.effects.Effect
+import com.wingedsheep.sdk.scripting.effects.GatedEffect
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 
 /**
@@ -78,6 +83,36 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
      * real card — "no information", as everywhere here.
      */
     fun definition(name: String): CardDefinition? = registry?.getCard(name)
+
+    /**
+     * [card] in a hand or library, priced as it will be cast: a split card carries both halves'
+     * costs combined there, so it takes its cheaper half's ([castingCost]). Unchanged otherwise.
+     */
+    fun asCast(card: CardComponent): CardComponent {
+        val definition = registry?.getCard(card.cardDefinitionId)?.takeIf { it.isSplit } ?: return card
+        return card.copy(manaCost = definition.castingCost)
+    }
+
+    /**
+     * Every way [card] can be cast from hand, each priced at its own cost ([castingCosts]): one per
+     * half of a split card, just [card] otherwise. For a reader asking whether *some* half fits the
+     * mana or colours at hand, which the cheapest half alone can't answer (Fire // Ice off Islands).
+     */
+    fun handCasts(card: CardComponent): List<CardComponent> {
+        val definition = registry?.getCard(card.cardDefinitionId)?.takeIf { it.isSplit } ?: return listOf(card)
+        return definition.castingCosts.map { card.copy(manaCost = it) }
+    }
+
+    /**
+     * [card] priced at what [cast] pays for it: the half it casts, or both when fused (CR 702.102c).
+     * Unchanged for a card that isn't split.
+     */
+    fun asCast(card: CardComponent, cast: CastSpell): CardComponent {
+        val definition = registry?.getCard(card.cardDefinitionId)?.takeIf { it.isSplit } ?: return card
+        val cost = if (cast.castFused) definition.manaCost
+        else cast.faceIndex?.let { definition.cardFaces.getOrNull(it) }?.manaCost ?: definition.castingCost
+        return card.copy(manaCost = cost)
+    }
 
     /**
      * The intent of the card called [name], or null when the catalog is off or the name is not a
@@ -150,7 +185,8 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
         entrySpent: Boolean = false,
     ): List<CardIntent> {
         val definition = registry?.getCard(cardName) ?: return emptyList()
-        val room = container.get<RoomComponent>()
+        // Door designations outlive a copy effect that made this a Room ([roomDoors]), so ask the card.
+        val room = container.get<RoomComponent>()?.takeIf { definition.isRoom }
             ?: return listOf(
                 if (entrySpent && definition.sagaChapters.isNotEmpty()) {
                     CardIntentAnalyzer.analyzeSagaInPlay(
@@ -225,6 +261,25 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
     }
 
     /**
+     * The activated ability [abilityId] of [permanentId] as it stands in [state]: printed on it, or
+     * handed to it by a static ability, its own included (Possessed Nomad's threshold ability).
+     */
+    fun activatedAbility(state: GameState, permanentId: EntityId, abilityId: AbilityId): ActivatedAbility? {
+        val name = state.getEntity(permanentId)?.get<CardComponent>()?.name ?: return null
+        return activatedAbility(name, abilityId)
+            ?: grants?.getStaticGrantedActivatedAbilities(permanentId, state)?.find { it.id == abilityId }
+    }
+
+    /** Whether [attacker] can be declared attacking each of [defenders] without paying anything. */
+    fun attacksUntaxed(state: GameState, attacker: EntityId, defenders: Collection<EntityId>): Boolean {
+        val registry = registry ?: return false
+        val predicates = predicates ?: return false
+        return defenders.all {
+            CombatTaxes.attackCosts(state, registry, mapOf(attacker to it), state.projectedState, predicates).isEmpty()
+        }
+    }
+
+    /**
      * Whether the planeswalker called [cardName] can only *spend* loyalty: it prints at least one
      * loyalty ability and every one of them costs −N or −X. The empower-Jace token
      * ("−1: Surveil 1. −3: Draw a card.") is the shape. Such a walker's loyalty is nothing but a
@@ -263,6 +318,24 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
             grants.getEmblemGrantedActivatedAbilities(permanentId, state)
         return (printed + granted).filter { it.isPlaneswalkerAbility }
     }
+
+    /**
+     * The triggers of the card called [name] that make an opponent pay to attack
+     * ([CardIntentAnalyzer.taxesAttacksOnUs]) every turn, with no "if" of their own. Read per
+     * battlefield permanent by the evaluator, so memoized. Empty for [NONE].
+     */
+    fun attackTaxes(name: String): List<GatedEffect> = attackTaxesByName.getOrPut(name) {
+        definition(name)?.script?.triggeredAbilities.orEmpty()
+            .filter { it.interveningIf == null && CardIntentAnalyzer.taxesAttacksOnUs(it) }
+            .flatMap { EffectWalker.leaves(it.effect) }
+            .filterIsInstance<GatedEffect>()
+            .filter { CardIntentAnalyzer.taxesAttacksOnUs(it) }
+    }
+
+    private val attackTaxesByName = java.util.concurrent.ConcurrentHashMap<String, List<GatedEffect>>()
+
+    /** Whether the card called [name] prints a mana ability (a mana rock, a mana creature). */
+    fun makesMana(name: String): Boolean = definition(name)?.script?.activatedAbilities.orEmpty().any { it.isManaAbility }
 
     private val grants: CastPermissionUtils? by lazy {
         val registry = registry ?: return@lazy null
@@ -365,6 +438,10 @@ class IntentCatalog private constructor(private val registry: CardRegistry?) {
      */
     fun spellHostSplit(cardName: String): HostSplit? =
         registry?.getCard(cardName)?.let { TargetPolarityAnalyzer.hostSplit(it, ::tokenDefinition) }
+
+    /** Which hosts the Aura called [cardName] raises a body on — see [HostAnimation]. Null for every other card. */
+    fun spellHostAnimation(cardName: String): HostAnimation? =
+        registry?.getCard(cardName)?.let(TargetPolarityAnalyzer::hostAnimation)
 
     /**
      * What the printed activated ability [abilityId] on the card called [cardName] does to the

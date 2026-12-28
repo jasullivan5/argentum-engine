@@ -26,6 +26,17 @@ import com.wingedsheep.sdk.scripting.OnceOnlyAbilityKind
 @Serializable
 sealed interface GameEvent
 
+@Serializable
+@SerialName("VariantDeckEvent")
+data class VariantDeckEvent(
+    val playerId: EntityId,
+    val kind: com.wingedsheep.sdk.scripting.VariantEventKind,
+    val cardId: EntityId? = null,
+    val cardName: String? = null,
+    /** Schemes already face up at this step of a multi-scheme instruction (CR 701.32c). */
+    val faceUpSchemes: List<EntityId>? = null,
+) : GameEvent
+
 /** A turn occurrence was replaced before it began; it consumes no turn number. */
 @Serializable
 @SerialName("TurnSkippedEvent")
@@ -87,6 +98,9 @@ data class ZoneChangeEvent(
      * for non-sacrifice deaths (destruction, lethal damage, state-based actions).
      */
     val wasSacrificed: Boolean = false,
+    val destroyedBy: EntityId? = null,
+    /** Controller of the resolving instruction that moved the permanent. Costs and state-based actions have none. */
+    val movedByEffectController: EntityId? = null,
     /**
      * True when this battlefield exit was the exile of a material chosen to pay a Craft cost
      * (CR 702.167). Lets a SELF exile trigger ("When this creature is exiled from the battlefield
@@ -115,9 +129,35 @@ data class ZoneChangeEvent(
     val meldedPermanent: com.wingedsheep.engine.state.ObjectRef? = null,
     /** Captured before movement clears the marker; exile-to-hidden-zone logs must stay private. */
     val fromFaceDownExile: Boolean = false,
+    /**
+     * True when this card left a graveyard where it had lost its abilities ("Cards in graveyards
+     * lose all abilities", Yixlid Jailer), so its "when this card is put into your hand from your
+     * graveyard" trigger, which looks back, finds nothing. Kept off [lastKnown], which is about
+     * permanents.
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val hadLostGraveyardAbilities: Boolean = false,
+    /** The player who put this permanent onto the battlefield, when different from its owner. */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val putOntoBattlefieldBy: EntityId? = null,
+    /** The controller of the exiling spell or ability, kept even for immediate exile-and-return. */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val exiledByEffect: EntityId? = null,
+    /**
+     * On an entry: the conditional self-granted enters abilities ("has 'When this creature enters, …'
+     * as long as …") each permanent had right after it, which is when it's checked for triggers
+     * (CR 603.6a, 603.10). Null when nothing has frozen them, and they are read live
+     * ([com.wingedsheep.engine.event.ConditionalSelfGrants]).
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val selfGrantsAtEvent: Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>? = null,
 ) : GameEvent {
     /** A meld partner arrives as a card; it is not another permanent leaving (CR 712.21). */
     val isBattlefieldDeparture: Boolean get() = fromZone == Zone.BATTLEFIELD && meldedPermanent == null
+
+    /** Set when the departed permanent was making graveyard cards lose all abilities (Yixlid Jailer). */
+    val removedGraveyardAbilitiesAt: Long?
+        get() = lastKnown?.removedGraveyardAbilitiesAt?.takeIf { isBattlefieldDeparture }
 }
 
 @Serializable
@@ -136,6 +176,8 @@ enum class ZoneTransitionCause { PRIMARY, REPLACEMENT_ADDITIONAL, DURATION_RETUR
  * turn" (Leech Collector); for every other reason, the first life-losing event (stamped via
  * `DamageUtils.isFirstLifeLossThisTurn` before the per-turn life-lost marker is set) — "whenever an
  * opponent loses life for the first time during each of their turns" (Valgavoth, Harrower of Souls).
+ *
+ * [causeControllerId] is the controller of the spell or ability that caused it, null when none did.
  */
 @Serializable
 @SerialName("LifeChangedEvent")
@@ -144,7 +186,9 @@ data class LifeChangedEvent(
     val oldLife: Int,
     val newLife: Int,
     val reason: LifeChangeReason,
-    val firstThisTurn: Boolean = false
+    val firstThisTurn: Boolean = false,
+    val causeControllerId: EntityId? = null,
+    val causingSpell: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null
 ) : GameEvent
 
 @Serializable
@@ -226,41 +270,33 @@ data class DamageDealtEvent(
      */
     val sourceLastKnown: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null,
     /**
-     * True when this event belongs to the same damage *instruction* as the [DamageDealtEvent]
-     * before it in the event stream — another recipient of one simultaneous damage effect, or the
-     * "and N damage to …" half of one sentence authored as adjacent damage effects. False opens a
-     * new instruction. Read by per-instruction damage triggers
-     * (`DealsDamageEvent(perInstruction = true)`, Blaze Commando); everything else ignores it.
+     * True when this event is part of the same simultaneous damage event as the [DamageDealtEvent]
+     * before it in the event stream: another recipient (or source) of one combat damage step, of
+     * one damage effect, or of one sentence authored as adjacent damage effects ("2 damage to any
+     * target and 3 damage to itself"). False opens a new one. Read by
+     * [com.wingedsheep.engine.event.TriggerDetector], which folds an ability's triggers on one
+     * damage event into one.
      */
     val continuesInstruction: Boolean = false,
+    /** The source's first damage to any player this turn, read before this damage was recorded. */
+    val sourcesFirstToPlayersThisTurn: Boolean = false,
 ) : GameEvent
 
 /**
- * A "next damage from a chosen source" shield fired on an instance of damage (Deflecting Palm,
- * New Way Forward, Eye for an Eye). Carries [linkId] so the shield's own delayed triggered ability
- * ("When damage is prevented this way, …") fires on the stack and reads [amount] (the captured
- * amount) and [sourceId] (whose controller to hit).
- *
- * NOTE: despite the name, this fires even when the damage is NOT prevented — a `preventDamage = false`
- * shield (Eye for an Eye) still emits this to fire its reaction while letting the damage proceed in
- * full. It is internal (no client event, no generic trigger matches it — only the linked delayed
- * trigger keyed by [linkId]), so the misnomer has no observable effect.
- *
- * @property sourceId The source whose damage triggered the shield
- * @property recipientId The protected player the shield was attached to
- * @property amount The captured damage amount
- * @property linkId The id of the delayed triggered ability linked to this shield
+ * Reports the portion of incoming damage prevented. [linkId] also routes a particular shield's
+ * reaction to its delayed ability. A shield that merely reflects damage reports the captured
+ * amount with [prevented] false so an observer of actual prevention ignores the reaction.
  */
 @Serializable
 @SerialName("DamagePreventedEvent")
 data class DamagePreventedEvent(
-    val sourceId: EntityId,
+    val sourceId: EntityId?,
     val recipientId: EntityId,
     val amount: Int,
-    val linkId: String,
+    val linkId: String? = null,
     val sourceName: String? = null,
-    /** Controller when damage met the shield, retained after the source leaves its zone. */
-    val sourceControllerId: EntityId? = null
+    val sourceControllerId: EntityId? = null,
+    val prevented: Boolean = true,
 ) : GameEvent
 
 /**
@@ -771,7 +807,9 @@ data class PermanentConnivedEvent(
 data class CreatureFoughtEvent(
     val creatureId: EntityId,
     val opponentId: EntityId,
-    val controllerId: EntityId
+    val controllerId: EntityId,
+    /** Another fighter in this same simultaneous fight instruction. */
+    val continuesInstruction: Boolean = false
 ) : GameEvent
 
 /**
@@ -830,7 +868,9 @@ data class ManifestedDreadEvent(
 @SerialName("LibrarySearchedEvent")
 data class LibrarySearchedEvent(
     val playerId: EntityId,
-    val sourceName: String
+    val sourceName: String,
+    /** A search of another player's library does not trigger "searches their library". */
+    val searchedOwn: Boolean = true
 ) : GameEvent
 
 /**
@@ -858,6 +898,11 @@ data class VoteCastEvent(
     val sourceId: EntityId?,
     val sourceName: String?
 ) : GameEvent
+
+/** A single trigger point, after the last vote (including optional additional votes). */
+@Serializable
+@SerialName("VotingFinishedEvent")
+data class VotingFinishedEvent(val ballots: List<VoteCastEvent>) : GameEvent
 
 /**
  * A creature type that had been chosen secretly is now public information — "Reveal the creature
@@ -917,6 +962,12 @@ data class SpellCastEvent(
      * event retained.
      */
     val cardPresentation: EventCardPresentation? = null,
+    /**
+     * The name the spell has on the stack ([com.wingedsheep.engine.mechanics.ObjectNames]): the face
+     * it was cast as, or blank for a face-down spell, which has none (CR 708.2a). Null only in events
+     * serialized before this field existed.
+     */
+    val spellName: String? = null,
     /**
      * Which optional-additional-cost mechanic this cast declared, or null when none — the fact
      * "whenever you cast a kicked spell" filters on (`SpellCastPredicate.WasKicked` matches
@@ -1049,6 +1100,9 @@ data class AbilityActivatedEvent(
      * emitter didn't record it, which the matcher reads as the battlefield.
      */
     val sourceZone: Zone? = null,
+    val spentManaSubtypes: Set<com.wingedsheep.sdk.core.Subtype> = emptySet(),
+    val hasXInCost: Boolean = false,
+    val lifePaid: Int = 0,
 ) : GameEvent
 
 /**
@@ -1130,7 +1184,8 @@ data class SpellCopiedEvent(
 data class SpellCounteredEvent(
     val spellEntityId: EntityId,
     val cardName: String,
-    val countererId: EntityId? = null
+    val countererId: EntityId? = null,
+    val casterId: EntityId? = null
 ) : GameEvent
 
 /**
@@ -1183,7 +1238,8 @@ data class AbilityResolvedEvent(
     val sourceName: String,
     val controllerId: EntityId,
     val description: String,
-    val abilityEntityId: EntityId? = null
+    val abilityEntityId: EntityId? = null,
+    val mentoredCreatureId: EntityId? = null
 ) : GameEvent
 
 /**
@@ -1462,9 +1518,9 @@ data class StepChangedEvent(
 ) : GameEvent
 
 /**
- * An effect restarted the game (CR 727). The old game ended with no winner, loser or draw, and a new
+ * An effect restarted the game (CR 728). The old game ended with no winner, loser or draw, and a new
  * one began with [startingPlayerId] — the controller of the restarting effect — taking the first turn
- * (CR 727.1a). Everything after this event belongs to the new game.
+ * (CR 728.1a). Everything after this event belongs to the new game.
  */
 @Serializable
 @SerialName("GameRestartedEvent")
@@ -1806,6 +1862,7 @@ data class PermanentUnattachedEvent(
     val attachmentName: String,
     val attachedToId: EntityId,
     val controllerId: EntityId,
+    val formerHost: com.wingedsheep.engine.state.ObjectRef? = null,
 ) : GameEvent
 
 /**
@@ -1824,6 +1881,11 @@ data class PermanentTappedForManaEvent(
     val tapperId: EntityId,
     val permanentId: EntityId,
     val permanentName: String,
+    /**
+     * The permanent as it last existed, when paying for or resolving its own mana ability took it off
+     * the battlefield (`{T}, Sacrifice this land`, Gemstone Mine's last counter). It was still tapped for mana.
+     */
+    val lastKnown: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null,
     /**
      * The colors of the mana the permanent's mana ability produced — "the mana that land produced"
      * (C.A.M.P.). Empty for colorless mana, and on the few legacy auto-pay paths that tap a source
@@ -2140,7 +2202,9 @@ enum class ShuffleCause {
 @SerialName("LibraryShuffledEvent")
 data class LibraryShuffledEvent(
     val playerId: EntityId,
-    val cause: ShuffleCause = ShuffleCause.SPELL_OR_ABILITY
+    val cause: ShuffleCause = ShuffleCause.SPELL_OR_ABILITY,
+    /** Controller of the effect instructing the shuffle, independent of whose library it is. */
+    val causeControllerId: EntityId? = null
 ) : GameEvent
 
 /**
@@ -2177,7 +2241,9 @@ data class ExploitedEvent(
     val sacrificedId: EntityId,
     val sacrificedWasToken: Boolean,
     val sacrificedName: String,
-    val sourceName: String
+    val sourceName: String,
+    /** A returned permanent with the same entity id did not perform the old object's exploit. */
+    val exploiterIsCurrent: Boolean = true,
 ) : GameEvent
 
 /**
@@ -2206,6 +2272,27 @@ data class TrainedEvent(
     val controllerId: EntityId,
     val counters: Int,
     val sourceName: String
+) : GameEvent
+
+/**
+ * The cost of a permanent's keyword ability was paid — echo's upkeep payment, or cumulative
+ * upkeep's. Drives "when this creature's echo cost is paid" (Shah of Naar Isle) and "whenever you pay
+ * this enchantment's cumulative upkeep" (Hibernation's End), both
+ * [com.wingedsheep.sdk.scripting.EventPattern.KeywordCostPaidEvent]. Whatever
+ * the payment itself did (mana spent, a card discarded) has already emitted its own events.
+ *
+ * @property permanentId The permanent whose keyword cost was paid (the trigger's subject).
+ * @property keyword The keyword whose cost it was.
+ * @property controllerId The player whose ability asked for the payment, and who paid it.
+ * @property manaSpent The mana that paid it, for "spent this way"; null when no mana payment was recorded.
+ */
+@Serializable
+@SerialName("KeywordCostPaidEvent")
+data class KeywordCostPaidEvent(
+    val permanentId: EntityId,
+    val keyword: com.wingedsheep.sdk.core.Keyword,
+    val controllerId: EntityId,
+    val manaSpent: com.wingedsheep.engine.mechanics.mana.SpentMana? = null
 ) : GameEvent
 
 /**
@@ -2349,8 +2436,34 @@ enum class GameEndReason {
 data class PlayerLostEvent(
     val playerId: EntityId,
     val reason: GameEndReason,
-    val message: String? = null
-) : GameEvent
+    val message: String? = null,
+    /**
+     * What each delayed trigger with a `PlayerLostGameEvent.capture` remembers of this player's
+     * permanents, by the trigger's id: taken before CR 800.4a removes them or ends the effects that
+     * gave this player control of them.
+     */
+    val captured: Map<String, List<com.wingedsheep.engine.state.components.stack.EntitySnapshot>> = emptyMap()
+) : GameEvent {
+    /** This event with [captured] read off [state], the game as the player loses. */
+    fun capturePermanents(
+        state: com.wingedsheep.engine.state.GameState,
+        predicateEvaluator: com.wingedsheep.engine.handlers.PredicateEvaluator,
+    ): PlayerLostEvent {
+        val captured = state.delayedTriggers.mapNotNull { delayed ->
+            val filter = (delayed.trigger?.event as? com.wingedsheep.sdk.scripting.EventPattern.PlayerLostGameEvent)
+                ?.capture ?: return@mapNotNull null
+            if (delayed.watchedEntityId != null && delayed.watchedEntityId != playerId) return@mapNotNull null
+            val projected = state.projectedState
+            val context = com.wingedsheep.engine.handlers.PredicateContext(
+                controllerId = delayed.controllerId, sourceId = delayed.sourceId
+            )
+            delayed.id to state.getBattlefield()
+                .filter { projected.getController(it) == playerId && predicateEvaluator.matches(state, projected, it, filter, context) }
+                .mapNotNull { com.wingedsheep.engine.state.components.identity.captureCopiableSnapshot(state, it) }
+        }
+        return if (captured.isEmpty()) this else copy(captured = captured.toMap())
+    }
+}
 
 /**
  * A player left the game and their "leaving the game" processing (CR 800.4a–c) was
@@ -2467,8 +2580,9 @@ data class CardsRevealedEvent(
     /**
      * Owner of each revealed card, parallel to [cardIds]. Populated when one reveal spans
      * cards from more than one player (e.g. Psychic Battle: each player reveals their top card)
-     * so the UI can attribute each card to its revealer, or when a player reveals cards they
-     * don't own (a clash reveals the chosen opponent's top card). Empty when every card is the
+     * so the UI can attribute each card to its revealer, or when a player's effect reveals cards
+     * they don't own (a clash reveals the chosen opponent's top card; Ignite Memories makes its
+     * target reveal). [revealingPlayerId] stays the player whose effect it is. Empty when every card is the
      * revealer's own.
      */
     val cardOwnerIds: List<EntityId> = emptyList(),
@@ -2481,7 +2595,15 @@ data class CardsRevealedEvent(
      * "Returned from graveyard to hand — <source>" instead of the generic "Revealed".
      */
     val fromZone: com.wingedsheep.sdk.core.Zone? = null,
-    val toZone: com.wingedsheep.sdk.core.Zone? = null
+    val toZone: com.wingedsheep.sdk.core.Zone? = null,
+    /**
+     * The card stays revealed in its owner's hand for a stated duration ("plays with that card
+     * revealed", forecast's CR 702.57b), held by
+     * [com.wingedsheep.engine.mechanics.HandObjectRestrictions]. The table sees it for exactly that
+     * long, so this reveal adds no lasting hand knowledge of its own.
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val heldRevealed: Boolean = false
 ) : GameEvent
 
 /**
@@ -2647,7 +2769,15 @@ data class BecomesTargetEvent(
     val targetIsSpell: Boolean = false,
     /** True when the targeting source is a spell on the stack (vs. an activated/triggered ability). */
     val sourceIsSpell: Boolean = false,
-    val targetIsPlayer: Boolean = false
+    val targetIsPlayer: Boolean = false,
+    /**
+     * The conditional self-granted becomes-target abilities each permanent had as the target was
+     * chosen, which for a spell or activated ability is before its costs are paid (CR 601.2c, 601.2h).
+     * Null when nothing has frozen them, and they are read live
+     * ([com.wingedsheep.engine.event.ConditionalSelfGrants]).
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val selfGrantsAtEvent: Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>? = null,
 ) : GameEvent
 
 // =============================================================================
@@ -2786,23 +2916,29 @@ data class GiftGivenEvent(
  * the outcome and the rest carry [ignored].
  *
  * @property playerId The player who flipped the coin
- * @property won Whether the player won the flip
+ * @property heads Whether the coin came up heads. A called flip that was won counts as heads.
  * @property sourceId The entity that caused the coin flip
  * @property sourceName The name of the card/ability that caused the coin flip
  * @property ignored True when this coin was flipped but then discarded by a "flip N coins and
  *   ignore all but one" replacement, so its result had no effect. The flip still happened — it is
  *   reported so the log and the animation show what was really flipped — but nothing reads its
- *   [won] value.
+ *   result.
+ * @property hasWinner False for a flip that cares only about heads or tails, which nobody wins or
+ *   loses (CR 705.2): both [won] and [lost] are then false.
  */
 @Serializable
 @SerialName("CoinFlipEvent")
 data class CoinFlipEvent(
     val playerId: EntityId,
-    val won: Boolean,
+    val heads: Boolean,
     val sourceId: EntityId,
     val sourceName: String,
-    val ignored: Boolean = false
-) : GameEvent
+    val ignored: Boolean = false,
+    val hasWinner: Boolean = true
+) : GameEvent {
+    val won: Boolean get() = hasWinner && heads
+    val lost: Boolean get() = hasWinner && !heads
+}
 
 /**
  * A card was flipped onto the battlefield (Chaos Orb) and came to rest at [landing] on [table].
@@ -2915,7 +3051,7 @@ data class PlayerActionPermissionsChangedEvent(val playerId: EntityId) : GameEve
 
 @Serializable
 @SerialName("PlayerActionTakenEvent")
-data class PlayerActionTakenEvent(val playerId: EntityId, val description: String) : GameEvent
+data class PlayerActionTakenEvent(val playerId: EntityId, val description: String, val randomChoice: Boolean = false) : GameEvent
 
 /** The rule used to declare blockers changed. */
 @Serializable
@@ -2931,6 +3067,10 @@ data class StaticAbilityGrantedEvent(val entityId: EntityId) : GameEvent
 @Serializable
 @SerialName("CopiableCharacteristicsChangedEvent")
 data class CopiableCharacteristicsChangedEvent(val entityId: EntityId) : GameEvent
+
+@Serializable
+@SerialName("SpellXChangedEvent")
+data class SpellXChangedEvent(val spellId: EntityId, val xValue: Int) : GameEvent
 
 /** A copy exception added intrinsic triggered rules text to an existing permanent. */
 @Serializable
@@ -2971,6 +3111,11 @@ data class BlocksCreatedEvent(
 @Serializable
 @SerialName("RemovedFromCombatEvent")
 data class RemovedFromCombatEvent(val entityId: EntityId) : GameEvent
+
+/** The live attack assignment changed independently of the declaration. */
+@Serializable
+@SerialName("AttackDefenderChangedEvent")
+data class AttackDefenderChangedEvent(val attackerId: EntityId, val defenderId: EntityId) : GameEvent
 
 /** Internal notification; the shield itself is exposed through state projection. */
 @Serializable
@@ -3052,3 +3197,8 @@ data class DiceRolledEvent(
 @Serializable
 @SerialName("TeamBlockerChoiceEvent")
 data class TeamBlockerChoiceEvent(val playerId: EntityId, val description: String) : GameEvent
+
+/** Priority and subsequent turns follow the new order immediately. */
+@Serializable
+@SerialName("TurnOrderReversedEvent")
+data class TurnOrderReversedEvent(val newOrder: List<EntityId>) : GameEvent

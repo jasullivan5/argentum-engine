@@ -3,6 +3,7 @@ package com.wingedsheep.sdk.scripting.effects
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -55,7 +56,7 @@ data class GainControlByActivePlayerEffect(
  * different quantity (cards in hand, poison counters, etc.).
  */
 @Serializable
-sealed interface PlayerRankMetric {
+sealed interface PlayerRankMetric : TextReplaceable<PlayerRankMetric> {
     /** Each player's life total. (Ghazbán Ogre.) */
     @SerialName("LifeTotal")
     @Serializable
@@ -64,7 +65,12 @@ sealed interface PlayerRankMetric {
     /** How many creatures of [subtype] each player controls. (Thoughtbound Primoc.) */
     @SerialName("CreaturesOfSubtype")
     @Serializable
-    data class CreaturesOfSubtype(val subtype: Subtype) : PlayerRankMetric
+    data class CreaturesOfSubtype(val subtype: Subtype) : PlayerRankMetric {
+        override fun applyTextReplacement(replacer: TextReplacer): PlayerRankMetric {
+            val newSubtype = replacer.replaceSubtype(subtype)
+            return if (newSubtype != subtype) copy(subtype = newSubtype) else this
+        }
+    }
 }
 
 /**
@@ -149,10 +155,8 @@ data class GainControlByRankEffect(
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
-        val metric = metric
-        if (metric !is PlayerRankMetric.CreaturesOfSubtype) return this
-        val new = replacer.replaceSubtype(metric.subtype)
-        return if (new == metric.subtype) this else copy(metric = PlayerRankMetric.CreaturesOfSubtype(new))
+        val newMetric = metric.applyTextReplacement(replacer)
+        return if (newMetric !== metric) copy(metric = newMetric) else this
     }
 }
 
@@ -190,13 +194,27 @@ data class GiveControlToTargetPlayerEffect(
  *
  * @property target1 The first side (becomes the second side's controller's)
  * @property target2 The second side (becomes the first side's controller's)
+ * @property exchangeCollections Exchange all permanents in the two pipeline collections together
+ * (Cultural Exchange). Each collection must have the same size and a single controller.
  */
 @SerialName("ExchangeControl")
 @Serializable
 data class ExchangeControlEffect(
     val target1: EffectTarget = EffectTarget.ContextTarget(0),
-    val target2: EffectTarget = EffectTarget.ContextTarget(1)
+    val target2: EffectTarget = EffectTarget.ContextTarget(1),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val exchangeCollections: Boolean = false
 ) : Effect {
-    override val description: String =
+    init {
+        require(!exchangeCollections || (target1 is EffectTarget.PipelineTarget && target2 is EffectTarget.PipelineTarget)) {
+            "A group exchange requires two pipeline collections"
+        }
+    }
+
+    override val description: String = if (exchangeCollections) {
+        "Exchange control of the two groups of chosen permanents"
+    } else {
         "Exchange control of ${target1.description} and ${target2.description}"
+    }
 }

@@ -7,6 +7,7 @@ import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.state.components.stack.notedCardNamesOf
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.scripting.CardNamePool
@@ -59,17 +60,30 @@ class ChooseOptionPipelineExecutor(
             OptionType.CREATURE_TYPE -> Subtype.ALL_CREATURE_TYPES
             OptionType.COLOR -> listOf("White", "Blue", "Black", "Red", "Green")
             OptionType.BASIC_LAND_TYPE -> Subtype.ALL_BASIC_LAND_TYPES.toList()
+            OptionType.LAND_TYPE -> Subtype.ALL_LAND_TYPES.sorted()
             OptionType.CARD_TYPE -> CardType.CHOOSABLE_TYPE_NAMES
-            OptionType.CARD_NAME -> cardRegistry.cardNamesIn(effect.cardNamePool).sorted()
+            OptionType.CARD_NAME -> if (effect.unusedCardNames.isEmpty()) {
+                cardRegistry.cardNamesIn(effect.cardNamePool).sorted()
+            } else {
+                val source = context.sourceId ?: return EffectResult.success(state)
+                val used = if (context.objectReferences.isCurrent(context.objectReferences.source, state) &&
+                    source in state.getBattlefield()
+                ) notedCardNamesOf(state, source)
+                else context.lastKnownSourceSnapshot?.takeIf { it.entityId == source }?.notedCardNames.orEmpty()
+                effect.unusedCardNames.filterNot { it in used }
+            }
         }
 
         val excludedLower = effect.excludedOptions.map { it.lowercase() }.toSet()
         val options = allOptions.filter { it.lowercase() !in excludedLower }
 
+        if (options.isEmpty()) return EffectResult.success(state)
+
         val prompt = effect.prompt ?: when (effect.optionType) {
             OptionType.CREATURE_TYPE -> "Choose a creature type"
             OptionType.COLOR -> "Choose a color"
             OptionType.BASIC_LAND_TYPE -> "Choose a basic land type"
+            OptionType.LAND_TYPE -> "Choose a land type"
             OptionType.CARD_TYPE -> "Choose a card type"
             OptionType.CARD_NAME -> if (effect.cardNamePool == CardNamePool.ANY) "Name a card" else effect.cardNamePool.prompt
         }
@@ -93,7 +107,8 @@ class ChooseOptionPipelineExecutor(
             sourceName = sourceName,
             storeAs = effect.storeAs,
             options = options,
-            recordSlot = if (effect.recordOnSource) effect.optionType.recordSlot else null
+            noteCardName = effect.unusedCardNames.isNotEmpty(),
+            recordSlot = effect.sourceSlot ?: if (effect.recordOnSource) effect.optionType.recordSlot else null
         )
 
         return EffectResult.from(state.suspendForDecision(decision, continuation))

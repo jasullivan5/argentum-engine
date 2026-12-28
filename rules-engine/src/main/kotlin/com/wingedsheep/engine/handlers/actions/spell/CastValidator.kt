@@ -2,6 +2,7 @@ package com.wingedsheep.engine.handlers.actions.spell
 
 import com.wingedsheep.engine.mechanics.BeamMeUp
 import com.wingedsheep.engine.handlers.effects.AnnouncedDivision
+import com.wingedsheep.engine.mechanics.withCastingCostsOf
 import com.wingedsheep.engine.state.LifePaymentPurpose
 
 import com.wingedsheep.engine.core.AdditionalCostSelectionKind
@@ -39,6 +40,7 @@ import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.TargetingSourceType
+import com.wingedsheep.engine.handlers.continuations.entityIdToChosenTarget
 import com.wingedsheep.engine.handlers.actions.ActionHandler
 import com.wingedsheep.engine.handlers.costs.ForageCostResolver
 import com.wingedsheep.engine.handlers.effects.DamageUtils
@@ -72,6 +74,7 @@ import com.wingedsheep.engine.mechanics.mana.SpellPaymentContext
 import com.wingedsheep.engine.mechanics.mana.TapForGeneric
 import com.wingedsheep.engine.mechanics.mana.paymentSubtypesOf
 import com.wingedsheep.engine.mechanics.stack.StackResolver
+import com.wingedsheep.engine.mechanics.targeting.ControllingOpponentTargets
 import com.wingedsheep.engine.mechanics.targeting.TargetValidator
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
@@ -79,9 +82,8 @@ import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.battlefield.LinkedExileComponent
 import com.wingedsheep.engine.state.components.battlefield.PreparedSpellCopyComponent
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
-import com.wingedsheep.engine.state.components.identity.CantBeCounteredComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.state.components.identity.CopyOfComponent
 import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.LifeTotalComponent
@@ -107,12 +109,14 @@ import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.dsl.Patterns
+import com.wingedsheep.sdk.dsl.giftForModes
 import com.wingedsheep.sdk.dsl.giftKeyword
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityId
 import com.wingedsheep.sdk.scripting.AdditionalCost
 import com.wingedsheep.sdk.scripting.AdditionalCostPayment
+import com.wingedsheep.sdk.scripting.CardCostAction
 import com.wingedsheep.sdk.scripting.CastRestriction
 import com.wingedsheep.sdk.scripting.CastSpellTypesFromTopOfLibrary
 import com.wingedsheep.sdk.scripting.ChoiceSlot
@@ -130,18 +134,18 @@ import com.wingedsheep.sdk.scripting.TriggerBinding
 import com.wingedsheep.sdk.scripting.TriggeredAbility
 import com.wingedsheep.sdk.scripting.costs.CostAtom
 import com.wingedsheep.sdk.scripting.costs.PermanentCostAction
-import com.wingedsheep.sdk.scripting.effects.DividedDamageEffect
 import com.wingedsheep.sdk.scripting.effects.ModalEffect
 import com.wingedsheep.sdk.scripting.effects.StormCopyEffect
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import kotlin.reflect.KClass
 
 /**
  * Where a cast is being made from, and on what authority (CR 601.2a — the card moves from where it
- * is to the stack; casting it from anywhere but a hand needs a permission). The first route that
- * applies wins, in the order [CastValidator.castSource] tries them.
+ * is to the stack; casting it from anywhere but a hand needs a permission). Graveyard casts
+ * share [CastZoneResolver.graveyardCastRoute] with pricing and permission accounting.
  */
 internal enum class CastSourceRoute {
     HAND,
@@ -201,13 +205,22 @@ internal class CastValidator(
     private val castCostPayer: CastCostPayer,
     private val grantedKeywordResolver: com.wingedsheep.engine.mechanics.mana.GrantedKeywordResolver,
     private val predicateEvaluator: PredicateEvaluator,
-    private val legality: com.wingedsheep.engine.legality.LegalityKernel
+    private val legality: com.wingedsheep.engine.legality.LegalityKernel,
+    private val targetFinder: com.wingedsheep.engine.handlers.TargetFinder,
 ) {
 
     fun validate(inputState: GameState, action: CastSpell, duringResolution: Boolean = false): String? {
         if (action.declaredCostTimes > MAX_OPTIONAL_COST_REPEATS) {
             return "Optional cost payment count exceeds the engine safety limit"
         }
+        val counts = action.additionalCostPayment?.replicatePayments.orEmpty()
+        if (counts.isNotEmpty() && (
+                action.declaredCostSlot != ChoiceSlot.REPLICATED || action.declaredSecondCostTimes != 0 ||
+                    counts.size < 3 || counts.any { it !in 0..MAX_OPTIONAL_COST_REPEATS } ||
+                    counts.sumOf { it.toLong() } != action.declaredCostTimes.toLong()
+                )) return "Invalid replicate payments"
+        if ((action.xValue ?: 0) < 0) return "X can't be negative"
+        if (action.opponentTargetChooserId != null) return "Internal resume flag cannot be set by a player"
         if (com.wingedsheep.engine.mechanics.BestowCasts.selected(action) &&
             (action.castFaceDown || action.faceIndex != null || action.castFused)) return "Bestow cannot be combined with another face or face-down casting"
         if (com.wingedsheep.engine.mechanics.MutateCasts.selected(action) &&
@@ -233,15 +246,37 @@ internal class CastValidator(
             ?: return "Card not found: ${action.cardId}"
         val cardComponent = container.get<CardComponent>()
             ?: return "Not a card: ${action.cardId}"
-        com.wingedsheep.engine.mechanics.SplitSpellCasts.choiceFailure(
-            inputState, cardRegistry.getCard(cardComponent.cardDefinitionId), action
-        )?.let { return it }
-        val source = castSource(state, action, cardComponent)
+        val printed = cardRegistry.getCard(cardComponent.cardDefinitionId)?.withCastingCostsOf(state, action.cardId)
+        com.wingedsheep.engine.mechanics.SplitSpellCasts.choiceFailure(inputState, printed, action)?.let { return it }
+        // An invalid face would borrow the front's timing while skipping its cast restrictions.
+        action.faceIndex?.let { index ->
+            if (printed?.cardFaces?.getOrNull(index) == null) return "This card has no such face"
+        }
+        // A stale graveyard offer must not turn into an ordinary cast after a zone change.
+        if (action.graveyardCastRider != null && state.turnOrder.none { action.cardId in state.getGraveyard(it) }) {
+            return "This card is no longer in a graveyard"
+        }
+        val source = castSource(state, action, cardComponent, duringResolution)
             ?: return "Card is not in your hand"
-        val cardDef = com.wingedsheep.engine.mechanics.CastCharacteristics.definitionForCast(
-            cardRegistry.getCard(cardComponent.cardDefinitionId), action
-        )
+        val cardDef = com.wingedsheep.engine.mechanics.CastCharacteristics.definitionForCast(printed, action)
 
+        // The tap reduces only the harmonize cost. Resolve unnamed alternative casts the
+        // same way as pricing, including a card with more than one graveyard keyword.
+        if (action.alternativePayment?.harmonizeCreature != null &&
+            (action.castFaceDown || castCostTotaller.paidAlternativeCostType(state, action, cardDef) != AlternativeCostType.HARMONIZE)
+        ) return "You can only tap a creature for harmonize when paying the harmonize cost"
+
+        action.flashbackAbility?.let { selected ->
+            if (!action.useAlternativeCost || action.alternativeCostType != AlternativeCostType.FLASHBACK ||
+                FlashbackGrants.effectiveFlashback(
+                    state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator, selected
+                ) == null) return "This flashback cost is not available"
+        }
+        action.harmonizeAbility?.let { selected ->
+            if (!action.useAlternativeCost || action.alternativeCostType != AlternativeCostType.HARMONIZE ||
+                HarmonizeGrants.effectiveHarmonize(state, action.cardId, cardDef, selected) == null
+            ) return "This harmonize cost is not available"
+        }
         action.escapeAbility?.let { selected ->
             if (!action.useAlternativeCost || action.alternativeCostType != AlternativeCostType.ESCAPE ||
                 com.wingedsheep.engine.mechanics.EscapeCasts.effectiveEscape(
@@ -264,16 +299,46 @@ internal class CastValidator(
             if (!state.canPayLife(action.playerId, life, LifePaymentPurpose.CAST_SPELL)) return "Cannot pay optional life cost"
         }
         if (action.castFaceDown) return validateFaceDownCast(state, action, cardDef, duringResolution)
+        // A land is played, never cast (CR 305.1 / 305.9). Judged on the face being cast, so the spell side of
+        // a land card (an Adventure, a modal double-faced card) still is castable.
+        if (castTypeLine(action, cardComponent, cardDef, source).isLand) return "A land can't be cast"
         if (!duringResolution) validateTiming(state, action, cardComponent, cardDef, source)?.let { return it }
+        if (!castCostTotaller.namesAvailableAlternative(state, action, cardDef)) return "No alternative casting cost available"
         validateAlternativeCostSelections(state, action, cardDef)?.let { return it }
         validateAnnouncements(state, action, cardDef)?.let { return it }
         validateOwedCosts(state, action, cardDef)?.let { return it }
         validateOptionalCostKeywords(state, action, cardComponent, cardDef, source)?.let { return it }
-        validateTotalCost(state, action, cardComponent, cardDef, source)?.let { return it }
+        validateTotalCost(state, action, cardComponent, cardDef, source)?.let { error ->
+            if (opponentPicks(state, action, cardDef, source).none { picks ->
+                    validateTotalCost(state, action.copy(targets = action.targets + picks), cardComponent, cardDef, source) == null
+                }) return error
+        }
         validateTargets(state, action, cardDef, source)?.let { return it }
         validateDamageDistribution(state, action, cardDef, source)?.let { return it }
         validateGraveyardLifeCost(state, action)?.let { return it }
         return validateTargetLifeTaxes(state, action)
+    }
+
+    /**
+     * What an opponent could still pick for this cast's targets "of an opponent's choice": one entry
+     * per legal pick, the other opponent-chosen slots filled with any legal one. The total cost is
+     * determined once every target is chosen (CR 601.2f), so a discount for each target (Hinata,
+     * Dawn-Crowned) counts these too. Empty when no opponent chooses.
+     */
+    private fun opponentPicks(
+        state: GameState, action: CastSpell, cardDef: CardDefinition?, source: CastSource,
+    ): Sequence<List<ChosenTarget>> {
+        if (cardDef == null || action.castFaceDown) return emptySequence()
+        val pools = ownTargetRequirements(action, cardDef, source.transformedFace)
+            .filter(ControllingOpponentTargets::isOpponentChosen)
+            .applyTextReplacement(TextChanges.forSpell(state, action.cardId))
+            .map { targetFinder.findLegalTargets(state, it, action.playerId, action.cardId, targetingSourceType = TargetingSourceType.SPELL) }
+        if (pools.isEmpty() || pools.any { it.isEmpty() }) return emptySequence()
+        return pools.indices.asSequence().flatMap { slot ->
+            pools[slot].asSequence().map { pick ->
+                pools.mapIndexed { i, pool -> entityIdToChosenTarget(state, if (i == slot) pick else pool.first()) }
+            }
+        }
     }
 
     /** The life a graveyard-cast permission charges (Festival of Embers) is life paid to cast. */
@@ -287,81 +352,33 @@ internal class CastValidator(
      * the caster's hand needs a permission, and the routes are tried in a fixed order so a card two
      * of them could authorize is attributed to the first.
      */
-    private fun castSource(state: GameState, action: CastSpell, cardComponent: CardComponent): CastSource? {
+    private fun castSource(
+        state: GameState, action: CastSpell, cardComponent: CardComponent, duringResolution: Boolean
+    ): CastSource? {
         val playerId = action.playerId
         val cardId = action.cardId
-        val routes: List<Pair<CastSourceRoute, () -> Boolean>> = listOf(
-            CastSourceRoute.HAND to {
-                cardId in state.getZone(ZoneKey(playerId, Zone.HAND)) ||
-                    com.wingedsheep.engine.legalactions.utils.HandPlayGrants.isInOpenHand(state, playerId, cardId)
-            },
-            CastSourceRoute.TOP_OF_LIBRARY to { zoneResolver.isOnTopOfLibraryWithPermission(state, playerId, cardId) },
-            CastSourceRoute.EXILE_PERMISSION to { zoneResolver.isInExileWithPlayPermission(state, playerId, cardId) },
-            CastSourceRoute.SELF_ZONE_PERMISSION to { zoneResolver.hasMayCastSelfFromZonePermission(state, playerId, cardId, action) },
-            CastSourceRoute.PERMANENT_FROM_GRAVEYARD to {
-                zoneResolver.hasMayPlayPermanentFromGraveyardPermission(state, playerId, cardId, cardComponent)
-            },
-            CastSourceRoute.BEAM_ME_UP to {
-                action.useAlternativeCost && action.alternativeCostType == AlternativeCostType.BEAM_ME_UP &&
-                    BeamMeUp.selected(state, action, cardRegistry, predicateEvaluator) != null
-            },
-            CastSourceRoute.FLASHBACK to { zoneResolver.hasFlashbackPermission(state, playerId, cardId) },
-            // Harmonize (e.g., Channeled Dragonfire) — cast from graveyard for its harmonize cost;
-            // `hasHarmonizePermission` checks the graveyard zone + Harmonize keyword.
-            CastSourceRoute.HARMONIZE to { zoneResolver.hasHarmonizePermission(state, playerId, cardId) },
-            // Mayhem (CR 702.187, e.g. Swarm, Being of Bees) — cast from graveyard for its mayhem
-            // cost if you discarded it this turn; `hasMayhemPermission` checks the keyword + gate.
-            CastSourceRoute.MAYHEM to {
-                action.useAlternativeCost && action.altAllows(AlternativeCostType.MAYHEM) &&
-                    zoneResolver.hasMayhemPermission(state, playerId, cardId)
-            },
-            // Escape (CR 702.138a) — cast from graveyard for its escape cost.
-            CastSourceRoute.ESCAPE to {
-                action.useAlternativeCost && action.altAllows(AlternativeCostType.ESCAPE) &&
-                    zoneResolver.hasEscapePermission(state, playerId, cardId)
-            },
-            // Aftermath (CR 702.127a) — the aftermath half of a split card, cast from its owner's
-            // graveyard for its printed mana cost. Only the half the action names: the other half
-            // gains no graveyard permission from it.
-            CastSourceRoute.AFTERMATH to {
-                com.wingedsheep.engine.mechanics.AftermathCasts.graveyardCastFace(
-                    state, playerId, cardRegistry.getCard(cardComponent.cardDefinitionId), action
-                ) != null
-            },
-            CastSourceRoute.GRAVEYARD_PERMISSION to {
-                zoneResolver.hasMayCastFromGraveyardPermission(state, playerId, cardId, cardComponent)
-            },
-            CastSourceRoute.FORAGE_FROM_GRAVEYARD to {
-                zoneResolver.hasMayCastCreaturesFromGraveyardWithForage(state, playerId, cardId, cardComponent)
-            },
-            // Warp from graveyard (e.g., Timeline Culler) — `hasWarpPermission` checks both hand and
-            // graveyard; this route covers the graveyard case.
-            CastSourceRoute.WARP_FROM_GRAVEYARD to {
-                action.useAlternativeCost && zoneResolver.hasWarpPermission(state, playerId, cardId)
-            },
-            CastSourceRoute.COMMANDER to { zoneResolver.hasCommanderCastPermission(state, playerId, cardId) },
-            // Granted graveyard sneak (Ninja Teen): a creature card in the player's graveyard while
-            // they control an active "creature cards in your graveyard have sneak {cost}" grant.
-            CastSourceRoute.GRAVEYARD_SNEAK to {
-                action.useAlternativeCost && action.altAllows(AlternativeCostType.SNEAK) &&
-                    cardComponent.typeLine.isCreature &&
-                    cardId in state.getGraveyard(playerId) &&
-                    SneakWindow.graveyardSneakGrantCost(state, playerId, cardRegistry) != null
-            },
-        )
-        val route = routes.firstOrNull { (_, applies) -> applies() }?.first
-
-        // Disturb (CR 702.146a) — cast transformed from your graveyard for the disturb cost. The
-        // face this cast puts on the stack is the back face, and it drives timing and targeting
-        // (CR 712.8c), so the permission check hands back the face itself. Checked only once the
-        // hand, library, exile and self-zone routes are ruled out.
-        val disturbFace = if (
-            (route == null || route > CastSourceRoute.SELF_ZONE_PERMISSION) &&
-            action.useAlternativeCost && action.altAllows(AlternativeCostType.DISTURB)
-        ) {
+        val route = when {
+            cardId in state.getZone(ZoneKey(playerId, Zone.HAND)) ||
+                com.wingedsheep.engine.legalactions.utils.HandPlayGrants.isInOpenHand(state, playerId, cardId) ->
+                CastSourceRoute.HAND
+            // Casting a copy during resolution grants access to the copy alone, even when it
+            // was made in another player's hand. The original stays in that hand.
+            duringResolution && state.getEntity(cardId)?.has<CopyOfComponent>() == true &&
+                state.turnOrder.any { cardId in state.getHand(it) } &&
+                state.activeMayPlayFor(cardId, playerId, conditionEvaluator, cardRegistry).isNotEmpty() ->
+                CastSourceRoute.HAND
+            zoneResolver.isOnTopOfLibraryWithPermission(state, playerId, cardId) -> CastSourceRoute.TOP_OF_LIBRARY
+            state.turnOrder.any { cardId in state.getGraveyard(it) } ->
+                zoneResolver.graveyardCastRoute(state, action, cardComponent) ?: return null
+            zoneResolver.isInExileWithPlayPermission(state, playerId, cardId) -> CastSourceRoute.EXILE_PERMISSION
+            zoneResolver.hasMayCastSelfFromZonePermission(state, playerId, cardId, action) -> CastSourceRoute.SELF_ZONE_PERMISSION
+            zoneResolver.hasCommanderCastPermission(state, playerId, cardId) -> CastSourceRoute.COMMANDER
+            else -> return null
+        }
+        if (action.graveyardLifeCost != 0 && route != CastSourceRoute.GRAVEYARD_PERMISSION) return null
+        val disturbFace = if (route == CastSourceRoute.DISTURB) {
             zoneResolver.disturbCastFace(state, playerId, cardId)
         } else null
-        val resolvedRoute = route ?: (if (disturbFace != null) CastSourceRoute.DISTURB else return null)
 
         // Modal DFC back face (CR 712.11b) — the hand-side counterpart of disturb. The caster chose
         // the back face, so the card goes on the stack transformed for that face's own mana cost. No
@@ -375,7 +392,7 @@ internal class CastValidator(
         val transformedFace = disturbFace
             ?: modalBackFace
             ?: zoneResolver.permissionTransformedCastFace(state, playerId, cardId)
-        return CastSource(resolvedRoute, transformedFace)
+        return CastSource(route, transformedFace)
     }
 
     /**
@@ -393,8 +410,14 @@ internal class CastValidator(
         // Gift (CR 702.174a): the promise is an additional cost whose "payment" is choosing an
         // opponent, so the recipient must be an opponent of the caster and the card must actually
         // have gift.
+        // These choices are locked by the server-side decision, never by the initial declaration.
+        if (action.modeChooserId != null) return "The mode chooser is assigned while casting"
+        if ((cardDef?.script?.spellEffect as? ModalEffect)?.modeChooser == com.wingedsheep.sdk.scripting.references.Player.ChosenOpponent &&
+            (action.chosenModes.isNotEmpty() || action.targets.isNotEmpty())) {
+            return "An opponent chooses the mode before the caster chooses targets"
+        }
         action.giftRecipient?.let { recipient ->
-            if (cardDef?.giftKeyword() == null) {
+            if (action.castFaceDown || (cardDef?.giftKeyword() == null && cardDef?.giftForModes(action.chosenModes) == null)) {
                 return "${cardComponent.name} has no gift cost to promise"
             }
             if (recipient !in state.getOpponents(action.playerId)) {
@@ -451,6 +474,9 @@ internal class CastValidator(
     ): String? {
         val permissions = state.activeMayPlayFor(action.cardId, action.playerId, conditionEvaluator, cardRegistry)
         if (permissions.isEmpty()) return null
+        if (!action.useWithoutPayingManaCost && permissions.all { it.withoutPayingManaCost }) {
+            return "You may only cast this card without paying its mana cost"
+        }
         val isPrepareCopy = state.getEntity(action.cardId)?.has<PreparedSpellCopyComponent>() == true &&
             cardDef?.layout == com.wingedsheep.sdk.model.CardLayout.PREPARE
         val modalBack = action.useAlternativeCost && action.altAllows(AlternativeCostType.MODAL_BACK_FACE)
@@ -489,6 +515,9 @@ internal class CastValidator(
                 ?: permissions.firstNotNullOfOrNull { it.castColorCount }?.let { "spells with exactly $it colors" }
                 ?: permissions.firstNotNullOfOrNull { it.castSpellTypes }
                     ?.joinToString(" or ") { it.displayName.lowercase() }?.let { "$it spells" }
+            if (required == null && permissions.any { it.castTypeHistory != null }) {
+                return "Each spell cast with this permission must use a different nonland card type"
+            }
             return "You may only cast $required from there"
         }
         return null
@@ -496,14 +525,25 @@ internal class CastValidator(
 
     /**
      * Face-down casting — morph (CR 702.37a) or disguise (CR 702.168a). Both are "cast this card
-     * face down as a 2/2 for {3}" at sorcery speed; the mode only decides what the resulting
-     * permanent looks like and costs to turn up. Nothing printed on the card applies, so this is the
-     * whole check.
+     * face down as a 2/2 for {3}" at sorcery speed, unless an effect lets the player cast a spell
+     * with the face-down characteristics as though it had flash (CR 708.4: Vedalken Orrery, Scout's
+     * Warning); the mode only decides what the resulting permanent looks like and costs to turn up.
+     * Nothing printed on the card applies, so this is the whole check.
      */
     private fun validateFaceDownCast(state: GameState, action: CastSpell, cardDef: CardDefinition?, duringResolution: Boolean): String? {
-        val castableFaceDown = cardDef?.keywordAbilities?.any {
-            it is KeywordAbility.Morph || it is KeywordAbility.Disguise
-        } == true
+        // It has no characteristics but being a 2/2 creature (CR 708.2), so nothing printed on the card is there to choose.
+        val plain = action.copy(
+            targets = emptyList(), xValue = null, damageDistribution = null, faceIndex = null, castFused = false, castPrototyped = false,
+            chosenModes = emptyList(), modeTargetsOrdered = emptyList(), modeDamageDistribution = emptyMap(),
+            declaredCostSlot = null, declaredCostIndices = emptySet(), giftRecipient = null, splicedCardIds = emptyList(),
+            casualtyCreature = null, conspiredCreatures = emptyList(), additionalManaForCounters = 0, wasWaterbendPaid = false,
+        )
+        if (plain != action.copy(xValue = null) || (action.xValue ?: 0) != 0) return "A face-down spell has none of its card's choices"
+        // A graveyard card that lost its abilities (Yixlid Jailer) has no morph to cast it with.
+        val castableFaceDown = !state.projectedState.hasLostAbilitiesInGraveyard(action.cardId) &&
+            cardDef?.keywordAbilities?.any {
+                it is KeywordAbility.Morph || it is KeywordAbility.Disguise
+            } == true
         // An effect may allow casting any card face down (Illusionary Mask), through a permission
         // naming the card; without one, only morph and disguise do (CR 702.37d / 702.168a).
         val permittedFaceDown = state.mayPlayPermissions.any {
@@ -512,14 +552,27 @@ internal class CastValidator(
         if (!castableFaceDown && !permittedFaceDown) {
             return "This card cannot be cast face down (no morph or disguise ability)"
         }
-        if (!duringResolution && !turnManager.canPlaySorcerySpeed(state, action.playerId)) {
+        if (!duringResolution && !turnManager.canPlaySorcerySpeed(state, action.playerId) &&
+            !zoneResolver.hasGrantedFlash(state, action.cardId, action.playerId, castFaceDown = true)
+        ) {
             return "You can only cast face-down creatures at sorcery speed"
         }
         // "Cast it face down without paying its mana cost": the face-down {3} is waived too — but
         // only under that permission; morph's {3} is itself an alternative cost (CR 118.9a).
         if (permittedFaceDown && zoneResolver.hasPlayWithoutPayingCost(state, action.playerId, action.cardId)) return null
+        if (action.useWithoutPayingManaCost) return "A face-down spell can't be cast without paying its mana cost"
         return castCostPayer.validateManaPayment(state, action, costCalculator.calculateFaceDownCost(state, action.playerId))
     }
+
+    /** The type line of the face this action casts: the chosen face, a transformed cast's back, or the card's own. */
+    private fun castTypeLine(
+        action: CastSpell,
+        cardComponent: CardComponent,
+        cardDef: CardDefinition?,
+        source: CastSource,
+    ) = action.faceIndex?.let { cardDef?.cardFaces?.getOrNull(it)?.typeLine }
+        ?: source.transformedFace?.typeLine
+        ?: cardComponent.typeLine
 
     /**
      * Timing (CR 307.1 / 304.1 / 702.8a). For Adventure / split faces the face's type line decides
@@ -534,19 +587,26 @@ internal class CastValidator(
         source: CastSource,
     ): String? {
         val transformedFace = source.transformedFace
-        val effectiveTypeLine = action.faceIndex
-            ?.let { cardDef?.cardFaces?.getOrNull(it)?.typeLine }
-            ?: transformedFace?.typeLine
-            ?: cardComponent.typeLine
+        val effectiveTypeLine = castTypeLine(action, cardComponent, cardDef, source)
         if (effectiveTypeLine.isInstant) return null
-        // Printed flash comes off the same face as the type line above, for the same reason:
-        // CR 712.11c evaluates only the face being cast, so a modal DFC whose *front* has flash
-        // grants none to a sorcery-speed back. `transformedFace` is null for an ordinary cast, which
-        // leaves this reading the card's own keywords. A *granted* flash below is a property of the
-        // card object, not of a face, so it is unaffected.
-        val faceKeywords = action.faceIndex?.let { cardDef?.cardFaces?.getOrNull(it)?.keywords }
-            ?: transformedFace?.keywords ?: cardDef?.keywords ?: emptySet()
-        val grantedFlash = faceKeywords.contains(Keyword.FLASH) || zoneResolver.hasGrantedFlash(state, action.cardId, action.playerId, action.xValue)
+        // Printed and granted flash are judged on the same face as the type line above: CR 712.8c
+        // evaluates only the face being cast, so a modal DFC whose *front* has flash, or is a
+        // creature under a grant over creature spells, gives none to a sorcery-speed back. Null for
+        // an ordinary cast, which reads the card's own characteristics.
+        val castAs = action.faceIndex
+            ?.let { index -> cardDef?.cardFaces?.getOrNull(index)?.let { costCalculator.faceCharacteristics(cardDef, it) } }
+            ?: transformedFace
+        val scriptForTiming = (castAs ?: cardDef)?.script
+        scriptForTiming?.conditionalFlashTarget?.let { requirement ->
+            val host = action.targets.singleOrNull() as? com.wingedsheep.engine.state.components.stack.ChosenTarget.Permanent
+            if (host != null && predicateEvaluator.matchesChosenTarget(
+                    state, state.projectedState, host.entityId, requirement.filter.baseFilter,
+                    com.wingedsheep.engine.handlers.PredicateContext(controllerId = action.playerId, sourceId = action.cardId)
+                )) return null
+        }
+        val grantedFlash = com.wingedsheep.engine.mechanics.FlashTypeGrants.hasPrintedFlash(state, action.cardId, castAs ?: cardDef) ||
+            zoneResolver.hasGrantedFlash(state, action.cardId, action.playerId, action.xValue,
+                castAs = castAs, allowFlashSacrifice = action.useFlashSacrifice != false)
         // A from-exile may-play permission with an "as though it had flash" rider (Azula, Cunning
         // Usurper) lets a non-instant exiled card be cast at instant speed (CR 702.8).
         val mayPlayFlash = state.activeMayPlayFor(action.cardId, action.playerId, conditionEvaluator, cardRegistry)
@@ -561,8 +621,16 @@ internal class CastValidator(
         // alternative cost and must not borrow this one's timing.
         val grantedAltCostFlash = action.useAlternativeCost && cardDef != null &&
             action.alternativeCostType == AlternativeCostType.GRANTED &&
-            costCalculator.findAlternativeCastingCosts(state, action.playerId, cardDef).firstOrNull()?.asThoughFlash == true
-        if (!grantedFlash && !mayPlayFlash && !flashTimingKicker && !grantedAltCostFlash &&
+            costCalculator.chosenAlternativeCastingCost(state, action, castDefinition(action, cardDef))?.asThoughFlash == true
+        // The card's own alternative cost with a flash rider (Qasali Ambusher: "you may cast this
+        // creature without paying its mana cost and as though it had flash"). Explicit
+        // `SELF_ALTERNATIVE` only, for the same reason as the granted rider above.
+        val selfAltCostFlash = action.useAlternativeCost && cardDef != null &&
+            action.alternativeCostType == AlternativeCostType.SELF_ALTERNATIVE &&
+            cardDef.script.selfAlternativeCost?.asThoughFlash == true
+        val offering = action.useAlternativeCost && action.alternativeCostType == AlternativeCostType.EMERGE &&
+            EmergeCasts.printedEmerge(cardDef)?.offeringType != null
+        if (!offering && !grantedFlash && !mayPlayFlash && !flashTimingKicker && !grantedAltCostFlash && !selfAltCostFlash &&
             !isCastingForSneak(state, action, cardDef) &&
             !turnManager.canPlaySorcerySpeed(state, action.playerId)
         ) {
@@ -661,13 +729,41 @@ internal class CastValidator(
     /** The spell's printed optional costs plus any offspring a permanent grants it as it's cast. */
     private fun optionalCosts(state: GameState, action: CastSpell, cardDef: CardDefinition?) =
         com.wingedsheep.engine.mechanics.OffspringGrants.effectiveOptionalCosts(
-            state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator
+            state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator, action.faceIndex
         )
+
+    /** The characteristics [action] is cast with: the announced face's, or the whole card's. */
+    private fun castDefinition(action: CastSpell, cardDef: CardDefinition): CardDefinition =
+        action.faceIndex?.let { cardDef.cardFaces.getOrNull(it) }
+            ?.let { costCalculator.faceCharacteristics(cardDef, it) } ?: cardDef
+
+    /**
+     * A Pay-X-life cost defines X before targets and division are announced, just like {X}. Beside an
+     * {X} in the mana cost, that {X} is what announces it ([PayXLifeCostKind]).
+     */
+    internal fun announcedX(action: CastSpell, cardDef: CardDefinition): Int? {
+        val cast = castDefinition(action, cardDef)
+        return if (!cast.manaCost.hasX && cast.script.additionalCosts.any { it is AdditionalCost.PayXLife }) {
+            action.additionalCostPayment?.payXLifeAmount ?: 0
+        } else action.xValue
+    }
 
     private fun validateAnnouncements(state: GameState, action: CastSpell, cardDef: CardDefinition?): String? {
         if (cardDef == null) return null
-        if (cardDef.script.castRestrictions.isNotEmpty()) {
-            legality.castRestrictionsFailure(state, action.playerId, cardDef.script.castRestrictions)?.let { return it }
+        val restrictions = com.wingedsheep.engine.mechanics.CastCharacteristics.scriptForCast(cardDef, action).castRestrictions
+        if (restrictions.isNotEmpty()) {
+            legality.castRestrictionsFailure(state, action.playerId, restrictions, action.cardId)?.let { return it }
+        }
+        // CR 107.3b: a granted alternative cost with no X symbol leaves no choice of X.
+        if (action.useAlternativeCost && action.alternativeCostType == AlternativeCostType.GRANTED &&
+            (action.xValue ?: 0) > 0 && castDefinition(action, cardDef).manaCost.hasX && cardDef.script.xDefinedByOpponent == null &&
+            costCalculator.chosenAlternativeCastingCost(state, action, castDefinition(action, cardDef))?.manaCost?.hasX == false
+        ) return "X must be 0 when the alternative cost contains no X"
+        if (action.xValue != null && action.xValue != announcedX(action, cardDef)) {
+            return "X must match the amount of life paid"
+        }
+        legality.definedSpellXValues(state, action.playerId, action.cardId, cardDef.script)?.let { choices ->
+            if ((action.xValue ?: 0) !in choices) return "X must be one of ${choices.sorted()}"
         }
         legality.spellXMaximum(state, action.playerId, action.cardId, cardDef.script)?.let { cap ->
             if ((action.xValue ?: 0) > cap) return "X can't be greater than $cap"
@@ -676,6 +772,9 @@ internal class CastValidator(
         // paying its mana cost has 0 as its only legal X (CR 107.3b), so with a floor it can't be
         // cast at all, whatever X it claims. Resolution-time free casts (cascade, discover) are
         // refused by CastSpellHandler.resolutionCastProhibition.
+        if ((action.xValue ?: 0) > 0 && zoneResolver.graveyardGrantAdditionalCost(state, action)
+            is com.wingedsheep.sdk.scripting.AdditionalCost.PayLifeEqualToManaValueOfSpell
+        ) return "X must be zero when paying life instead of the mana cost"
         if (cardDef.script.xMinimum > 0 && action.useWithoutPayingManaCost) {
             return "X can't be 0, so this spell can't be cast without paying its mana cost"
         }
@@ -684,15 +783,14 @@ internal class CastValidator(
         }
         if (action.useAlternativeCost && action.altAllows(AlternativeCostType.FLASHBACK)) {
             val minX = FlashbackGrants.effectiveFlashback(
-                state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator
+                state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator, action.flashbackAbility
             )?.minimumXValue ?: 0
             if ((action.xValue ?: 0) < minX) return "X can't be less than $minX when cast with flashback"
         }
         if (action.chosenModes.isNotEmpty()) {
             val modalEffect = cardDef.script.spellEffect as? ModalEffect
-            if (modalEffect != null) {
-                validateChosenModeShape(state, modalEffect, action)?.let { return it }
-            }
+            if (modalEffect == null) return "This spell has no modes"
+            validateChosenModeShape(state, modalEffect, action)?.let { return it }
         }
         // The declared optional additional cost (kicker/offspring/bargain): the card must actually
         // have a keyword declaring that slot, so a hand-built action can't claim to have bargained a
@@ -708,6 +806,18 @@ internal class CastValidator(
             }
             return "This card does not have $mechanic"
         }
+        // The declared total fixes the number of targets. Neither filtering out a rate nor
+        // moving more payments to the second rate than the total can change what is owed.
+        val replicateCounts = action.additionalCostPayment?.replicatePayments.orEmpty()
+        if (replicateCounts.isNotEmpty() &&
+            replicateCounts.size != slotOptionalCosts(action, optionalCosts(state, action, cardDef)).size
+        ) return "Wrong number of replicate costs"
+        if (action.declaredSecondCostTimes !in 0..action.declaredCostTimes ||
+            (action.declaredSecondCostTimes > 0 &&
+                !slotOptionalCosts(action, optionalCosts(state, action, cardDef)).hasSplitRepeatableCost()) ||
+            ((action.declaredCostSlot == ChoiceSlot.ADDITIONAL_COST_PAID || action.declaredCostSlot == ChoiceSlot.REPLICATED) &&
+                action.declaredCostIndices.isNotEmpty())
+        ) return "Invalid split of optional costs"
         // Picking among a slot's costs ("Kicker [A] and/or [B]", CR 702.33b): each index must name
         // one of the costs the card lists under that slot.
         if (action.declaredCostSlot != null && action.declaredCostIndices.isNotEmpty() &&
@@ -748,19 +858,35 @@ internal class CastValidator(
      * ([CastCostPayer.owedAdditionalCosts]) — against the submitted payment (CR 601.2h).
      */
     private fun validateOwedCosts(state: GameState, action: CastSpell, cardDef: CardDefinition?): String? =
-        validateAdditionalCosts(state, castCostPayer.owedAdditionalCosts(state, action, cardDef), action)
+        validateAdditionalCosts(
+            state, castCostPayer.owedAdditionalCosts(state, action, cardDef), action,
+            leg = com.wingedsheep.engine.mechanics.cost.spell.CostLegs.announced(action, cardDef),
+        )
 
     /** The first reason the submitted payment can't pay [additionalCosts] (CR 601.2h), or null. */
-    private fun validateAdditionalCosts(state: GameState, additionalCosts: List<AdditionalCost>, action: CastSpell): String? {
+    private fun validateAdditionalCosts(
+        state: GameState,
+        additionalCosts: List<AdditionalCost>,
+        action: CastSpell,
+        leg: com.wingedsheep.engine.mechanics.cost.spell.CostLeg?,
+    ): String? {
         SpellCosts.validateChoiceDeclarations(additionalCosts, action.additionalCostChoices)?.let { return it }
         // Missing named branches are announced by execute() before targets or payment.
         val announcedCosts = SpellCosts.flattenComposites(additionalCosts).filterNot {
             it is AdditionalCost.Choice && it.choiceSlot != null && it.choiceSlot !in action.additionalCostChoices
         }
+        // One object can't pay for two costs, nor twice for the same one.
+        action.additionalCostPayment?.let { payment ->
+            val repeats = com.wingedsheep.engine.mechanics.cost.spell.PaymentChannel.entries.any { channel ->
+                channel.read(payment).let { it.size != it.toSet().size }
+            }
+            if (repeats) return "The same object can't be used to pay more than one cost"
+        }
         val check = SpellCostCheck(state, action, costHandler, predicateEvaluator)
         val reduced = SpellCosts.reduceAlternatives(announcedCosts, state, action.playerId,
-            action.additionalCostPayment, costHandler, action.additionalCostChoices)
-        reduced.firstNotNullOfOrNull { SpellCosts.validate(check, it) }?.let { return it }
+            action.additionalCostPayment, costHandler, action.additionalCostChoices, leg)
+        val shares = SpellCosts.shares(check, reduced)
+        reduced.withIndex().firstNotNullOfOrNull { (i, cost) -> SpellCosts.validate(check.sharing(shares[i]), cost) }?.let { return it }
         val totalLife = reduced.sumOf { SpellCosts.lifeToPay(check, it) }
         if (!state.canPayLife(action.playerId, totalLife, LifePaymentPurpose.CAST_SPELL)) return "Cannot pay combined additional life costs"
         return null
@@ -831,18 +957,21 @@ internal class CastValidator(
             }
             // Pass the spell's origin zone so a zone-scoped `fromZones` source (Warped Space) validates an
             // exile cast while staying withheld from hand casts.
-            if (!costCalculator.hasFreeCastPermission(state, action.playerId, cardDef, castCostTotaller.castSourceZone(state, action.cardId))) {
+            val sourceZone = castCostTotaller.castSourceZone(state, action.cardId)
+            val waived = sourceZone == Zone.EXILE &&
+                state.activeMayPlayFor(action.cardId, action.playerId, conditionEvaluator, cardRegistry)
+                    .any { it.withoutPayingManaCost }
+            if (!waived && !costCalculator.hasFreeCastPermission(state, action.playerId, cardDef, sourceZone)) {
                 return "'Without paying its mana cost' is not available (gate closed or no source on the battlefield)"
-            }
-            // CR 107.3b — casting an {X} spell without paying its mana cost leaves 0 as the only
-            // legal choice for X. The enumerator never asks for X on this variant; a client that
-            // announces one anyway is refused rather than handed a free X.
-            if ((action.xValue ?: 0) > 0 && cardComponent.manaCost.hasX) {
-                return "X must be 0 when casting a spell without paying its mana cost"
             }
         }
         val playForFree = zoneResolver.hasPlayWithoutPayingCost(state, action.playerId, action.cardId) ||
             action.useWithoutPayingManaCost
+        // CR 107.3b applies only to chosen X. A value defined by the spell itself
+        // still applies even if the mana cost isn't paid (CR 107.3c).
+        if (playForFree && (action.xValue ?: 0) > 0 && cardComponent.manaCost.hasX && cardDef?.script?.xDefinedByOpponent == null) {
+            return "X must be 0 when casting a spell without paying its mana cost"
+        }
         if (com.wingedsheep.engine.mechanics.BestowCasts.selected(action) && (playForFree ||
             state.getEntity(action.cardId)?.get<PlayWithFixedAlternativeManaCostComponent>()?.appliesTo(state, action.playerId) == true)) {
             return "Bestow cannot be combined with another alternative cost"
@@ -881,8 +1010,38 @@ internal class CastValidator(
             state, action, cardDef, cardComponent, playForFree,
             castingFromCommandZone = source.route == CastSourceRoute.COMMANDER,
         ) ?: return "No alternative casting cost available"
-        return castCostPayer.validateManaPayment(state, action, computedCost.cost, computedCost.paymentXValue)
+        if (alternativePayment != null) {
+            // The card has left the graveyard for the stack before costs are paid.
+            if (action.cardId in alternativePayment.delvedCards) return "A spell can't delve itself"
+            alternativePaymentHandler.validateConvokeAndDelve(
+                alternativePayment, computedCost.totalCost.withXAs(action.xValue ?: 0)
+            )?.let { return it }
+        }
+        val xLife = xPaidInLifeToo(action, cardDef)
+        // An alternative cost without the {X} leaves no X to pay in life either (CR 107.3b). An
+        // announced X is priced as generic mana, so look for the {X} in the price without one.
+        if (xLife > 0 && castCostTotaller.totalCost(
+                state, action.copy(xValue = null), cardDef, cardComponent, playForFree,
+                castingFromCommandZone = source.route == CastSourceRoute.COMMANDER,
+            )?.hasX != true
+        ) return "X must be 0 when the mana cost isn't paid"
+        // Life can't pay for X and make mana both (CR 119.4).
+        val payer = if (xLife == 0) state else state.withLifeTotal(action.playerId, state.lifeTotal(action.playerId) - xLife)
+        val full = castCostPayer.validateManaPayment(payer, action, computedCost.cost, computedCost.paymentXValue)
+        if (full == null || computedCost.cost.genericAmount == 0) return full
+        val printedAssist = !action.castFaceDown && cardDef?.hasKeyword(Keyword.ASSIST) == true
+        if (!printedAssist && Assist.grants(state, action.playerId, cardRegistry).isEmpty()) return full
+        // The helper chooses how much to contribute during payment. Colored pips remain the caster's.
+        return castCostPayer.validateManaPayment(
+            payer, action, computedCost.cost.reduceGeneric(computedCost.cost.genericAmount), computedCost.paymentXValue
+        )
     }
+
+    /** The announced X when the spell pays it in life beside the {X} of its mana cost; 0 otherwise. */
+    private fun xPaidInLifeToo(action: CastSpell, cardDef: CardDefinition?): Int =
+        action.xValue?.takeIf {
+            !action.castFaceDown && cardDef != null && com.wingedsheep.engine.mechanics.CastCharacteristics.xAlsoPaidInLife(cardDef, action) != null
+        } ?: 0
 
     /**
      * The chosen targets (CR 601.2c), against the requirements of the face and modes being cast —
@@ -892,15 +1051,35 @@ internal class CastValidator(
         targetBinding(state, action, cardDef, source.transformedFace)?.error
 
     /**
+     * Why the otherwise legal targets of [action] break a requirement on the whole announcement
+     * (CR 601.2c, "must choose at least one Flagbearer … if able"), or null. A cast made while an
+     * effect resolves chooses its targets after [validate] would have run, so it asks this instead.
+     */
+    internal fun requiredTargetError(
+        state: GameState,
+        action: CastSpell,
+        cardDef: CardDefinition?,
+        transformedFace: CardDefinition?,
+    ): String? {
+        if (action.targets.isEmpty() || state.projectedState.requiredTargetSubtypes.isEmpty()) return null
+        val binding = targetBinding(state, action, cardDef, transformedFace, announcement = false)
+        if (binding == null || binding.error != null) return null
+        return targetBinding(state, action, cardDef, transformedFace)?.error
+    }
+
+    /**
      * How the cast's flat target list splits across its requirements (CR 601.2c) — see
      * [TargetValidator.bindTargetGroups] — or null when the cast has no targets to bind. The same
      * requirements [validate] checks, so the handler records exactly the split that was validated.
+     * [announcement] also applies the rules on the announcement as a whole ([RequiredTargets]),
+     * which say nothing about how the list splits.
      */
     internal fun targetBinding(
         state: GameState,
         action: CastSpell,
         cardDef: CardDefinition?,
         transformedFace: CardDefinition?,
+        announcement: Boolean = true,
     ): TargetValidator.TargetGroupBinding? {
         if (cardDef == null) return null
         // Adventure / split face cast (CR 715 / 709) — read targets from the face's script. A
@@ -925,19 +1104,20 @@ internal class CastValidator(
             action.chosenModes.flatMap { modeIndex ->
                 modalEffect.modes.getOrNull(modeIndex)?.targetRequirements ?: emptyList()
             }
-        } else if (action.declaredCostSlot != null && cardDef.script.kickerTargetRequirements.isNotEmpty()) {
-            cardDef.script.kickerTargetRequirements
-        } else if (isCleaveCast(action, cardDef) && cardDef.script.cleaveTargetRequirements.isNotEmpty()) {
-            // Cleave (CR 702.148): removing bracketed text can change the legal target set (e.g.
-            // Fierce Retribution's "target [attacking] creature" → "target creature").
-            cardDef.script.cleaveTargetRequirements
-        } else if (isOverloadCast(action, cardDef)) {
-            // Overload (CR 702.96b): "target" became "each", so the spell takes no targets — and a
-            // client-supplied target list on an overloaded cast is malformed, not ignorable.
-            if (action.targets.isNotEmpty()) return TargetValidator.TargetGroupBinding(emptyList(), "An overloaded spell has no targets")
-            emptyList()
         } else {
-            effectiveScript.targetRequirements
+            // A client-supplied target list on an overloaded cast is malformed, not ignorable.
+            if (isOverloadCast(action, cardDef) && action.targets.isNotEmpty()) {
+                return TargetValidator.TargetGroupBinding(emptyList(), "An overloaded spell has no targets")
+            }
+            val own = ownTargetRequirements(action, cardDef, transformedFace)
+            // A target "of an opponent's choice" isn't the caster's to send: execute() asks an
+            // opponent for it, and their pick is checked as they make it.
+            val castersOwn = if (action.opponentTargetChooserId != null) own
+                else own.filterNot(ControllingOpponentTargets::isOpponentChosen)
+            if (castersOwn.isEmpty() && own.isNotEmpty() && action.targets.isNotEmpty()) {
+                return TargetValidator.TargetGroupBinding(emptyList(), "This spell's targets aren't chosen by its caster")
+            }
+            castersOwn
         }
         // Read through text-changing effects in force (CR 613.1c): the spell exists from 601.2a,
         // before its targets are chosen, so the enumerator offered targets against the changed text.
@@ -954,8 +1134,19 @@ internal class CastValidator(
             // this spell. They sit after the main spell's own requirements, so the flat target list
             // splits into the main slice followed by one slice per spliced card.
             addAll(SpliceCasts.targetRequirementsFor(state, action.splicedCardIds, cardRegistry))
-        }.map { req -> castText?.let { req.applyTextReplacement(it) } ?: req }
-        if (targetRequirements.isEmpty()) return null
+        }.applyTextReplacement(castText)
+        if (targetRequirements.isEmpty()) {
+            // A list the spell never asked for would still make its objects "the target of a spell".
+            val modesUndecided = modalEffect != null && action.chosenModes.isEmpty()
+            return if (action.targets.isEmpty() || modalTargetsDeferred || modesUndecided) null
+                else TargetValidator.TargetGroupBinding(emptyList(), "This spell has no targets")
+        }
+        // A prefilled "discard X cards" payment can announce X without sending xValue.
+        // Validate its target count against the same X that the cost will record on the spell. A
+        // random discard has no picks to announce X with, so there an unannounced X is 0.
+        val targetX = announcedX(action, cardDef) ?: effectiveScript.additionalCosts
+            .firstNotNullOfOrNull { cost -> (cost as? AdditionalCost.VariableCards)?.takeIf { it.action == CardCostAction.DISCARD } }
+            ?.let { if (it.random) 0 else action.additionalCostPayment?.discardedCards?.size ?: 0 }
         // An off-battlefield SetColors (Mycosynth Lattice) recolors the spell being cast.
         val sourceColors = state.projectedState.offBattlefieldColors(action.cardId)
             ?.mapNotNullTo(linkedSetOf()) { name -> com.wingedsheep.sdk.core.Color.entries.firstOrNull { it.name == name } }
@@ -979,14 +1170,14 @@ internal class CastValidator(
                 val size = modalEffect!!.modes.getOrNull(mode)?.targetRequirements?.size ?: 0
                 targetValidator.bindTargetGroups(
                     state, modeTargets, targetRequirements.subList(cursor, cursor + size), action.playerId,
-                    sourceColors, sourceSubtypes, action.cardId, action.xValue, TargetingSourceType.SPELL,
+                    sourceColors, sourceSubtypes, action.cardId, targetX, TargetingSourceType.SPELL,
                     declaredCostSlot = action.declaredCostSlot, declaredCostTimes = action.declaredCostTimes,
                 ).also { cursor += size }
             }
             val tailTargets = action.targets.drop(union.size)
             val tail = targetValidator.bindTargetGroups(
                 state, tailTargets, targetRequirements.subList(cursor, targetRequirements.size), action.playerId,
-                sourceColors, sourceSubtypes, action.cardId, action.xValue, TargetingSourceType.SPELL,
+                sourceColors, sourceSubtypes, action.cardId, targetX, TargetingSourceType.SPELL,
                 declaredCostSlot = action.declaredCostSlot, declaredCostTimes = action.declaredCostTimes,
             )
             (perMode + tail).firstNotNullOfOrNull { it.error }?.let {
@@ -1007,9 +1198,10 @@ internal class CastValidator(
             sourceColors = sourceColors,
             sourceSubtypes = sourceSubtypes,
             sourceId = action.cardId,
-            xValue = action.xValue,
+            xValue = targetX,
             targetingSourceType = TargetingSourceType.SPELL,
             explicitCounts = action.targetGroupCounts ?: modeCounts,
+            announcement = announcement,
             declaredCostSlot = action.declaredCostSlot,
             declaredCostTimes = action.declaredCostTimes,
         )
@@ -1020,7 +1212,7 @@ internal class CastValidator(
      * cleaved or overloaded effect when that variant is cast — or null when it divides nothing.
      */
     internal fun castDivision(action: CastSpell, cardDef: CardDefinition): Effect? {
-        val spellEffect = if (action.declaredCostSlot != null && cardDef.script.kickerSpellEffect != null) {
+        val spellEffect = if (action.declaredCostSlot.usesOptionalSpellText && cardDef.script.kickerSpellEffect != null) {
             cardDef.script.kickerSpellEffect
         } else if (isCleaveCast(action, cardDef) && cardDef.script.cleaveSpellEffect != null) {
             cardDef.script.cleaveSpellEffect
@@ -1045,7 +1237,7 @@ internal class CastValidator(
         division: Effect,
         transformedFace: CardDefinition?,
     ): List<ChosenTarget> {
-        val requirements = if (action.declaredCostSlot != null && cardDef.script.kickerTargetRequirements.isNotEmpty()) {
+        val requirements = if (action.declaredCostSlot.usesOptionalSpellText && cardDef.script.kickerTargetRequirements.isNotEmpty()) {
             cardDef.script.kickerTargetRequirements
         } else cardDef.script.targetRequirements
         if (AnnouncedDivision.groupIndex(division, requirements) == null) return action.targets
@@ -1055,7 +1247,7 @@ internal class CastValidator(
 
     /**
      * A spell that divides among its targets announces the division as it is cast (CR 601.2d) —
-     * required for divided damage among two or more targets: the distribution names exactly the chosen targets, sums to the amount divided, and
+     * required for divided damage or damage prevention among two or more targets: the distribution names exactly the chosen targets, sums to the amount divided, and
      * gives each at least the division's floor (1 for damage, the effect's `minPerTarget` for
      * counters). The kicked or cleaved effect is the one divided when that variant is cast. A
      * `dynamicTotal` is evaluated with the announced X — the same value the stack object carries to
@@ -1074,19 +1266,23 @@ internal class CastValidator(
         if (division == null) {
             return if (distribution != null) "This spell does not divide anything among its targets" else null
         }
-        val isDamage = division is DividedDamageEffect
-        val unit = if (isDamage) "damage" else "counters"
+        val required = AnnouncedDivision.mustBeAnnouncedAtCast(division) || cardDef.script.xDefinedByOpponent != null
+        val unit = AnnouncedDivision.unit(division) ?: "damage"
         val dividedTargets = dividedTargets(state, action, cardDef, division, source.transformedFace)
+        val castScript = castDefinition(action, cardDef).script
+        if (dividedTargets.isEmpty() && (announcedX(action, cardDef) ?: 0) > 0 &&
+            (castScript.xDefinedByOpponent != null || castScript.additionalCosts.any { it is AdditionalCost.PayXLife })
+        ) return "A positive division requires at least one target"
         if (distribution == null) {
             // A counter division submitted without a split divides at resolution, as an activation's does.
-            return if (isDamage && dividedTargets.size > 1) {
-                "Damage distribution required for this spell when targeting multiple creatures"
+            return if (required && dividedTargets.size > 1) {
+                "This spell must divide its $unit when it has multiple targets"
             } else null
         }
         if (distribution.keys != dividedTargets.map { it.toEntityId() }.toSet()) {
             return "Distribution targets must match chosen targets"
         }
-        val context = EffectContext(sourceId = action.cardId, controllerId = action.playerId, xValue = action.xValue)
+        val context = EffectContext(sourceId = action.cardId, controllerId = action.playerId, xValue = announcedX(action, cardDef))
         val total = AnnouncedDivision.total(state, division, context, predicateEvaluator.amounts, cardDef.script.castTimeCaptures)
         val totalDistributed = distribution.values.sum()
         if (totalDistributed != total) {
@@ -1136,7 +1332,7 @@ internal class CastValidator(
                 return "Conspire creature is not controlled by you"
             }
             if (!projected.isCreature(creatureId)) return "Conspire requires creatures"
-            if (container.has<TappedComponent>()) return "Conspire creature is already tapped"
+            if (!state.canTapForCost(creatureId, container)) return state.tapCostError(creatureId, "Conspire creature is already tapped")
             val sharesColor = spellColors.any { projected.hasColor(creatureId, it) }
             if (!sharesColor) return "Conspire creature shares no color with this spell"
         }
@@ -1194,12 +1390,9 @@ internal class CastValidator(
         // adventure / split cast — or a transformed one (disturb, modal DFC back, a `castTransformed`
         // permission) — is measured by the face on the stack, not the whole card.
         val castFace = action.faceIndex?.let { cardDef?.cardFaces?.getOrNull(it) }
-        val spellSubtypes = when {
-            castFace != null -> castFace.typeLine.subtypes.map { it.value }
-            transformedFace != null -> transformedFace.characteristicTypeLine.subtypes.map { it.value }
-            cardDef != null -> cardDef.characteristicTypeLine.subtypes.map { it.value }
-            else -> cardComponent.typeLine.subtypes.map { it.value }
-        }
+        val spellTypes = castFace?.typeLine ?: transformedFace?.characteristicTypeLine
+            ?: cardDef?.characteristicTypeLine ?: cardComponent.typeLine
+        val spellSubtypes = spellTypes.subtypes.map { it.value }
 
         if (action.splicedCardIds.size != action.splicedCardIds.distinct().size) {
             return "Cannot splice the same card onto a spell more than once"
@@ -1217,8 +1410,8 @@ internal class CastValidator(
                 ?: return "Spliced card definition not found"
             val splice = SpliceCasts.printedSplice(splicedDef)
                 ?: return "${splicedDef.name} does not have splice"
-            if (!SpliceCasts.qualityMatches(splice, spellSubtypes)) {
-                return "${splicedDef.name} can only be spliced onto a ${splice.onto} spell"
+            if (!SpliceCasts.qualityMatches(splice, spellSubtypes, spellTypes.isInstant || spellTypes.isSorcery)) {
+                return "${splicedDef.name} can only be spliced onto a ${splice.quality} spell"
             }
             // CR 702.47b — the splice is illegal outright when its own text couldn't be given the
             // targets it demands.
@@ -1277,9 +1470,19 @@ internal class CastValidator(
             cardId = action.cardId,
             controllerId = action.playerId,
             declaredCostSlot = action.declaredCostSlot,
-            blightPaid = action.additionalCostPayment?.blightTargets?.isNotEmpty() == true,
+            // A resolution-time cast that announced its blight half names the creature only after
+            // its modes are chosen; the announcement is what commits it to paying (CR 601.2b).
+            blightPaid = action.additionalCostPayment?.blightTargets?.isNotEmpty() == true ||
+                announcedLegBlights(state, action),
             conditionEvaluator = conditionEvaluator
         )
         return range.first to range.last
+    }
+
+    private fun announcedLegBlights(state: GameState, action: CastSpell): Boolean {
+        if (action.costLeg == null) return false
+        val cardDef = state.getEntity(action.cardId)?.get<CardComponent>()
+            ?.let { cardRegistry.getCard(it.cardDefinitionId)?.withCastingCostsOf(state, action.cardId) }
+        return com.wingedsheep.engine.mechanics.cost.spell.CostLegs.announced(action, cardDef)?.blight != null
     }
 }

@@ -1,8 +1,11 @@
 package com.wingedsheep.engine.mechanics
 
+import com.wingedsheep.engine.event.GrantedKeywordAbility
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.mechanics.mana.CostCalculator
+import com.wingedsheep.engine.mechanics.mana.GrantedKeywordResolver
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.liveStaticAbilities
@@ -13,6 +16,7 @@ import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.ChoiceSlot
 import com.wingedsheep.sdk.scripting.ConditionalStaticAbility
+import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.GrantOffspringToOwnSpells
 import com.wingedsheep.sdk.scripting.KeywordAbility
 
@@ -61,10 +65,16 @@ object OffspringGrants {
         }
     }
 
+    /** Match a grant against the type and mana cost of the face being cast. */
+    internal fun spellForOptionalCosts(cardDef: CardDefinition, faceIndex: Int?): CardDefinition =
+        faceIndex?.let { cardDef.cardFaces.getOrNull(it) }
+            ?.let { cardDef.copy(typeLine = it.typeLine, manaCost = it.manaCost, cardFaces = emptyList()) } ?: cardDef
+
     /**
      * Every optional additional cost [casterId] may declare while casting [cardId]: the card's
-     * printed ones, in printed order, then one granted offspring at the first matching grant's cost
-     * (a grant applies when its `spellFilter` matches the spell). [grants] defaults to a fresh scan;
+     * printed ones, in printed order and at the price "buyback costs cost {2} less" leaves them
+     * ([CostCalculator.effectiveOptionalCost]), each granted replicate, then one granted offspring at the first matching grant's cost
+     * (a grant applies when its `spellFilter` matches the spell). [faceIndex] is the face being cast, if any. [grants] defaults to a fresh scan;
      * an enumerator looping over many cards passes the one it computed up front.
      */
     fun effectiveOptionalCosts(
@@ -74,17 +84,49 @@ object OffspringGrants {
         casterId: EntityId,
         cardRegistry: CardRegistry,
         predicateEvaluator: PredicateEvaluator,
+        faceIndex: Int? = null,
         grants: List<GrantOffspringToOwnSpells> = grants(state, casterId, cardRegistry, predicateEvaluator),
     ): List<KeywordAbility.OptionalAdditionalCost> {
         val printed = cardDef?.keywordAbilities?.filterIsInstance<KeywordAbility.OptionalAdditionalCost>().orEmpty()
-        // Offspring only does anything on a permanent spell; granting it to an instant would let
-        // the declared slot pick kicker-only effects, which key off any declared slot.
-        if (grants.isEmpty() || cardDef?.typeLine?.isPermanent != true) return printed
+        val spell = cardDef?.let { spellForOptionalCosts(it, faceIndex) }
+        val priced = if (spell == null || printed.isEmpty()) printed else {
+            val calculator = CostCalculator(cardRegistry, predicateEvaluator)
+            printed.map { calculator.effectiveOptionalCost(state, it, spell, casterId, cardId) }
+        }
+        val available = if (spell == null) priced else priced + GrantedKeywordResolver(cardRegistry)
+            .replicateCosts(state, casterId, spell, cardId)
+        if (grants.isEmpty() || spell?.typeLine?.isPermanent != true) return available
         val context = PredicateContext(controllerId = casterId)
         val grant = grants.firstOrNull {
             predicateEvaluator.matches(state, state.projectedState, cardId, it.spellFilter, context)
-        } ?: return printed
-        return printed + grantedKeyword(grant)
+        } ?: return available
+        return available + grantedKeyword(grant)
+    }
+
+    /**
+     * Record the offspring the spell [cardId] gained "as you cast" it, paid for or not: an ability of
+     * the spell and of the permanent it becomes (CR 400.7b). [castOrigin] is the state the cast began
+     * in, so a granter sacrificed to pay for the spell still counts; [state] has the spell on the
+     * stack, judged as it was cast.
+     */
+    fun recordGained(
+        state: GameState,
+        castOrigin: GameState,
+        cardId: EntityId,
+        casterId: EntityId,
+        cardRegistry: CardRegistry,
+        predicateEvaluator: PredicateEvaluator,
+    ): GameState {
+        val context = PredicateContext(controllerId = casterId)
+        val grant = grants(castOrigin, casterId, cardRegistry, predicateEvaluator).firstOrNull {
+            predicateEvaluator.matches(state, state.projectedState, cardId, it.spellFilter, context)
+        } ?: return state
+        val type = state.getEntity(cardId)?.get<CardComponent>()?.typeLine
+        if (type?.isPermanent != true) return state
+        return state.copy(
+            grantedKeywordAbilities = state.grantedKeywordAbilities +
+                GrantedKeywordAbility(cardId, grantedKeyword(grant), Duration.Permanent, timestamp = state.timestamp)
+        )
     }
 
     private fun grantedKeyword(grant: GrantOffspringToOwnSpells): KeywordAbility.OptionalAdditionalCost =

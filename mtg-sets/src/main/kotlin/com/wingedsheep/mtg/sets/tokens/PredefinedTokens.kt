@@ -10,39 +10,40 @@ import com.wingedsheep.sdk.dsl.Costs
 import com.wingedsheep.sdk.dsl.DynamicAmounts
 import com.wingedsheep.sdk.dsl.Effects
 import com.wingedsheep.sdk.dsl.Filters
+import com.wingedsheep.sdk.dsl.Patterns
 import com.wingedsheep.sdk.dsl.Targets
 import com.wingedsheep.sdk.dsl.Triggers
 import com.wingedsheep.sdk.dsl.card
-import com.wingedsheep.sdk.dsl.Patterns
+import com.wingedsheep.sdk.dsl.grantedActivatedAbility
 import com.wingedsheep.sdk.model.CardDefinition
-import com.wingedsheep.sdk.scripting.TimingRule
-import com.wingedsheep.sdk.scripting.GrantActivatedAbility
-import com.wingedsheep.sdk.scripting.ActivatedAbility
-import com.wingedsheep.sdk.scripting.AbilityId
-import com.wingedsheep.sdk.scripting.values.ManaColorSet
 import com.wingedsheep.sdk.model.CardDefinition.Companion.doubleFacedPermanent
+import com.wingedsheep.sdk.scripting.AbilityId
+import com.wingedsheep.sdk.scripting.ActivatedAbility
 import com.wingedsheep.sdk.scripting.CanOnlyBlockCreaturesWith
 import com.wingedsheep.sdk.scripting.CantBlock
+import com.wingedsheep.sdk.scripting.CostModification
+import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.GrantActivatedAbility
+import com.wingedsheep.sdk.scripting.GrantDynamicStats
+import com.wingedsheep.sdk.scripting.GrantKeyword
+import com.wingedsheep.sdk.scripting.GrantWard
+import com.wingedsheep.sdk.scripting.KeywordAbility
+import com.wingedsheep.sdk.scripting.ModifySpellCost
+import com.wingedsheep.sdk.scripting.ModifyStats
+import com.wingedsheep.sdk.scripting.MustAttack
+import com.wingedsheep.sdk.scripting.SetBasePowerToughnessStatic
+import com.wingedsheep.sdk.scripting.SpellCostTarget
+import com.wingedsheep.sdk.scripting.TimingRule
 import com.wingedsheep.sdk.scripting.effects.BecomeCreatureEffect
 import com.wingedsheep.sdk.scripting.effects.ManaRestriction
 import com.wingedsheep.sdk.scripting.effects.SearchDestination
 import com.wingedsheep.sdk.scripting.effects.TransformEffect
-import com.wingedsheep.sdk.scripting.GameObjectFilter
-import com.wingedsheep.sdk.scripting.GrantDynamicStats
-import com.wingedsheep.sdk.scripting.GrantKeyword
-import com.wingedsheep.sdk.scripting.KeywordAbility
-import com.wingedsheep.sdk.scripting.GrantWard
-import com.wingedsheep.sdk.scripting.ModifyStats
-import com.wingedsheep.sdk.scripting.ModifySpellCost
-import com.wingedsheep.sdk.scripting.SpellCostTarget
-import com.wingedsheep.sdk.scripting.CostModification
-import com.wingedsheep.sdk.scripting.MustAttack
-import com.wingedsheep.sdk.scripting.SetBasePowerToughnessStatic
 import com.wingedsheep.sdk.scripting.effects.WardCost
+import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
-import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
+import com.wingedsheep.sdk.scripting.values.ManaColorSet
 import com.wingedsheep.sdk.scripting.targets.TargetObject
 
 /**
@@ -64,6 +65,7 @@ object PredefinedTokens {
      */
     val EldraziSpawn = card("Eldrazi Spawn") {
         typeLine = "Creature — Eldrazi Spawn"
+        oracleText = "Sacrifice this token: Add {C}."
         power = 0
         toughness = 1
 
@@ -85,6 +87,7 @@ object PredefinedTokens {
      */
     val Treasure = card("Treasure") {
         typeLine = "Artifact - Treasure"
+        oracleText = "{T}, Sacrifice this token: Add one mana of any color."
 
         activatedAbility {
             cost = Costs.Composite(
@@ -150,6 +153,8 @@ object PredefinedTokens {
      */
     val Meteorite = card("Meteorite") {
         typeLine = "Artifact"
+        oracleText = "When this token enters, it deals 2 damage to any target.\n" +
+            "{T}: Add one mana of any color."
 
         triggeredAbility {
             trigger = Triggers.self.enters()
@@ -176,6 +181,7 @@ object PredefinedTokens {
      */
     val Food = card("Food") {
         typeLine = "Artifact - Food"
+        oracleText = "{2}, {T}, Sacrifice this token: You gain 3 life."
 
         activatedAbility {
             cost = Costs.Composite(
@@ -221,6 +227,7 @@ object PredefinedTokens {
      */
     val Blood = card("Blood") {
         typeLine = "Artifact — Blood"
+        oracleText = "{1}, {T}, Discard a card, Sacrifice this token: Draw a card."
 
         activatedAbility {
             cost = Costs.Composite(
@@ -244,6 +251,7 @@ object PredefinedTokens {
      */
     val Clue = card("Clue") {
         typeLine = "Artifact — Clue"
+        oracleText = "{2}, Sacrifice this token: Draw a card."
 
         activatedAbility {
             cost = Costs.Composite(
@@ -266,6 +274,7 @@ object PredefinedTokens {
      */
     val Shard = card("Shard") {
         typeLine = "Enchantment — Shard"
+        oracleText = "{2}, Sacrifice this token: Scry 1, then draw a card."
 
         activatedAbility {
             cost = Costs.Composite(
@@ -287,6 +296,7 @@ object PredefinedTokens {
      */
     val Lander = card("Lander") {
         typeLine = "Artifact - Lander"
+        oracleText = "{2}, {T}, Sacrifice this token: Search your library for a basic land card, put it onto the battlefield tapped, then shuffle."
 
         activatedAbility {
             cost = Costs.Composite(
@@ -316,6 +326,7 @@ object PredefinedTokens {
      */
     val JustOneGlass = card("Just One Glass") {
         typeLine = "Artifact - Food"
+        oracleText = "{2}, {T}, Sacrifice this token: You gain 3 life."
 
         activatedAbility {
             cost = Costs.Composite(
@@ -331,6 +342,27 @@ object PredefinedTokens {
         }
     }
 
+    val Rock = card("Rock") {
+        typeLine = "Artifact — Equipment"
+        oracleText = "Equipped creature has '{1}, {T}, Sacrifice Rock: This creature deals 2 damage to any target.'\nEquip {1}"
+
+        staticAbility {
+            ability = GrantActivatedAbility(
+                ability = grantedActivatedAbility {
+                    cost = Costs.Composite(Costs.Mana("{1}"), Costs.Tap, Costs.SacrificeGrantingPermanent)
+                    val recipient = target(Targets.Any)
+                    effect = Effects.DealDamage(2, recipient)
+                },
+                filter = Filters.EquippedCreature,
+            )
+        }
+        equipAbility("{1}")
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/6/6/661cbde4-9444-4259-b2cf-7c8f9814a071.jpg?1783928585"
+        }
+    }
+
     /**
      * Sword token — a colorless Equipment artifact with:
      * "Equipped creature gets +1/+1" and equip {2}.
@@ -338,6 +370,8 @@ object PredefinedTokens {
      */
     val Sword = card("Sword") {
         typeLine = "Artifact — Equipment"
+        oracleText = "Equipped creature gets +1/+1.\n" +
+            "Equip {2}"
 
         staticAbility {
             ability = ModifyStats(+1, +1, Filters.EquippedCreature)
@@ -350,6 +384,20 @@ object PredefinedTokens {
         }
     }
 
+    val StoneforgedBlade = card("Stoneforged Blade") {
+        typeLine = "Artifact — Equipment"
+        oracleText = "Indestructible\nEquipped creature gets +5/+5 and has double strike.\nEquip {0}"
+
+        keywords(Keyword.INDESTRUCTIBLE)
+        staticAbility { ability = ModifyStats(5, 5, Filters.EquippedCreature) }
+        staticAbility { ability = GrantKeyword(Keyword.DOUBLE_STRIKE, Filters.EquippedCreature) }
+        equipAbility("{0}")
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/5/9/59a00cac-53ae-46ad-8468-e6d1db40b266.jpg?1783938792"
+        }
+    }
+
     /**
      * Neuroflux Heirloom — a colorless Equipment artifact token with:
      * "Equipped creature gets +1/+1" and equip {2}. The Sword shape under Star Trek's name;
@@ -357,6 +405,8 @@ object PredefinedTokens {
      */
     val NeurofluxHeirloom = card("Neuroflux Heirloom") {
         typeLine = "Artifact — Equipment"
+        oracleText = "Equipped creature gets +1/+1.\n" +
+            "Equip {2}"
 
         staticAbility {
             ability = ModifyStats(+1, +1, Filters.EquippedCreature)
@@ -377,6 +427,8 @@ object PredefinedTokens {
      */
     val Cragflame = card("Cragflame") {
         typeLine = "Legendary Artifact — Equipment"
+        oracleText = "Equipped creature gets +1/+1 and has vigilance, trample, and haste.\n" +
+            "Equip {2}"
 
         staticAbility {
             ability = ModifyStats(+1, +1, Filters.EquippedCreature)
@@ -409,6 +461,9 @@ object PredefinedTokens {
      */
     val IcingdeathFrostTongue = card("Icingdeath, Frost Tongue") {
         typeLine = "Legendary Artifact — Equipment"
+        oracleText = "Equipped creature gets +2/+0.\n" +
+            "Whenever equipped creature attacks, tap target creature defending player controls.\n" +
+            "Equip {2}"
         colorIdentity = "W"
 
         staticAbility {
@@ -437,6 +492,8 @@ object PredefinedTokens {
      */
     val Mutavault = card("Mutavault") {
         typeLine = "Land — Mutavault"
+        oracleText = "{T}: Add {C}.\n" +
+            "{1}: This token becomes a 2/2 creature with all creature types until end of turn. It's still a land."
 
         activatedAbility {
             cost = Costs.Tap
@@ -483,6 +540,38 @@ object PredefinedTokens {
             // "Monster // Sorcerer" flip token: the single image shows Monster upright; Sorcerer is
             // the bottom face and reads upside-down, so rotate 180° to display it correctly.
             imageUri = "https://cards.scryfall.io/normal/front/6/b/6b8a810b-8538-41c3-a792-dbd1a1845faa.jpg?1694737457"
+            imageRotation = 180
+            artist = "Rovina Cai"
+        }
+    }
+
+    val MarkOfTheRani = card("Mark of the Rani") {
+        typeLine = "Enchantment — Aura"
+        colorIndicator = "R"
+        oracleText = "Enchant creature\nEnchanted creature gets +2/+2 and is goaded."
+        auraTarget = TargetObject(filter = TargetFilter.Creature)
+
+        staticAbility { ability = ModifyStats(2, 2, Filters.EnchantedCreature) }
+        staticAbility { ability = com.wingedsheep.sdk.scripting.Goaded() }
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/7/a/7a4c1206-c36f-4fb4-9014-e8a822c97085.jpg?1783914716"
+        }
+    }
+
+    val VirtuousRole = card("Virtuous Role") {
+        typeLine = "Enchantment — Aura Role"
+        oracleText = "Enchant creature\nEnchanted creature gets +1/+1 for each enchantment you control."
+        auraTarget = TargetObject(filter = TargetFilter.Creature)
+
+        staticAbility {
+            val bonus = DynamicAmounts.battlefield(Player.You, GameObjectFilter.Enchantment).count()
+            ability = GrantDynamicStats(Filters.EnchantedCreature, bonus, bonus)
+        }
+
+        metadata {
+            // Virtuous is the lower face of Monster // Virtuous.
+            imageUri = "https://cards.scryfall.io/normal/front/2/7/27927100-2587-4e05-9957-eb183d46c1f0.jpg?1783914994"
             imageRotation = 180
             artist = "Rovina Cai"
         }
@@ -606,10 +695,10 @@ object PredefinedTokens {
         triggeredAbility {
             trigger = Triggers.attached.attacks()
             interveningIf = Conditions.EntityMatches(
-                EffectTarget.EnchantedCreature,
+                EffectTarget.TriggeringEntity,
                 GameObjectFilter.Creature.toughnessAtMost(3)
             )
-            effect = Effects.AddCounters(CounterType.PLUS_ONE_PLUS_ONE, 1, EffectTarget.EnchantedCreature)
+            effect = Effects.AddCounters(CounterType.PLUS_ONE_PLUS_ONE, 1, EffectTarget.TriggeringEntity)
         }
 
         metadata {
@@ -617,6 +706,69 @@ object PredefinedTokens {
             imageUri = "https://cards.scryfall.io/normal/front/c/f/cff8ef48-2988-4d21-837e-01f1459e07c5.jpg?1783914992"
             imageRotation = 180
             artist = "Rovina Cai"
+        }
+    }
+
+    val Mask = card("Mask") {
+        typeLine = "Enchantment — Aura"
+        colorIdentity = "W"
+        oracleText = "Enchant permanent\nUmbra armor"
+        auraTarget = TargetObject(filter = TargetFilter.Permanent)
+        keywords(Keyword.UMBRA_ARMOR)
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/b/2/b21b5504-c5ef-4dfc-8219-8db90aca7694.jpg?1783934358"
+            artist = "Johannes Voss"
+        }
+    }
+
+    val SmokeBlessing = card("Smoke Blessing") {
+        typeLine = "Enchantment — Aura"
+        colorIdentity = "R"
+        oracleText = "Enchant creature\nWhen enchanted creature dies, it deals 1 damage to its controller and you create a Treasure token."
+        auraTarget = TargetObject(filter = TargetFilter.Creature)
+
+        triggeredAbility {
+            trigger = Triggers.attached.dies()
+            effect = Effects.DealDamage(
+                1, EffectTarget.PlayerRef(Player.TriggeringPlayer),
+                damageSource = EffectTarget.TriggeringEntity
+            ) then Effects.CreateTreasure()
+        }
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/5/e/5eb01bef-8989-4b38-a303-0aafab1b33e5.jpg?1783923718"
+            artist = "Uriah Voth"
+        }
+    }
+
+    /**
+     * Settlement — the green Aura enchantment token Preston Garvey, Minuteman creates (Fallout):
+     * enchant land and "Enchanted land has '{T}: Add one mana of any color.'" Not a Role.
+     */
+    val Contract = card("Contract") {
+        typeLine = "Enchantment — Aura"
+        colorIdentity = "W"
+        oracleText = "Enchant creature\n" +
+            "Whenever enchanted creature attacks, it gets +2/+0 until end of turn if it's attacking " +
+            "one of your opponents. Otherwise, its controller loses 2 life."
+        auraTarget = TargetObject(filter = TargetFilter.Creature)
+
+        triggeredAbility {
+            trigger = Triggers.attached.attacks()
+            effect = Effects.If(
+                Conditions.EntityMatches(
+                    EffectTarget.TriggeringEntity,
+                    GameObjectFilter.Creature.attackingAnOpponent()
+                ),
+                then = Effects.ModifyStats(2, 0, EffectTarget.TriggeringEntity),
+                otherwise = Effects.LoseLife(2, EffectTarget.ControllerOfTriggeringEntity)
+            )
+        }
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/4/c/4c5e0caa-a043-41de-acbf-cdf3a6b6ab18.jpg?1783903575"
+            artist = "Brian Valeza"
         }
     }
 
@@ -680,6 +832,7 @@ object PredefinedTokens {
     val Incubator = doubleFacedPermanent(
         frontFace = card("Incubator") {
             typeLine = "Artifact — Incubator"
+            oracleText = "{2}: Transform this token."
 
             activatedAbility {
                 cost = Costs.Mana("{2}")
@@ -701,6 +854,7 @@ object PredefinedTokens {
      */
     val Map = card("Map") {
         typeLine = "Artifact — Map"
+        oracleText = "{1}, {T}, Sacrifice this token: Target creature you control explores. Activate only as a sorcery."
 
         activatedAbility {
             val creature = target(TargetFilter.CreatureYouControl)
@@ -728,6 +882,8 @@ object PredefinedTokens {
      */
     val Drone = card("Drone") {
         typeLine = "Artifact Creature — Drone"
+        oracleText = "Flying\n" +
+            "This token can block only creatures with flying."
         power = 1
         toughness = 1
 
@@ -756,6 +912,7 @@ object PredefinedTokens {
      */
     val Everywhere = card("Everywhere") {
         typeLine = "Token Land — Plains Island Swamp Mountain Forest"
+        oracleText = "({T}: Add {W}, {U}, {B}, {R}, or {G}.)"
 
         activatedAbility {
             cost = Costs.Tap
@@ -798,6 +955,7 @@ object PredefinedTokens {
      */
     val Munitions = card("Munitions") {
         typeLine = "Artifact"
+        oracleText = "When this token leaves the battlefield, it deals 2 damage to any target."
 
         triggeredAbility {
             val anyTarget = target(Targets.Any)
@@ -821,6 +979,7 @@ object PredefinedTokens {
      */
     val Mutagen = card("Mutagen") {
         typeLine = "Artifact — Mutagen"
+        oracleText = "{1}, {T}, Sacrifice this token: Put a +1/+1 counter on target creature. Activate only as a sorcery."
 
         activatedAbility {
             val creature = target(TargetFilter.Creature)
@@ -901,6 +1060,7 @@ object PredefinedTokens {
      */
     val Vehicle = card("Vehicle") {
         typeLine = "Artifact — Vehicle"
+        oracleText = "Crew 1"
         power = 3
         toughness = 2
 
@@ -908,6 +1068,46 @@ object PredefinedTokens {
 
         metadata {
             imageUri = "https://cards.scryfall.io/normal/front/a/3/a3803365-ed78-409f-8ca5-7aa3634faf76.jpg?1783907677"
+        }
+    }
+
+    val TheBlackjack = card("The Blackjack") {
+        typeLine = "Legendary Artifact — Vehicle"
+        oracleText = "Flying, crew 2"
+        power = 3
+        toughness = 3
+
+        keywords(Keyword.FLYING)
+        keywordAbility(KeywordAbility.crew(2))
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/a/f/af39ce29-47bb-42bf-8d3d-224bdce96a83.jpg?1783906141"
+        }
+    }
+
+    /** Stridehangar Automaton adds this token once per artifact token creation event. */
+    val Thopter = card("Thopter") {
+        typeLine = "Artifact Creature — Thopter"
+        oracleText = "Flying"
+        power = 1
+        toughness = 1
+        keywords(Keyword.FLYING)
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/7/8/78e52380-13a1-44fe-b762-e71261cac3d0.jpg?1738355254"
+        }
+    }
+
+    /** The creating effect sets this Vehicle's base stats to the amount of energy paid. */
+    val NalaarAetherjet = card("Nalaar Aetherjet") {
+        typeLine = "Artifact — Vehicle"
+        oracleText = "Flying\nCrew 2"
+        keywords(Keyword.FLYING)
+        keywordAbility(KeywordAbility.crew(2))
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/8/f/8f712a61-12c3-4d8e-93be-2b00dce4acbc.jpg?1783907669"
+            artist = "Victor Sales"
         }
     }
 
@@ -924,6 +1124,8 @@ object PredefinedTokens {
      */
     val Zeppelin = card("Zeppelin") {
         typeLine = "Artifact — Vehicle"
+        oracleText = "Flying\n" +
+            "Crew 3"
         power = 5
         toughness = 5
 
@@ -1177,6 +1379,7 @@ object PredefinedTokens {
      */
     val Pest = card("Pest") {
         typeLine = "Creature — Pest"
+        oracleText = "When this token dies, you gain 1 life."
         colorIdentity = "BG"
         power = 1
         toughness = 1
@@ -1363,6 +1566,35 @@ object PredefinedTokens {
         }
     }
 
+    /** Scrap is also the name of an instant, so the token uses a distinct lookup key. */
+    val ScrapToken = card("Scrap Token") {
+        typeLine = "Artifact"
+        metadata {
+            artist = "Drew Tucker"
+            imageUri = "https://cards.scryfall.io/normal/front/f/3/f36fdf0d-035d-4313-87f5-4a2502a20518.jpg?1783919915"
+        }
+    }
+
+    val Vibranium = card("Vibranium") {
+        typeLine = "Artifact — Vibranium"
+        keywords(Keyword.INDESTRUCTIBLE)
+        oracleText = "Indestructible\n{T}: Add {C}. This mana can't be spent to cast a nonartifact spell."
+
+        activatedAbility {
+            cost = Costs.Tap
+            effect = Effects.AddColorlessMana(
+                1,
+                restriction = ManaRestriction.CannotCastSpellsOtherThan(setOf(CardType.ARTIFACT)),
+            )
+            manaAbility = true
+            description = "{T}: Add {C}. This mana can't be spent to cast a nonartifact spell."
+        }
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/2/5/252ff4c7-758e-4ceb-aed1-ef15a94e245e.jpg?1783902805"
+        }
+    }
+
     /**
      * Icy Manalith — the colorless snow artifact token with "{T}: Add one mana of any color."
      * Created by Svella, Ice Shaper. Being snow, the mana it makes is snow mana.
@@ -1446,6 +1678,21 @@ object PredefinedTokens {
         }
     }
 
+    val VolosJournal = card("Volo's Journal") {
+        typeLine = "Legendary Artifact — Book"
+        oracleText = "Hexproof\nWhenever you cast a creature spell, note one of its creature types that hasn't been noted for this artifact."
+
+        keywords(Keyword.HEXPROOF)
+        triggeredAbility {
+            trigger = Triggers.you.casts(GameObjectFilter.Creature)
+            effect = Effects.NoteCreatureType(amongTypesOf = EffectTarget.TriggeringEntity)
+        }
+
+        metadata {
+            imageUri = "https://cards.scryfall.io/normal/front/7/f/7f0fe7c9-b0ab-4d48-94d0-99e7bee0c0de.jpg?1783922318"
+        }
+    }
+
     /**
      * Tamiyo's Notebook — a legendary colorless Book artifact token with
      * "Spells you cast cost {2} less to cast" and "{T}: Draw a card."
@@ -1478,6 +1725,7 @@ object PredefinedTokens {
      */
     val Junk = card("Junk") {
         typeLine = "Artifact — Junk"
+        oracleText = "{T}, Sacrifice this token: Exile the top card of your library. You may play that card this turn. Activate only as a sorcery."
         activatedAbility {
             description = "Exile the top card of your library. You may play it this turn."
             cost = Costs.Composite(Costs.Tap, Costs.SacrificeSelf)
@@ -1490,7 +1738,32 @@ object PredefinedTokens {
         }
     }
 
+    val Sanctum = card("Sanctum") {
+        typeLine = "Land"
+        oracleText = "{T}: Add one mana of any color."
+        activatedAbility {
+            cost = Costs.Tap
+            manaAbility = true
+            effect = Effects.AddAnyColorMana()
+        }
+    }
+
+    val SeleniasCurse = card("Selenia's Curse") {
+        typeLine = "Legendary Enchantment — Aura Curse"
+        colorIdentity = "B"
+        oracleText = "Enchant player\nIf enchanted player would lose life, they lose twice that much life instead."
+        auraTarget = Targets.Player
+        replacementEffect(
+            com.wingedsheep.sdk.scripting.ModifyLifeLoss(
+                multiplier = 2,
+                appliesTo = com.wingedsheep.sdk.scripting.EventPattern.LifeLossEvent(player = Player.EnchantedPlayer)
+            )
+        )
+    }
+
     val allTokens: List<CardDefinition> = listOf(
+        Sanctum,
+        SeleniasCurse,
         Junk,
         EldraziSpawn,
         Treasure,
@@ -1503,17 +1776,24 @@ object PredefinedTokens {
         Lander,
         JustOneGlass,
         Map,
+        Rock,
         Sword,
+        StoneforgedBlade,
         NeurofluxHeirloom,
         Cragflame,
         IcingdeathFrostTongue,
         Mutavault,
         SorcererRole,
         MonsterRole,
+        VirtuousRole,
+        MarkOfTheRani,
         RoyalRole,
         CursedRole,
         WickedRole,
         YoungHeroRole,
+        Mask,
+        SmokeBlessing,
+        Contract,
         Settlement,
         Incubator,
         Drone,
@@ -1527,6 +1807,9 @@ object PredefinedTokens {
         Pest,
         PhyrexianMite,
         Vehicle,
+        TheBlackjack,
+        Thopter,
+        NalaarAetherjet,
         Zeppelin,
         TheVoid,
         Redwing,
@@ -1543,9 +1826,12 @@ object PredefinedTokens {
         ForestTentacle,
         ForestDryad,
         Powerstone,
+        ScrapToken,
+        Vibranium,
         IcyManalith,
         ReplicatedRing,
         TamiyosNotebook,
+        VolosJournal,
         Feather,
         LandMine,
         Gold,

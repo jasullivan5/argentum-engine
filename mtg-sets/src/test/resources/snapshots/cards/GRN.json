@@ -31,7 +31,15 @@
                 "targetRequirement": {
                     "type": "TargetObject",
                     "filter": {
-                        "baseFilter": "creature ctrl:opponent"
+                        "baseFilter": {
+                            "cardPredicates": [
+                                "IsCreature"
+                            ],
+                            "controllerPredicate": {
+                                "type": "ControllerNot",
+                                "predicate": "ControlledByYou"
+                            }
+                        }
                     },
                     "id": "t0"
                 }
@@ -324,7 +332,7 @@
 // Assure // Assemble
 {
     "name": "Assure // Assemble",
-    "manaCost": "",
+    "manaCost": "{G/W}{G/W}{4}{G}{W}",
     "typeLine": "Instant",
     "oracleText": "Put a +1/+1 counter on target creature. That creature gains indestructible until end of turn.\n//\nCreate three 2/2 green and white Elf Knight creature tokens with vigilance.",
     "metadata": {
@@ -406,8 +414,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Attendant of Vraska
@@ -505,7 +512,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             },
             {
                 "id": "Aurelia, Exemplar of Justice:2",
@@ -661,7 +669,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ]
     },
@@ -748,7 +757,7 @@
             "amount": {
                 "type": "Add",
                 "left": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Exile",
                     "filter": {
@@ -767,7 +776,7 @@
                     }
                 },
                 "right": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": {
@@ -1034,7 +1043,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ]
     },
@@ -1245,7 +1255,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ],
         "activatedAbilities": [
@@ -1534,45 +1545,55 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards a card"
                 }
             }
         ]
@@ -2240,7 +2261,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature tou>=4"
+                        "group": {
+                            "baseFilter": "creature tou>=4"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -2508,11 +2531,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -2520,32 +2544,6 @@
                         "baseFilter": "nonland permanent ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Conclave Tribunal:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -2564,7 +2562,7 @@
 // Connive // Concoct
 {
     "name": "Connive // Concoct",
-    "manaCost": "",
+    "manaCost": "{2}{U/B}{U/B}{3}{U}{B}",
     "typeLine": "Sorcery",
     "oracleText": "Gain control of target creature with power 2 or less.\n//\nSurveil 3, then return a creature card from your graveyard to the battlefield.",
     "metadata": {
@@ -2669,8 +2667,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Cosmotronic Wave
@@ -2732,7 +2729,7 @@
             "source": {
                 "type": "Add",
                 "left": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Exile",
                     "filter": {
@@ -2751,7 +2748,7 @@
                     }
                 },
                 "right": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": {
@@ -3728,8 +3725,8 @@
 // Discovery // Dispersal
 {
     "name": "Discovery // Dispersal",
-    "manaCost": "",
-    "typeLine": "Sorcery",
+    "manaCost": "{1}{U/B}{3}{U}{B}",
+    "typeLine": "Sorcery Instant",
     "oracleText": "Surveil 2, then draw a card. (To surveil 2, look at the top two cards of your library, then put any number of them into your graveyard and the rest on top of your library in any order.)\n//\nEach opponent returns a nonland permanent they control with the greatest mana value among permanents they control to its owner's hand, then discards a card.",
     "metadata": {
         "collectorNumber": "223",
@@ -3803,7 +3800,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "nonland permanent",
+                                            "group": {
+                                                "baseFilter": "nonland permanent"
+                                            },
                                             "player": "You"
                                         },
                                         "storeAs": "gathered0"
@@ -3840,52 +3839,61 @@
                             }
                         },
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "GatherCards",
-                                        "source": {
-                                            "type": "FromZone",
-                                            "zone": "Hand"
-                                        },
-                                        "storeAs": "hand"
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "ForEach",
+                                    "space": {
+                                        "type": "IterationSpace.Players",
+                                        "players": "EachOpponent"
                                     },
-                                    {
-                                        "type": "SelectFromCollection",
-                                        "from": "hand",
-                                        "selection": {
-                                            "type": "ChooseExactly",
-                                            "count": {
-                                                "type": "Fixed",
-                                                "amount": 1
+                                    "body": {
+                                        "type": "Composite",
+                                        "effects": [
+                                            {
+                                                "type": "GatherCards",
+                                                "source": {
+                                                    "type": "FromZone",
+                                                    "zone": "Hand"
+                                                },
+                                                "storeAs": "gathered1"
+                                            },
+                                            {
+                                                "type": "SelectFromCollection",
+                                                "from": "gathered1",
+                                                "selection": {
+                                                    "type": "ChooseExactly",
+                                                    "count": {
+                                                        "type": "Fixed",
+                                                        "amount": 1
+                                                    }
+                                                },
+                                                "storeSelected": "selected2",
+                                                "prompt": "Choose a card to discard"
                                             }
-                                        },
-                                        "storeSelected": "discarded"
+                                        ]
                                     },
-                                    {
-                                        "type": "MoveCollection",
-                                        "from": "discarded",
-                                        "destination": {
-                                            "type": "ToZone",
-                                            "zone": "Graveyard"
-                                        },
-                                        "moveType": "Discard"
+                                    "collectCollections": {
+                                        "selected2": "collected3"
                                     }
-                                ]
-                            }
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "collected3",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard"
+                                    },
+                                    "moveType": "Discard"
+                                }
+                            ],
+                            "descriptionOverride": "Each opponent discards a card"
                         }
                     ]
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Disinformation Campaign
@@ -3913,45 +3921,55 @@
                             }
                         },
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "GatherCards",
-                                        "source": {
-                                            "type": "FromZone",
-                                            "zone": "Hand"
-                                        },
-                                        "storeAs": "hand"
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "ForEach",
+                                    "space": {
+                                        "type": "IterationSpace.Players",
+                                        "players": "EachOpponent"
                                     },
-                                    {
-                                        "type": "SelectFromCollection",
-                                        "from": "hand",
-                                        "selection": {
-                                            "type": "ChooseExactly",
-                                            "count": {
-                                                "type": "Fixed",
-                                                "amount": 1
+                                    "body": {
+                                        "type": "Composite",
+                                        "effects": [
+                                            {
+                                                "type": "GatherCards",
+                                                "source": {
+                                                    "type": "FromZone",
+                                                    "zone": "Hand"
+                                                },
+                                                "storeAs": "gathered1"
+                                            },
+                                            {
+                                                "type": "SelectFromCollection",
+                                                "from": "gathered1",
+                                                "selection": {
+                                                    "type": "ChooseExactly",
+                                                    "count": {
+                                                        "type": "Fixed",
+                                                        "amount": 1
+                                                    }
+                                                },
+                                                "storeSelected": "selected2",
+                                                "prompt": "Choose a card to discard"
                                             }
-                                        },
-                                        "storeSelected": "discarded"
+                                        ]
                                     },
-                                    {
-                                        "type": "MoveCollection",
-                                        "from": "discarded",
-                                        "destination": {
-                                            "type": "ToZone",
-                                            "zone": "Graveyard"
-                                        },
-                                        "moveType": "Discard"
+                                    "collectCollections": {
+                                        "selected2": "collected3"
                                     }
-                                ]
-                            }
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "collected3",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard"
+                                    },
+                                    "moveType": "Discard"
+                                }
+                            ],
+                            "descriptionOverride": "Each opponent discards a card"
                         }
                     ]
                 }
@@ -4794,7 +4812,7 @@
 // Expansion // Explosion
 {
     "name": "Expansion // Explosion",
-    "manaCost": "",
+    "manaCost": "{U/R}{U/R}{X}{U}{U}{R}{R}",
     "typeLine": "Instant",
     "oracleText": "Copy target instant or sorcery spell with mana value 4 or less. You may choose new targets for the copy.\n//\nExplosion deals X damage to any target. Target player draws X cards.",
     "metadata": {
@@ -4903,8 +4921,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Experimental Frenzy
@@ -5008,7 +5025,7 @@
 // Find // Finality
 {
     "name": "Find // Finality",
-    "manaCost": "",
+    "manaCost": "{B/G}{B/G}{4}{B}{G}",
     "typeLine": "Sorcery",
     "oracleText": "Return up to two target creature cards from your graveyard to your hand.\n//\nYou may put two +1/+1 counters on a creature you control. Then all creatures get -4/-4 until end of turn.",
     "metadata": {
@@ -5132,8 +5149,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Fire Urchin
@@ -5349,7 +5365,7 @@
 // Flower // Flourish
 {
     "name": "Flower // Flourish",
-    "manaCost": "",
+    "manaCost": "{G/W}{4}{G}{W}",
     "typeLine": "Sorcery",
     "oracleText": "Search your library for a basic Forest or Plains card, reveal it, put it into your hand, then shuffle.\n//\nCreatures you control get +2/+2 until end of turn.",
     "metadata": {
@@ -5441,8 +5457,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Fresh-Faced Recruit
@@ -5908,7 +5923,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ],
         "activatedAbilities": [
@@ -6206,7 +6222,7 @@
             {
                 "type": "EntersWithDynamicCounters",
                 "count": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "creature"
@@ -6754,7 +6770,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ]
     },
@@ -6796,7 +6813,7 @@
                             "source": {
                                 "type": "TopOfLibrary",
                                 "count": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Graveyard",
                                     "filter": "creature"
@@ -6825,7 +6842,7 @@
                                     {
                                         "type": "ManaValueAtMostDynamic",
                                         "amount": {
-                                            "type": "Count",
+                                            "type": "AggregateZone",
                                             "player": "You",
                                             "zone": "Graveyard",
                                             "filter": "creature"
@@ -7339,7 +7356,7 @@
 // Integrity // Intervention
 {
     "name": "Integrity // Intervention",
-    "manaCost": "",
+    "manaCost": "{R/W}{2}{R}{W}",
     "typeLine": "Instant",
     "oracleText": "Target creature gets +2/+2 until end of turn.\n//\nIntervention deals 3 damage to any target and you gain 3 life.",
     "metadata": {
@@ -7423,8 +7440,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Intrusive Packbeast
@@ -7485,7 +7501,7 @@
 // Invert // Invent
 {
     "name": "Invert // Invent",
-    "manaCost": "",
+    "manaCost": "{U/R}{4}{U}{R}",
     "typeLine": "Instant",
     "oracleText": "Switch the power and toughness of each of up to two target creatures until end of turn.\n//\nSearch your library for an instant card and/or a sorcery card, reveal them, put them into your hand, then shuffle.",
     "metadata": {
@@ -7631,8 +7647,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Ionize
@@ -7700,7 +7715,7 @@
                 "effect": {
                     "type": "CreateToken",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -8059,7 +8074,7 @@
                 "effect": {
                     "type": "GainLife",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -8116,7 +8131,7 @@
                         {
                             "type": "ModifyStats",
                             "powerModifier": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
@@ -8159,7 +8174,19 @@
                     "type": "TargetObject",
                     "optional": true,
                     "filter": {
-                        "baseFilter": "creature kw:flying ctrl:opponent"
+                        "baseFilter": {
+                            "cardPredicates": [
+                                "IsCreature",
+                                {
+                                    "type": "HasKeyword",
+                                    "keyword": "FLYING"
+                                }
+                            ],
+                            "controllerPredicate": {
+                                "type": "ControllerNot",
+                                "predicate": "ControlledByYou"
+                            }
+                        }
                     },
                     "id": "t0"
                 }
@@ -8845,7 +8872,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             },
             {
                 "id": "Legion Warboss:2",
@@ -8960,7 +8988,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             },
             {
                 "id": "Light of the Legion:2",
@@ -9019,7 +9048,7 @@
                 "effect": {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -9162,7 +9191,7 @@
                                 {
                                     "type": "ManaValueAtMostDynamic",
                                     "amount": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Graveyard",
                                         "filter": "creature"
@@ -9743,7 +9772,7 @@
                         {
                             "type": "ModifyStats",
                             "powerModifier": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
@@ -9908,7 +9937,7 @@
                     "powerModifier": {
                         "type": "Multiply",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "creature"
@@ -9918,7 +9947,7 @@
                     "toughnessModifier": {
                         "type": "Multiply",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "creature"
@@ -10332,7 +10361,7 @@
         "staticAbilities": [
             {
                 "type": "MustBeBlockedStatic",
-                "allCreatures": true
+                "quota": "EVERY"
             }
         ]
     },
@@ -10575,7 +10604,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ]
     },
@@ -10985,7 +11015,10 @@
                             "type": "ForEach",
                             "space": {
                                 "type": "IterationSpace.Players",
-                                "players": "ActivePlayerFirst"
+                                "players": "ActivePlayerFirst",
+                                "readsCollections": [
+                                    "collected1"
+                                ]
                             },
                             "body": {
                                 "type": "Gated",
@@ -11001,11 +11034,11 @@
                                 },
                                 "then": {
                                     "type": "StorePlayer",
-                                    "storeAs": "players1"
+                                    "storeAs": "players2"
                                 }
                             },
                             "collectCollections": {
-                                "players1": "collected2"
+                                "players2": "collected1"
                             }
                         },
                         {
@@ -11022,7 +11055,7 @@
                                 "type": "IterationSpace.Players",
                                 "players": {
                                     "type": "InCollection",
-                                    "collection": "collected2"
+                                    "collection": "collected1"
                                 }
                             },
                             "body": {
@@ -11646,7 +11679,7 @@
                 "effect": {
                     "type": "ModifyStats",
                     "powerModifier": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -11867,7 +11900,7 @@
                     "amount": {
                         "type": "Add",
                         "left": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Exile",
                             "filter": {
@@ -11886,7 +11919,7 @@
                             }
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": {
@@ -12074,8 +12107,8 @@
 // Response // Resurgence
 {
     "name": "Response // Resurgence",
-    "manaCost": "",
-    "typeLine": "Instant",
+    "manaCost": "{R/W}{R/W}{3}{R}{W}",
+    "typeLine": "Instant Sorcery",
     "oracleText": "Response deals 5 damage to target attacking or blocking creature.\n//\nCreatures you control gain first strike and vigilance until end of turn. After this main phase, there is an additional combat phase followed by an additional main phase.",
     "metadata": {
         "collectorNumber": "229",
@@ -12173,8 +12206,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Rhizome Lurcher
@@ -12192,7 +12224,7 @@
             {
                 "type": "EntersWithDynamicCounters",
                 "count": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "creature"
@@ -12314,7 +12346,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature mv<=3"
+                        "group": {
+                            "baseFilter": "creature mv<=3"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -13175,7 +13209,7 @@
 // Status // Statue
 {
     "name": "Status // Statue",
-    "manaCost": "",
+    "manaCost": "{B/G}{2}{B}{G}",
     "typeLine": "Instant",
     "oracleText": "Target creature gets +1/+1 and gains deathtouch until end of turn.\n//\nDestroy target artifact, creature, or enchantment.",
     "metadata": {
@@ -13261,8 +13295,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Street Riot
@@ -13438,7 +13471,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ]
     },
@@ -13721,7 +13755,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ],
         "activatedAbilities": [
@@ -14447,7 +14482,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             },
             {
                 "id": "Truefire Captain:2",
@@ -14597,7 +14633,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -15156,45 +15200,55 @@
                     }
                 },
                 {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards a card"
                 },
                 {
                     "type": "Composite",
@@ -15276,13 +15330,13 @@
                         {
                             "type": "ModifyStats",
                             "powerModifier": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
                             },
                             "toughnessModifier": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
@@ -15834,7 +15888,7 @@
                         "type": "AddDynamicCounters",
                         "counterType": "PLUS_ONE_PLUS_ONE",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "creature"
@@ -16199,7 +16253,8 @@
                         }
                     }
                 },
-                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)"
+                "descriptionOverride": "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)",
+                "keyword": "MENTOR"
             }
         ],
         "staticAbilities": [

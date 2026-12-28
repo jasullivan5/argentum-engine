@@ -4,6 +4,9 @@ import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
+import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -15,7 +18,7 @@ import kotlinx.serialization.Serializable
  * when reading from a specific entity rather than aggregating over a group.
  */
 @Serializable
-sealed interface EntityNumericProperty {
+sealed interface EntityNumericProperty : TextReplaceable<EntityNumericProperty> {
     val description: String
 
     /** Actual damage dealt by this object this turn, after prevention and replacement effects.
@@ -26,6 +29,15 @@ sealed interface EntityNumericProperty {
     @Serializable
     data object DamageDealtThisTurn : EntityNumericProperty {
         override val description: String = "damage dealt this turn"
+    }
+
+    /** Actual damage dealt to this permanent this turn, even after the marks are removed
+     * (regeneration), after prevention and replacement effects. A zone change resets it.
+     */
+    @SerialName("DamageReceivedThisTurn")
+    @Serializable
+    data object DamageReceivedThisTurn : EntityNumericProperty {
+        override val description: String = "the damage already dealt to it this turn"
     }
 
     /**
@@ -57,6 +69,12 @@ sealed interface EntityNumericProperty {
     @Serializable
     data object TimesAttackedThisTurn : EntityNumericProperty {
         override val description: String = "the number of times it has attacked this turn"
+    }
+
+    @SerialName("RegenerationsThisTurn")
+    @Serializable
+    data object RegenerationsThisTurn : EntityNumericProperty {
+        override val description: String = "the number of times it regenerated this turn"
     }
 
     /**
@@ -190,6 +208,18 @@ sealed interface EntityNumericProperty {
     ) : EntityNumericProperty {
         override val description: String
             get() = "the number of ${filter?.description?.let { "${it}s" } ?: "creatures"} it devoured"
+
+        override fun applyTextReplacement(replacer: TextReplacer): EntityNumericProperty {
+            val newFilter = filter?.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
+    }
+
+    /** How many different kinds of counter are on the entity ("each kind of counter on it", Blitzball Stadium). */
+    @SerialName("CounterKindCount")
+    @Serializable
+    data object CounterKindCount : EntityNumericProperty {
+        override val description: String = "the number of kinds of counter"
     }
 
     /** The number of [counterType] counters on the entity — of every kind when `null`. */
@@ -252,6 +282,13 @@ sealed interface EntityNumericProperty {
         override val description: String = "the number of its subtypes"
     }
 
+    /** Count a permanent's accumulated notes independently of its own subtype line. */
+    @SerialName("NotedCreatureTypeCount")
+    @Serializable
+    data object NotedCreatureTypeCount : EntityNumericProperty {
+        override val description: String = "the number of creature types noted for it"
+    }
+
     /**
      * The number of distinct colors this entity has, read from projected state when
      * available (so layer-5 color-changing effects are honored). A colorless entity
@@ -294,6 +331,11 @@ sealed interface EntityNumericProperty {
         override val description: String =
             "the number of ${colors.joinToString(" or ") { it.displayName.lowercase() }} " +
                 "mana symbols in its mana cost"
+
+        override fun applyTextReplacement(replacer: TextReplacer): EntityNumericProperty {
+            val newColors = colors.replaceColorWords(replacer)
+            return if (newColors != colors) copy(colors = newColors) else this
+        }
     }
 
     /**

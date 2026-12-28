@@ -12,6 +12,8 @@ import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
+import com.wingedsheep.sdk.scripting.text.replaceKeywordText
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -63,6 +65,11 @@ data class SkipUntapEffect(
             "${describeSkippedPermanents(permanents).replaceFirstChar { it.uppercase() }} ${target.description} " +
                 "controls don't untap during their next untap step"
         }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newPermanents = permanents.applyTextReplacement(replacer)
+        return if (newPermanents === permanents) this else copy(permanents = newPermanents)
+    }
 }
 
 /**
@@ -106,7 +113,10 @@ data class PayAnyAmountOfLifeAsEntersEffect(
     override val description: String =
         "pay any amount of life, no more than ${maxAmount.description}"
 
-    override fun applyTextReplacement(replacer: TextReplacer): Effect = this
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newMaxAmount = maxAmount.applyTextReplacement(replacer)
+        return if (newMaxAmount !== maxAmount) copy(maxAmount = newMaxAmount) else this
+    }
 }
 
 /**
@@ -128,7 +138,10 @@ data class RecordValueAsEnteredEffect(
 ) : Effect {
     override val description: String = "record ${amount.description} as the value it entered with"
 
-    override fun applyTextReplacement(replacer: TextReplacer): Effect = this
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAmount = amount.applyTextReplacement(replacer)
+        return if (newAmount === amount) this else copy(amount = newAmount)
+    }
 }
 
 /**
@@ -141,7 +154,7 @@ enum class SkipDuration {
      * (Elfhame Sanctuary, Fasting), "that player skips their next untap step" (Shisato, Whispering
      * Hunter; Yosei, the Morning Star), "target opponent skips their next combat phase" (Stonehorn
      * Dignitary — one combat phase, natural or additional, never every combat of a turn). Every part
-     * but [TurnPart.MAIN_PHASE] has one.
+     * but [TurnPart.UPKEEP_STEP] and [TurnPart.MAIN_PHASE] has one.
      */
     NEXT,
 
@@ -151,11 +164,13 @@ enum class SkipDuration {
      * combat phase created later in the turn is skipped too.
      */
     THIS_TURN,
+
+    /** One pending skip that expires at cleanup, as on Moment of Silence. */
+    NEXT_THIS_TURN,
 }
 
 /**
- * [target] skips [part] for [duration]: their next one ([SkipDuration.NEXT]) or every one left this
- * turn ([SkipDuration.THIS_TURN]).
+ * [target] skips [part] once, once before this turn ends, or each time it occurs this turn.
  *
  * A skipped step or phase is proceeded past as though it didn't exist (CR 500.11 / 614.10): no
  * player receives priority in it and no "at the beginning of ..." ability triggers for it. In a
@@ -179,16 +194,20 @@ data class SkipStepOrPhaseEffect(
         if (duration == SkipDuration.NEXT) {
             require(part in NEXT_SUPPORTED) { "A next-instance skip supports only $NEXT_SUPPORTED, not $part" }
         }
+        if (duration == SkipDuration.NEXT_THIS_TURN) {
+            require(part == TurnPart.COMBAT_PHASE) { "A one-shot skip this turn supports only combat phases" }
+        }
     }
 
     override val description: String = run {
         val what = when (duration) {
             SkipDuration.NEXT -> "next ${part.displayName}"
             SkipDuration.THIS_TURN -> "each ${part.displayName} this turn"
+            SkipDuration.NEXT_THIS_TURN -> "next ${part.displayName} this turn"
         }
         when (target) {
-            EffectTarget.Controller -> "You skip ${if (duration == SkipDuration.NEXT) "your " else ""}$what"
-            else -> "${target.description.replaceFirstChar { it.uppercase() }} skips ${if (duration == SkipDuration.NEXT) "their " else ""}$what"
+            EffectTarget.Controller -> "You skip ${if (duration != SkipDuration.THIS_TURN) "your " else ""}$what"
+            else -> "${target.description.replaceFirstChar { it.uppercase() }} skips ${if (duration != SkipDuration.THIS_TURN) "their " else ""}$what"
         }
     }
 
@@ -218,6 +237,11 @@ data class PlayAdditionalLandsEffect(
         is DynamicAmount.Fixed ->
             "You may play up to ${c.amount} additional land${if (c.amount != 1) "s" else ""} this turn"
         else -> "You may play ${c.description} additional lands this turn"
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newCount = count.applyTextReplacement(replacer)
+        return if (newCount === count) this else copy(count = newCount)
     }
 }
 
@@ -394,6 +418,11 @@ data class AddAdditionalUpkeepStepsEffect(
 ) : Effect {
     override val description: String =
         "You get ${amount.description} additional upkeep step(s) after this ${if (afterThisStep) "step" else "phase"}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAmount = amount.applyTextReplacement(replacer)
+        return if (newAmount === amount) this else copy(amount = newAmount)
+    }
 }
 
 /**
@@ -418,6 +447,11 @@ data class AddAdditionalEndStepsEffect(
     val amount: DynamicAmount
 ) : Effect {
     override val description: String = "There ${if (amount.description == "1") "is" else "are"} ${amount.description} additional end step(s) after this step"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAmount = amount.applyTextReplacement(replacer)
+        return if (newAmount === amount) this else copy(amount = newAmount)
+    }
 }
 
 /**
@@ -442,6 +476,12 @@ data class AddAdditionalEndStepsEffect(
  *   Alchemist's Gambit's "Take an extra turn after this one. During that turn, damage can't be
  *   prevented." Like the lockout it is global and bound to the turn, so it is set as that turn
  *   begins and never reaches a later turn if this one is skipped.
+ * @param skipUntapStep If true, the extra turn's untap step is skipped — Savor the Moment's "Take
+ *   an extra turn after this one. Skip the untap step of that turn." Bound to the turn this effect
+ *   creates (not "your next untap step"), so it is applied when that turn begins and acts as a
+ *   standing skip of its untap step. When a pending "skip your next untap step" (Shisato) also
+ *   applies, the player chooses which skip applies (CR 616.1); a kept pending skip waits for the
+ *   next untap step that isn't skipped (CR 614.10a).
  */
 @SerialName("TakeExtraTurn")
 @Serializable
@@ -450,9 +490,13 @@ data class TakeExtraTurnEffect(
     val target: EffectTarget = EffectTarget.Controller,
     val powerUpAbilitiesCantBeActivated: Boolean = false,
     val damageCantBePrevented: Boolean = false,
+    val skipUntapStep: Boolean = false,
 ) : Effect {
     override val description: String = buildString {
         append("Take an extra turn after this one")
+        if (skipUntapStep) {
+            append(". Skip the untap step of that turn")
+        }
         if (damageCantBePrevented) {
             append(". During that turn, damage can't be prevented")
         }
@@ -483,25 +527,42 @@ data class TakeExtraTurnEffect(
  * resolution completes so it can exile the rest of the stack and suppress the pending triggers.
  * It takes no target — it always ends the current turn regardless of who controls the effect.
  */
-@SerialName("EndTheTurn")
+@SerialName("EndTurnOrPhase")
 @Serializable
-data object EndTheTurnEffect : Effect {
-    override val description: String = "End the turn"
+data class EndTurnOrPhaseEffect(
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val scope: EndingScope = EndingScope.TURN,
+) : Effect {
+    override val description: String = if (scope == EndingScope.TURN) "End the turn" else "End the combat phase"
+}
+
+@Serializable
+enum class EndingScope { TURN, COMBAT_PHASE }
+
+/**
+ * Reverse the order of play. TakeExtraTurnEffect inserts a turn and SkipStepOrPhaseEffect
+ * removes a turn part, neither changes the order for priority or future turns.
+ */
+@SerialName("ReverseTurnOrder")
+@Serializable
+data object ReverseTurnOrderEffect : Effect {
+    override val description: String = "Reverse the game's turn order"
 }
 
 /**
- * Restart the game (CR 727). The game ends with no winner, loser or draw, and every player still in
+ * Restart the game (CR 728). The game ends with no winner, loser or draw, and every player still in
  * it starts a new game by the usual procedure (CR 103) — shuffled libraries, starting life totals,
  * seven-card hands, mulligans, opening-hand actions — except that the player who controlled this
- * effect is the starting player (CR 727.1a). Ownership never changes (CR 727.2).
+ * effect is the starting player (CR 728.1a). Ownership never changes (CR 728.2).
  *
  * [exempt] names a pipeline collection whose cards sit the procedure out: they are left in exile
- * instead of joining their owners' decks (CR 727.5). [afterRestart] is the rest of the resolving
+ * instead of joining their owners' decks (CR 728.5). [afterRestart] is the rest of the resolving
  * spell or ability's text: the restarting effect finishes resolving just before the new game's first
- * untap step, and those instructions are followed then (CR 727.4). It runs with the effect's
+ * untap step, and those instructions are followed then (CR 728.4). It runs with the effect's
  * controller as its controller and the [exempt] collection under the same name.
  *
- * Like [EndTheTurnEffect], the engine performs the restart once the current resolution completes, so
+ * Like [EndTurnOrPhaseEffect], the engine performs the restart once the current resolution completes, so
  * this must be the last instruction of its ability — anything after it belongs in [afterRestart].
  * Karn Liberated: "Restart the game, leaving in exile all non-Aura permanent cards exiled with Karn.
  * Then put those cards onto the battlefield under your control."
@@ -516,6 +577,11 @@ data class RestartGameEffect(
         append("Restart the game")
         if (exempt != null) append(", leaving the exempted cards in exile")
         if (afterRestart != null) append(". Then ${afterRestart.description.replaceFirstChar { it.lowercase() }}")
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAfterRestart = afterRestart?.applyTextReplacement(replacer)
+        return if (newAfterRestart === afterRestart) this else copy(afterRestart = newAfterRestart)
     }
 }
 
@@ -548,6 +614,11 @@ data class PlaySubgameEffect(
         append("Players play a Magic subgame, using their libraries as their decks")
         if (afterSubgame != null) append(". Then ${afterSubgame.description.replaceFirstChar { it.lowercase() }}")
     }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAfterSubgame = afterSubgame?.applyTextReplacement(replacer)
+        return if (newAfterSubgame === afterSubgame) this else copy(afterSubgame = newAfterSubgame)
+    }
 }
 
 /**
@@ -577,8 +648,9 @@ data class SetDayNightEffect(
 }
 
 /**
- * Prevent the target player from playing lands for the rest of this turn.
- * Sets the player's remaining land drops to 0.
+ * Prevent the target player from playing lands for the rest of this turn — a turn-long lock, so
+ * extra land drops (Fastbond, Azusa, a later Explore) don't get around it. Putting a land onto
+ * the battlefield isn't playing one and stays legal.
  * Defaults to the controller (e.g. Rock Jockey); pass a [EffectTarget.PlayerRef]
  * for "target player can't play lands this turn" cards like Turf Wound.
  */
@@ -661,6 +733,11 @@ data class SkipNextTurnEffect(
         append(target.description.replaceFirstChar { it.uppercase() })
         append(" skips their next ")
         append(if (count == DynamicAmount.Fixed(1)) "turn" else "${count.description} turns")
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newCount = count.applyTextReplacement(replacer)
+        return if (newCount === count) this else copy(count = newCount)
     }
 }
 
@@ -803,6 +880,7 @@ enum class HijackScope {
  *   Single Combat), UntilYourNextTurn, DuringAffectedPlayersNextTurn (only during each banned
  *   player's own next turn — Sphinx's Decree), or Permanent
  * @param spellFilter Which announced spells are prohibited; Any preserves the blanket ban.
+ * @param includesLandPlays For "can't play" restrictions, apply the same filter to land plays too.
  * @param moreAllowed How many more spells each target may still cast before the ban takes hold,
  *   counted from resolution — "You can cast only one more spell this turn" (Irencrag Feat) is
  *   `moreAllowed = 1`. 0 (the default) bans at once. The allowance counts every spell against the
@@ -814,10 +892,12 @@ data class CantCastSpellsEffect(
     val target: EffectTarget,
     val duration: Duration = Duration.EndOfTurn,
     val spellFilter: GameObjectFilter = GameObjectFilter.Any,
-    val moreAllowed: Int = 0
+    val moreAllowed: Int = 0,
+    val includesLandPlays: Boolean = false
 ) : Effect {
     init {
         require(moreAllowed >= 0)
+        require(!includesLandPlays || moreAllowed == 0) { "A spell count can't limit land plays" }
         require(moreAllowed == 0 || (spellFilter == GameObjectFilter.Any && duration == Duration.EndOfTurn)) {
             "moreAllowed counts every spell this turn: it needs spellFilter = Any and duration = EndOfTurn"
         }
@@ -830,9 +910,11 @@ data class CantCastSpellsEffect(
             append(duration.description)
             return@buildString
         }
-        append("${target.description.replaceFirstChar { it.uppercase() }} can't cast ")
+        append("${target.description.replaceFirstChar { it.uppercase() }} can't ")
+        append(if (includesLandPlays) "play " else "cast ")
         if (spellFilter != GameObjectFilter.Any) append("${spellFilter.description} ")
-        append("spells ${duration.description}")
+        append(if (includesLandPlays) "cards " else "spells ")
+        append(duration.description)
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect =
@@ -910,8 +992,8 @@ data class BlockerCountLimitThisCombatEffect(
  * @param target The player whose hand is locked (default: controller), or one card in a hand.
  * @param duration How long the restriction lasts (default: until your next turn, matching
  *   the impulse window it usually accompanies). A card target also takes
- *   [Duration.UntilAffectedOwnersNextTurn] ("until that player's next turn"), [Duration.EndOfTurn]
- *   and [Duration.Permanent].
+ *   [Duration.UntilAffectedOwnersNextTurn] ("until that player's next turn"), [Duration.EndOfTurn],
+ *   [Duration.UntilStepOtherThan] and [Duration.Permanent].
  */
 @SerialName("CantPlayCardsFromHand")
 @Serializable
@@ -1101,7 +1183,9 @@ data class TapForManaPermanentsYouDontControlEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newFilter = permanentFilter.applyTextReplacement(replacer)
-        return if (newFilter !== permanentFilter) copy(permanentFilter = newFilter) else this
+        val newRestriction = restriction?.applyTextReplacement(replacer)
+        return if (newFilter !== permanentFilter || newRestriction !== restriction)
+            copy(permanentFilter = newFilter, restriction = newRestriction) else this
     }
 }
 
@@ -1201,6 +1285,11 @@ data class GrantEvasionKeywordEffect(
         if (from != null) append(" from ${from.protectionDescription()}")
         append(" ${duration.description}")
     }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newFrom = from?.applyTextReplacement(replacer)
+        return if (newFrom !== from) copy(from = newFrom) else this
+    }
 }
 
 /**
@@ -1243,6 +1332,11 @@ data class GrantDamageBonusEffect(
     override val description: String = buildString {
         append("If ${sourceFilter.description} ${target.description} controls would deal damage to a permanent or player")
         append(", it deals that much damage plus $bonusAmount instead")
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newSourceFilter = sourceFilter.applyTextReplacement(replacer)
+        return if (newSourceFilter === sourceFilter) this else copy(sourceFilter = newSourceFilter)
     }
 }
 
@@ -1295,6 +1389,24 @@ data class GrantSpellKeywordEffect(
 ) : Effect {
     override val description: String =
         "${spellFilter.description} spells you cast have ${keyword.displayName.lowercase()}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newSpellFilter = spellFilter.applyTextReplacement(replacer)
+        return if (newSpellFilter === spellFilter) this else copy(spellFilter = newSpellFilter)
+    }
+}
+
+/**
+ * What a [GrantFlashToSpellsEffect] covers. Playing a card means casting it as a spell or playing it
+ * as a land, whichever is appropriate (CR 701.18b), so only [CARDS_PLAYED] reaches a land play.
+ */
+@Serializable
+enum class FlashGrantScope(val verb: String, val participle: String, val noun: String) {
+    /** "Spells you cast … as though they had flash" (Borne Upon a Wind, Quicken). */
+    SPELLS_CAST("cast", "cast", "spell"),
+
+    /** "Cards you play … as though they had flash" (Scout's Warning). */
+    CARDS_PLAYED("play", "played", "card"),
 }
 
 /**
@@ -1321,30 +1433,42 @@ data class GrantSpellKeywordEffect(
  * Summoning rulings) — and several such grants are all spent by that one spell. An unspent grant
  * lapses at end of turn.
  *
+ * **Cards played ([FlashGrantScope.CARDS_PLAYED]).** "The next creature card you play this turn can be
+ * *played* as though it had flash" (Scout's Warning) also covers playing a matching land card (CR
+ * 701.18b: playing a card is playing it as a land or casting it as a spell). The land still needs the
+ * player's own turn and a land play left (CR 305.2b, 305.3); only the main-phase and empty-stack
+ * timing is lifted. A one-shot grant is spent by whichever comes first, the land or the spell.
+ *
+ * A spell cast face down is judged by its face-down characteristics — a nameless, colorless 2/2
+ * creature (CR 708.4) — for every scope.
+ *
  * @property target Whose spells gain flash (default: controller).
- * @property spellFilter Which spells gain flash (defaults to every spell).
+ * @property spellFilter Which spells — or cards, under [FlashGrantScope.CARDS_PLAYED] — gain flash
+ *   (defaults to all of them).
  * @property duration How long the grant lasts (default: end of turn). The "as long as ~ is on
  *   the battlefield" variant is covered by [com.wingedsheep.sdk.scripting.GrantFlashToSpellType]
  *   instead, so this effect's typical durations are `EndOfTurn`, `UntilYourNextTurn`, and
  *   `NextUse` for the one-shot "next spell" grant.
+ * @property scope Whether only spells cast are covered (default), or every matching card played.
  */
 @SerialName("GrantFlashToSpells")
 @Serializable
 data class GrantFlashToSpellsEffect(
     val target: EffectTarget = EffectTarget.Controller,
     val spellFilter: GameObjectFilter = GameObjectFilter.Any,
-    val duration: Duration = Duration.EndOfTurn
+    val duration: Duration = Duration.EndOfTurn,
+    val scope: FlashGrantScope = FlashGrantScope.SPELLS_CAST
 ) : Effect {
     override val description: String = if (duration is Duration.NextUse) buildString {
         append("The next ")
         if (spellFilter != GameObjectFilter.Any) append("${spellFilter.description} ")
-        append("spell ")
-        append(if (target == EffectTarget.Controller) "you cast" else "${target.description} casts")
-        append(" this turn can be cast as though it had flash")
+        append("${scope.noun} ")
+        append(if (target == EffectTarget.Controller) "you ${scope.verb}" else "${target.description} ${scope.verb}s")
+        append(" this turn can be ${scope.participle} as though it had flash")
     } else buildString {
         append(target.description.replaceFirstChar { it.uppercase() })
-        append(" may cast ")
-        append(if (spellFilter == GameObjectFilter.Any) "spells" else "${spellFilter.description} spells")
+        append(" may ${scope.verb} ")
+        append(if (spellFilter == GameObjectFilter.Any) "${scope.noun}s" else "${spellFilter.description} ${scope.noun}s")
         if (duration != Duration.Permanent) append(" ${duration.description}")
         append(" as though they had flash")
     }
@@ -1421,9 +1545,9 @@ data class GrantSpellsCantBeCounteredEffect(
  * [ownedReplacementEffects]. The emblem is its source and its controller is "you", read by the same
  * scans that read a permanent printing the replacement — today the life-total family
  * (`LifeLossFloor`, `ModifyLifeLoss`, `ReplaceLifeReductionToZero`) and the other read sites that go
- * through the engine's active-replacement enumeration (token creation, `LoyaltyDamageFloor`). Families
- * whose scans walk only the battlefield (draw/zone-change, damage prevention, enters-tapped, life
- * payment) don't see an emblem yet.
+ * through the engine's active-replacement enumeration (token creation, `LoyaltyDamageFloor`), the
+ * damage chain, and the event pipeline (draws, life gain). Families whose scans walk only the
+ * battlefield (zone changes, enters-tapped, life payment) don't see an emblem; no printed emblem has one.
  *
  * @property groupFilter Which permanents the emblem affects. Unused — and so left at its default —
  *   by an emblem that carries no group modification at all, only [ownedStaticAbilities].
@@ -1451,6 +1575,24 @@ data class CreatePermanentEmblemEffect(
     val emblemDescription: String
 ) : Effect {
     override val description: String = "You get an emblem with \"$emblemDescription\""
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newGroupFilter = groupFilter.applyTextReplacement(replacer)
+        val newGrantedKeywords = grantedKeywords.map { replaceKeywordText(it, replacer) }
+        val newGrantedActivatedAbilities = grantedActivatedAbilities.applyTextReplacement(replacer)
+        val newOwnedStaticAbilities = ownedStaticAbilities.applyTextReplacement(replacer)
+        val newOwnedActivatedAbilities = ownedActivatedAbilities.applyTextReplacement(replacer)
+        val newOwnedReplacementEffects = ownedReplacementEffects.applyTextReplacement(replacer)
+        return if (newGroupFilter === groupFilter && newGrantedKeywords == grantedKeywords &&
+            newGrantedActivatedAbilities === grantedActivatedAbilities &&
+            newOwnedStaticAbilities === ownedStaticAbilities &&
+            newOwnedActivatedAbilities === ownedActivatedAbilities &&
+            newOwnedReplacementEffects === ownedReplacementEffects) this
+        else copy(groupFilter = newGroupFilter, grantedKeywords = newGrantedKeywords,
+            grantedActivatedAbilities = newGrantedActivatedAbilities, ownedStaticAbilities = newOwnedStaticAbilities,
+            ownedActivatedAbilities = newOwnedActivatedAbilities,
+            ownedReplacementEffects = newOwnedReplacementEffects)
+    }
 }
 
 /**
@@ -1498,7 +1640,8 @@ data class GainCitysBlessingEffect(
 @Serializable
 data class TakeDesignationEffect(
     val designation: PlayerDesignation,
-    val target: EffectTarget = EffectTarget.Controller
+    val target: EffectTarget = EffectTarget.Controller,
+    val barredUntilEndOfTurn: EffectTarget? = null,
 ) : Effect {
     override val description: String = when (designation) {
         PlayerDesignation.MONARCH ->
@@ -1906,19 +2049,22 @@ data class NoteNumberForSourceEffect(
  * effects read it back through [com.wingedsheep.sdk.scripting.references.Player.ChosenOpponent].
  *
  * With a single opponent the choice is forced and resolves without a prompt, so two-player
- * games see no extra decision. The source may be a spell on the stack (gift instants and
- * sorceries — the choice lives on the spell entity for the rest of its resolution) or a
- * permanent (gift ETB triggers — the choice is recorded durably on the permanent).
- *
- * Used by the gift mechanic ([com.wingedsheep.sdk.dsl.MechanicPatterns.giftSpell]): "promise
- * an opponent a gift" — the promising player picks which opponent receives it.
+ * games see no extra decision. Use this for choices made on resolution, such as clash.
+ * Gift records its recipient during casting instead.
  */
 @SerialName("ChooseOpponentForSource")
 @Serializable
 data class ChooseOpponentForSourceEffect(
-    val prompt: String = "Choose an opponent"
+    val prompt: String = "Choose an opponent",
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val random: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val secret: Boolean = false,
 ) : Effect {
-    override val description: String = "choose an opponent"
+    override val description: String = (if (secret) "secretly " else "") +
+        if (random) "choose an opponent at random" else "choose an opponent"
 }
 
 /**
@@ -1939,7 +2085,8 @@ data class ChooseOpponentForSourceEffect(
  * @property allowedCardTypes Restrict the offered set to these card types (values from CR 205.2a:
  *   "Artifact", "Battle", "Creature", "Enchantment", "Instant", "Land", "Planeswalker", "Sorcery").
  *   `null` offers all of them. Arachne passes the seven non-creature types ("other than creature").
- * @property lookAtOpponentHand Reveal an opponent's hand to the controller before the choice.
+ * @property lookAtOpponentHand Reveal an opponent's hand to the controller before the choice: the
+ *   opponent an earlier [ChooseOpponentForSourceEffect] picked.
  * @property slot Durable cast-choices slot to write (default
  *   [com.wingedsheep.sdk.scripting.ChoiceSlot.CARD_TYPE]).
  * @property prompt Player-facing prompt text.
@@ -1950,7 +2097,9 @@ data class ChooseCardTypeForSourceEffect(
     val allowedCardTypes: List<String>? = null,
     val lookAtOpponentHand: Boolean = false,
     val slot: com.wingedsheep.sdk.scripting.ChoiceSlot = com.wingedsheep.sdk.scripting.ChoiceSlot.CARD_TYPE,
-    val prompt: String = "Choose a card type"
+    val prompt: String = "Choose a card type",
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val sharedByCraftMaterials: Boolean = false,
 ) : Effect {
     override val description: String = buildString {
         if (lookAtOpponentHand) append("look at an opponent's hand, then ")

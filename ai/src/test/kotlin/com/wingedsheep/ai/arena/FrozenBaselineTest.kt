@@ -178,7 +178,55 @@ class FrozenBaselineTest : FunSpec({
          * the recorded action text. **`LEGACY_V0` did not move.** With `", beamMeUpSource=null"`
          * stripped from the recorded action text, this branch reproduces the previous golden
          * `1f2cad605b93ae18` exactly. Seat 1 still wins on turn 20 at life -8 / 16.
+         *
+         * Re-blessed 2026-12-14 for cast-this-way riders adding `CastSpell.topLibraryCastRider`.
+         * **`LEGACY_V0` did not move.** With `", topLibraryCastRider=null"` stripped from the
+         * recorded action text, this branch reproduces the previous golden `94e1186d5a2372f8`
+         * exactly. Seat 1 still wins on turn 20 at life -8 / 16.
+         *
+         * Re-blessed 2026-12-16 for resolution-time casts announcing an either/or additional cost
+         * adding `CastSpell.costLeg` and `CastSpell.askCostLeg`. **`LEGACY_V0` did not move.** With
+         * `", costLeg=null, askCostLeg=false"` stripped from the recorded action text, this branch
+         * reproduces the previous golden `b5383a6dae1475c8` exactly. Seat 1 still wins on turn 20
+         * at life -8 / 16.
+         *
+         * Re-blessed 2026-12-22 for flash with a delayed sacrifice adding `CastSpell.useFlashSacrifice`.
+         * **`LEGACY_V0` did not move.** With `", useFlashSacrifice=null"` stripped from the recorded
+         * action text, this branch reproduces the previous golden `07be5628f897f558` exactly. Seat 1
+         * still wins on turn 20 at life -8 / 16.
+         *
+         * Re-blessed 2026-12-23 for Alliances' split mana payments and opponent-chosen modes.
+         * Removing only `", declaredSecondCostTimes=0"` and `", modeChooserId=null"` from recorded
+         * casts reproduced `fbdeea9215ae7fa4` exactly. Seat 1 still wins on turn 20 at life -8 / 16.
+         *
+         * Re-blessed 2026-12-23 for a spell's targets "of an opponent's choice" adding
+         * `CastSpell.opponentTargetChooserId`. **`LEGACY_V0` did not move.** With
+         * `", opponentTargetChooserId=null"` stripped from the recorded action text, this branch
+         * reproduces the previous golden `6015e5ad7fa5247a` exactly. Seat 1 still wins on turn 20
+         * at life -8 / 16.
+         *
+         * Re-blessed 2026-12-23 because the engine's combat moved: once blockers are declared the
+         * active player gets priority first (CR 509.2), so the two passes of every declare
+         * blockers step swap. Seat 1 still wins on turn 20 at life -8 / 16.
+         *
+         * Re-blessed 2026-12-24 for choosing between granted alternative costs adding
+         * `CastSpell.alternativeCostSource`. **`LEGACY_V0` did not move.** With
+         * `", alternativeCostSource=null"` stripped from the recorded action text, this branch
+         * reproduces the previous golden `960509d9af202f90` exactly. Seat 1 still wins on turn 20
+         * at life -8 / 16.
+         *
+         * Re-blessed 2026-12-24 for a second foretell price adding CastSpell.useOtherFixedCost.
+         * Removing only the 14 occurrences of ", useOtherFixedCost=false" reproduces the
+         * upstream hash d131a15f3535d0b5. Seat 1 still wins on turn 20 at life -8 / 16.
+         *
+         * Re-blessed 2026-12-25 for the selected flashback and harmonize costs on CastSpell.
+         * All 14 casts recorded ", flashbackAbility=null, harmonizeAbility=null". Removing that
+         * pair alone reproduced d22304c425ac1700. Seat 1 still wins on turn 20 at life -8 / 16.
+         *
+         * Re-blessed 2026-12-26 for the creature type announced while casting a spell.
+         * Removing only the 14 occurrences of ", chosenCreatureType=null" reproduces
+         * f9286c46cc22b71b. Seat 1 still wins on turn 20 at life -8 / 16.
          */
-        private const val GOLDEN_HASH = "94e1186d5a2372f8"
+        private const val GOLDEN_HASH = "b0da1e5f584dacc8"
     }
 }

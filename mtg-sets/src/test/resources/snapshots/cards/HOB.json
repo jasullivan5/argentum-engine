@@ -587,7 +587,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -651,7 +652,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -1386,31 +1388,22 @@
                         "type": "Composite",
                         "effects": [
                             {
-                                "type": "ChooseOpponentForSource",
-                                "prompt": "Choose an opponent to receive the gift"
+                                "type": "CreatePredefinedToken",
+                                "tokenType": "Treasure",
+                                "controller": {
+                                    "type": "PlayerRef",
+                                    "player": "ChosenOpponent"
+                                }
                             },
+                            "ReturnSpellToOwnersHand",
                             {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "CreatePredefinedToken",
-                                        "tokenType": "Treasure",
-                                        "controller": {
-                                            "type": "PlayerRef",
-                                            "player": "ChosenOpponent"
-                                        }
-                                    },
-                                    "ReturnSpellToOwnersHand",
-                                    {
-                                        "type": "CantCastSpells",
-                                        "target": {
-                                            "type": "PlayerRef",
-                                            "player": "Each"
-                                        }
-                                    },
-                                    "GiftGiven"
-                                ]
-                            }
+                                "type": "CantCastSpells",
+                                "target": {
+                                    "type": "PlayerRef",
+                                    "player": "Each"
+                                }
+                            },
+                            "GiftGiven"
                         ]
                     },
                     "targetRequirements": [
@@ -1422,7 +1415,8 @@
                             }
                         }
                     ],
-                    "description": "Promise a gift — that opponent creates a Treasure, then return target spell to its owner's hand and players can't cast spells this turn"
+                    "description": "Promise a gift — that opponent creates a Treasure, then return target spell to its owner's hand and players can't cast spells this turn",
+                    "giftKind": "TREASURE"
                 }
             ],
             "countsAsModalSpell": false
@@ -1582,7 +1576,8 @@
                         "oncePerTurn": true,
                         "exileCastThisWay": "INSTEAD_OF_GRAVEYARD"
                     },
-                    "target": "Self"
+                    "target": "Self",
+                    "gainsAbility": false
                 },
                 "descriptionOverride": "Whenever Bilbo attacks, you may cast an artifact, instant, or sorcery spell from your graveyard. If an instant or sorcery spell cast this way would be put into your graveyard, exile it instead."
             }
@@ -2263,11 +2258,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -2281,32 +2277,6 @@
             },
             {
                 "id": "Celebrate the Mountain-king:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
-            },
-            {
-                "id": "Celebrate the Mountain-king:3",
                 "trigger": {
                     "type": "ZoneChangeEvent",
                     "to": "Battlefield"
@@ -2364,7 +2334,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -4125,7 +4096,8 @@
                                         "type": "ContextTarget",
                                         "index": 0
                                     },
-                                    "destination": "Battlefield"
+                                    "destination": "Battlefield",
+                                    "fromZone": "Exile"
                                 }
                             }
                         ]
@@ -4591,7 +4563,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -6406,7 +6379,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -7306,7 +7280,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -7843,7 +7818,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -8033,7 +8009,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard"
                             },
@@ -8384,7 +8360,7 @@
                     "gate": {
                         "type": "Gate.WhenCondition",
                         "condition": {
-                            "type": "WasCastFromZone",
+                            "type": "WasCast",
                             "zone": "Graveyard"
                         }
                     },
@@ -8457,7 +8433,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -9049,9 +9025,8 @@
                             "type": "CreatePredefinedToken",
                             "tokenType": "Treasure",
                             "dynamicCount": {
-                                "type": "Count",
+                                "type": "AggregateBattlefield",
                                 "player": "You",
-                                "zone": "Battlefield",
                                 "filter": {
                                     "cardPredicates": [
                                         "IsCreature",
@@ -9378,7 +9353,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -9503,7 +9479,7 @@
             "gate": {
                 "type": "Gate.WhenCondition",
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             },
@@ -10010,9 +9986,11 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature",
-                                "player": "You",
-                                "excludeSelf": true
+                                "group": {
+                                    "baseFilter": "creature",
+                                    "excludeSelf": true
+                                },
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -10392,7 +10370,8 @@
                                     "type": "BoundVariable",
                                     "name": "t0"
                                 },
-                                "destination": "Battlefield"
+                                "destination": "Battlefield",
+                                "fromZone": "Exile"
                             }
                         }
                     ]
@@ -10428,7 +10407,8 @@
                                     "type": "BoundVariable",
                                     "name": "t1"
                                 },
-                                "destination": "Battlefield"
+                                "destination": "Battlefield",
+                                "fromZone": "Exile"
                             }
                         }
                     ]
@@ -10464,7 +10444,8 @@
                                     "type": "BoundVariable",
                                     "name": "t2"
                                 },
-                                "destination": "Battlefield"
+                                "destination": "Battlefield",
+                                "fromZone": "Exile"
                             }
                         }
                     ]
@@ -10500,7 +10481,8 @@
                                     "type": "BoundVariable",
                                     "name": "t3"
                                 },
-                                "destination": "Battlefield"
+                                "destination": "Battlefield",
+                                "fromZone": "Exile"
                             }
                         }
                     ]
@@ -11087,7 +11069,8 @@
                                     "creatureTypes": [
                                         "Human",
                                         "Soldier"
-                                    ]
+                                    ],
+                                    "templateSource": "KEYWORD"
                                 },
                                 "filter": "nonland"
                             }
@@ -11475,45 +11458,55 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards a card"
                 }
             }
         ]
@@ -12274,7 +12267,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard"
                             },
@@ -12613,7 +12606,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -12812,7 +12806,8 @@
                                 "creatureTypes": [
                                     "Human",
                                     "Soldier"
-                                ]
+                                ],
+                                "templateSource": "KEYWORD"
                             },
                             "filter": "nonland"
                         }
@@ -13760,7 +13755,7 @@
             "gate": {
                 "type": "Gate.WhenCondition",
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             },
@@ -14337,7 +14332,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "artifact Equipment",
+                                    "group": {
+                                        "baseFilter": "artifact Equipment"
+                                    },
                                     "player": "You",
                                     "includeAttachments": true
                                 },

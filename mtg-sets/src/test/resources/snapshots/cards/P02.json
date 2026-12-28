@@ -1200,8 +1200,10 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature ctrl:you",
-                                "excludeSelf": true
+                                "group": {
+                                    "baseFilter": "creature ctrl:you",
+                                    "excludeSelf": true
+                                }
                             },
                             "storeAs": "returnAllToHand_gathered"
                         },
@@ -1633,7 +1635,8 @@
                                     "amount": 3
                                 }
                             },
-                            "storeSelected": "discarded"
+                            "storeSelected": "discarded",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -2326,7 +2329,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Graveyard",
                 "filter": "creature"
@@ -2842,7 +2845,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature ctrl:target-opponent"
+                                "group": {
+                                    "baseFilter": "creature ctrl:target-opponent"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -3185,7 +3190,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "land Swamp ctrl:you"
+                                "group": {
+                                    "baseFilter": "land Swamp ctrl:you"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -3271,7 +3278,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature tapped"
+                                "group": {
+                                    "baseFilter": "creature tapped"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -3742,7 +3751,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Hand"
             }

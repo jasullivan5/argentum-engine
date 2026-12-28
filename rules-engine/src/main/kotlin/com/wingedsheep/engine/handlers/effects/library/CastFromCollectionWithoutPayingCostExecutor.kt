@@ -1,10 +1,13 @@
 package com.wingedsheep.engine.handlers.effects.library
 
+import com.wingedsheep.engine.state.components.identity.TextChanges
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import com.wingedsheep.engine.mechanics.targeting.withTargetConstraints
 import com.wingedsheep.engine.core.suspendForDecision
 import com.wingedsheep.engine.core.AlternativeCostType
 import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.engine.core.CastFromCollectionAnnounceXContinuation
+import com.wingedsheep.engine.core.CastFromCollectionHalfContinuation
 import com.wingedsheep.engine.core.CastFromCollectionTargetsContinuation
 import com.wingedsheep.engine.core.ChooseTargetsDecision
 import com.wingedsheep.engine.core.DecisionContext
@@ -12,7 +15,9 @@ import com.wingedsheep.engine.core.DecisionPhase
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.core.TargetRequirementInfo
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.PipelineState
 import com.wingedsheep.engine.handlers.continuations.exposeCollectionsToNextFrame
+import com.wingedsheep.engine.handlers.continuations.withFreeCastFinish
 import com.wingedsheep.engine.handlers.TargetFinder
 import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.handlers.effects.ChooserResolution
@@ -45,6 +50,9 @@ import kotlin.reflect.KClass
  *
  * Reads the (typically 0..1) cards stored under [CastFromCollectionWithoutPayingCostEffect.from],
  * grants the first one free-cast permission, then casts it through the normal pipeline.
+ *
+ * A split card with no half chosen yet asks its caster which half first
+ * ([CastFromCollectionHalfContinuation]), then runs again with the answer.
  *
  * Two paths after granting permission:
  *  - **Targetless or modal spell**: invoke `CastSpellHandler` directly. The handler pauses
@@ -84,12 +92,15 @@ class CastFromCollectionWithoutPayingCostExecutor(
         val cards: List<EntityId> = context.pipeline.storedCollections[effect.from].orEmpty()
         if (cards.isEmpty()) return EffectResult.success(state)
         val cardId = cards.first()
-        val chosenFace = context.pipeline.storedNumbers[
-            com.wingedsheep.engine.handlers.PipelineState.spellFaceKey(effect.from)
-        ]
-        val faceIndex = chosenFace?.takeIf { it >= 0 }
-        val castFused = chosenFace == com.wingedsheep.engine.mechanics.SplitSpellCasts.FUSED_FACE
-        val castTransformed = effect.castTransformed || chosenFace == -2
+        // A suspend cost may be paid to cast the card immediately. It is not the suspend
+        // special action and does not put a time counter on the card.
+        if (effect.castUsing == com.wingedsheep.sdk.core.Keyword.SUSPEND) {
+            val cost = state.getEntity(cardId)?.get<CardComponent>()
+                ?.let { cardRegistry.getCard(it.cardDefinitionId) }
+                ?.keywordAbilities?.filterIsInstance<com.wingedsheep.sdk.scripting.KeywordAbility.Suspend>()
+                ?.firstOrNull()?.cost ?: return EffectResult.success(state)
+            return execute(state, effect.copy(castUsing = null, payManaCost = false, alternativeManaCost = cost), context)
+        }
         // `Chooser.Controller` (the default) is `context.controllerId`; the only other value a
         // printed card needs is `SourceController`, which survives the per-iteration controller
         // swap `ForEachPlayerEffect` performs (Jetsam casts from each opponent's graveyard, but
@@ -101,6 +112,26 @@ class CastFromCollectionWithoutPayingCostExecutor(
                 as? ChooserResolution.Outcome.Resolved
             )?.playerId ?: context.controllerId
 
+        // A split card is cast as one half (CR 709.3), and an adventurer, Omen or modal double-faced card as
+        // either of its spells. When no earlier spell selection said which ("you may cast the copy"), the
+        // caster says so now, and the cast runs again with the answer.
+        val selectedFace = context.pipeline.storedNumbers[PipelineState.spellFaceKey(effect.from)]
+        val halves = if (selectedFace != null || effect.castFaceDown || effect.castTransformed) null
+            else castableFaces(state, controllerId, cardId, castSpellHandlerProvider(), cardRegistry, targetFinder)
+        if (halves != null && halves.isEmpty()) return EffectResult.success(state)
+        if (halves != null && halves.size > 1) {
+            val sourceName = context.sourceId?.let { state.getEntity(it)?.get<CardComponent>()?.name }
+            return EffectResult.from(state.suspendForDecision(
+                SelectFromCollectionExecutor.spellFaceQuestion(
+                    state, cardRegistry, controllerId, context.sourceId, sourceName, cardId, halves
+                ),
+                CastFromCollectionHalfContinuation(effect = effect, effectContext = context, halves = halves),
+            ))
+        }
+        val chosenFace = selectedFace ?: halves?.single()
+        val faceIndex = chosenFace?.takeIf { it >= 0 }
+        val castFused = chosenFace == com.wingedsheep.engine.mechanics.SplitSpellCasts.FUSED_FACE
+        val castTransformed = effect.castTransformed || chosenFace == -2
         // "Cast it transformed" needs a face to turn over to. A card with no back face — a token,
         // or a single-faced card that became a copy of a transforming one — simply isn't cast, and
         // per the CR 310.12b ruling it stays where it is (in exile, for the Siege defeat trigger)
@@ -163,7 +194,11 @@ class CastFromCollectionWithoutPayingCostExecutor(
             sourceId = context.sourceId,
             withoutPayingCost = !effect.payManaCost && effect.alternativeManaCost == null,
             castTransformed = castTransformed,
-            insteadOfGraveyard = effect.insteadOfGraveyard,
+            insteadOfGraveyard = effect.insteadOfGraveyard?.takeIf {
+                effect.redirectSpellTypes.isEmpty() || matchesRedirectType(
+                    state, cardId, effect, faceIndex, castTransformed, castFused
+                )
+            },
             faceIndex = faceIndex,
             alternativeCost = alternativeCost,
             additionalManaCost = effect.additionalManaCost,
@@ -179,27 +214,38 @@ class CastFromCollectionWithoutPayingCostExecutor(
                 grantedPermissionId = permId, alternativeCostType = castUsing,
                 stampedAlternativeManaCost = effect.alternativeManaCost != null,
             )
-            // An `{X}` in a madness or miracle cost is announced before the targets (CR 601.2b–c):
-            // a target count that reads X (Avacyn's Judgment) can't be offered without it.
-            val announceX = castSpellHandlerProvider().unannouncedXQuestion(
+            val asked = askXThenTargets(
                 newState,
                 CastSpell(
                     controllerId, cardId, faceIndex = faceIndex, castFused = castFused,
-                    useAlternativeCost = castUsing != null, alternativeCostType = castUsing,
+                    useAlternativeCost = castUsing != null, alternativeCostType = castUsing, askCostLeg = true,
                 ),
+                castSpellHandlerProvider(), prep.question, pending, castTransformed,
             )
-            if (announceX != null) {
-                return EffectResult.from(newState.withPriority(controllerId).suspendForDecision(
-                    announceX,
-                    CastFromCollectionAnnounceXContinuation(pending, castTransformed = castTransformed),
-                ))
-            }
-            return EffectResult.from(newState.withPriority(controllerId).suspendForDecision(prep.question, pending))
+            return if (asked.error == null) EffectResult.from(asked)
+                else EffectResult.success(revokeFreeCast(newState, cardId, permId, pending.stampedAlternativeManaCost))
         }
 
         // No targets needed (or modal — CastSpellHandler will handle per-mode targets).
         return invokeCast(newState, controllerId, cardId, permId, emptyList(), effect.storeCastTo, faceIndex, effect.castFaceDown, castFused, castUsing,
             stampedAlternativeManaCost = effect.alternativeManaCost != null)
+    }
+
+    /** An Adventure or modal back face can have a different type from the targeted card. */
+    private fun matchesRedirectType(
+        state: GameState, cardId: EntityId, effect: CastFromCollectionWithoutPayingCostEffect,
+        faceIndex: Int?, castTransformed: Boolean, castFused: Boolean
+    ): Boolean {
+        if (effect.castFaceDown) return com.wingedsheep.sdk.core.CardType.CREATURE in effect.redirectSpellTypes
+        val card = state.getEntity(cardId)?.get<CardComponent>() ?: return false
+        val definition = cardRegistry.getCard(card.cardDefinitionId) ?: return false
+        val types = when {
+            castFused -> com.wingedsheep.engine.mechanics.SplitSpellCasts.fusedDefinition(definition).typeLine
+            castTransformed -> definition.backFace?.typeLine
+            faceIndex != null -> definition.cardFaces.getOrNull(faceIndex)?.typeLine
+            else -> definition.typeLine
+        }
+        return types?.cardTypes?.any { it in effect.redirectSpellTypes } == true
     }
 
     /** True when [cardId]'s definition has a back face to be cast transformed as. */
@@ -221,17 +267,14 @@ class CastFromCollectionWithoutPayingCostExecutor(
         alternativeCostType: AlternativeCostType? = null,
         stampedAlternativeManaCost: Boolean = false,
     ): EffectResult {
-        // Publish the cast card to the program frame beneath *before* casting: a cast that pauses
-        // inside the cast (a mode, X, kicker) pushes its own frame on top, and a paused leaf's
-        // `updatedCollections` are not handed on. A cast that fails falls back to `state`, which
-        // never saw the record.
         val castCollections = storeCastTo?.let { mapOf(it to listOf(cardId)) } ?: emptyMap()
-        val stateForCast = exposeCollectionsToNextFrame(state, castCollections).copy(priorityPlayerId = casterId)
+        val stateForCast = state.copy(priorityPlayerId = casterId)
         val castResult = castSpellHandlerProvider().execute(
             stateForCast,
             CastSpell(
                 casterId, cardId, targets, faceIndex = faceIndex, castFaceDown = castFaceDown, castFused = castFused,
                 useAlternativeCost = alternativeCostType != null, alternativeCostType = alternativeCostType,
+                askCostLeg = true,
             ),
         )
 
@@ -239,22 +282,25 @@ class CastFromCollectionWithoutPayingCostExecutor(
             return EffectResult.success(revokeFreeCast(state, cardId, grantedPermissionId, stampedAlternativeManaCost))
         }
 
-        // The cast initiated (synchronously or pausing for X / further input). The record is
-        // also returned on the result so a synchronous caller folds it in directly; an enclosing
-        // Effects.IfYouDo can gate a follow-up on "if you do" (Kaervek).
+        // Paused inside the cast (a mode, X, kicker): the card is published to the program frame
+        // beneath, or the grant revoked, once those questions settle whether it was cast.
         if (castResult.pendingDecision != null) {
             return EffectResult.propagatePause(
-                castResult.state,
+                castResult.state.withFreeCastFinish(stateForCast, CastFromCollectionTargetsContinuation(
+                    cardId = cardId, casterId = casterId, storeCastTo = storeCastTo,
+                    grantedPermissionId = grantedPermissionId, stampedAlternativeManaCost = stampedAlternativeManaCost,
+                )),
                 castResult.events,
-            ).copy(
-                updatedCollections = castCollections,
             )
         }
+
+        // Cast: publish the card to the program frame beneath, and on the result so a synchronous
+        // caller folds it in directly. An enclosing Effects.IfYouDo gates "if you do" on it (Kaervek).
 
         // CastSpellHandler already detected + stacked this cast's triggers; propagate the flag so a
         // resuming caller (e.g. the gated Effects.May resumer -> SubmitDecisionHandler) doesn't re-scan
         // the SpellCastEvent and double-fire "whenever you cast a spell" triggers.
-        return EffectResult.success(castResult.state, castResult.events)
+        return EffectResult.success(exposeCollectionsToNextFrame(castResult.state, castCollections), castResult.events)
             .copy(
                 updatedCollections = castCollections,
             )
@@ -306,6 +352,45 @@ class CastFromCollectionWithoutPayingCostExecutor(
         }
 
         /**
+         * The spells card [cardId] could be cast as right now by [casterId] during a resolution
+         * ([faceCastable]), as face keys: either half of a split card (CR 709.3) — fused too, when it is in
+         * their hand and has fuse (CR 702.102a) — or the card itself, the Adventure or Omen on it, or the back
+         * face of a modal double-faced card (CR 712.8b). Only those with mana value [maxManaValue] or less,
+         * for cascade and discover, which judge the resulting spell (CR 702.85a, 701.57a). Empty when none
+         * can be cast; null when the card is only one spell, so there is nothing to choose. Like
+         * [faceCastable], this doesn't price a cast that is paid for.
+         */
+        fun castableFaces(
+            state: GameState,
+            casterId: EntityId,
+            cardId: EntityId,
+            castSpellHandler: CastSpellHandler,
+            cardRegistry: CardRegistry,
+            targetFinder: TargetFinder,
+            maxManaValue: Int? = null,
+        ): List<Int>? {
+            val definition = state.getEntity(cardId)?.get<CardComponent>()
+                ?.let { cardRegistry.getCard(it.cardDefinitionId) } ?: return null
+            val split = com.wingedsheep.engine.mechanics.SplitSpellCasts
+            val faces = buildList {
+                if (!definition.isSplit) add(-1 to definition.manaCost)
+                definition.backFace?.takeIf { definition.layout == com.wingedsheep.sdk.model.CardLayout.MODAL_DFC && !it.typeLine.isLand }
+                    ?.let { add(-2 to it.manaCost) }
+                if (!definition.isPreparation) definition.cardFaces.forEachIndexed { index, face ->
+                    if (!face.typeLine.isLand) add(index to face.manaCost)
+                }
+                if (definition.isSplit && split.hasFuse(definition) && cardId in state.getHand(casterId)) {
+                    add(split.FUSED_FACE to split.fusedDefinition(definition).manaCost)
+                }
+            }
+            if (!definition.isSplit && faces.size == 1) return null
+            return faces.filter { (face, cost) ->
+                (maxManaValue == null || cost.cmc <= maxManaValue) &&
+                    faceCastable(state, casterId, cardId, face, castSpellHandler, cardRegistry, targetFinder)
+            }.map { it.first }
+        }
+
+        /**
          * The [AlternativeCostType] a [CastFromCollectionWithoutPayingCostEffect.castUsing] keyword
          * announces, or null when the engine can't cast with that keyword this way. Miracle is the
          * one cost that is cast only like this: its trigger is the sole way to pay it (CR 702.94a).
@@ -313,6 +398,32 @@ class CastFromCollectionWithoutPayingCostExecutor(
         fun alternativeCostFor(keyword: Keyword): AlternativeCostType? = when (keyword) {
             Keyword.MIRACLE -> AlternativeCostType.MIRACLE
             else -> null
+        }
+
+        /**
+         * Pause for the targets of a synthesized cast — after its X, when the caster still has one to
+         * announce (CR 601.2b, then 601.2c): a target count that reads X (Avacyn's Judgment cast for
+         * its madness cost, a cascaded Firestorm) can't be offered without it. An error, and no
+         * question, when no value of X can be paid: the caller treats it as a cast that failed.
+         */
+        fun askXThenTargets(
+            state: GameState,
+            cast: CastSpell,
+            castSpellHandler: CastSpellHandler,
+            targetQuestion: (String) -> ChooseTargetsDecision,
+            pending: CastFromCollectionTargetsContinuation,
+            castTransformed: Boolean,
+            events: List<com.wingedsheep.engine.core.GameEvent> = emptyList(),
+        ): com.wingedsheep.engine.core.ExecutionResult {
+            val asking = state.withPriority(cast.playerId)
+            return when (val x = castSpellHandler.unannouncedX(state, cast)) {
+                null -> asking.suspendForDecision(targetQuestion, pending, events)
+                CastSpellHandler.UnannouncedX.Impossible ->
+                    com.wingedsheep.engine.core.ExecutionResult.error(state, "Cannot pay additional cost: no value of X can be paid")
+                is CastSpellHandler.UnannouncedX.Question -> asking.suspendForDecision(
+                    x.ask, CastFromCollectionAnnounceXContinuation(pending, castTransformed = castTransformed), events
+                )
+            }
         }
 
         /**
@@ -474,10 +585,23 @@ class CastFromCollectionWithoutPayingCostExecutor(
             val selectedFace = faceIndex?.let { printedDef?.cardFaces?.getOrNull(it) }
             val script = selectedFace?.script ?: cardDef?.script
             val isModalSpell = script?.spellEffect is ModalEffect
-            val targetRequirements = buildList {
+            // "Target creature with mana value X or less" reads the announced X; before it is known, any could be one.
+            val announced = com.wingedsheep.engine.handlers.PredicateContext(controllerId = casterId, sourceId = cardId, xValue = xValue)
+            // A target "of an opponent's choice" is asked for by the cast handler, not here; the cast
+            // still can't be made when no opponent could choose one (CR 601.2c).
+            val (opponentChosen, targetRequirements) = buildList {
                 addAll(script?.targetRequirements.orEmpty())
                 script?.castAuraTarget?.let { add(it) }
+            }.applyTextReplacement(TextChanges.forSpell(state, cardId))
+                .partition(com.wingedsheep.engine.mechanics.targeting.ControllingOpponentTargets::isOpponentChosen)
+            val opponentCannotChoose = opponentChosen.any { requirement ->
+                val legal = targetFinder.findLegalTargets(
+                    state, requirement, casterId, cardId, targetingSourceType = TargetingSourceType.SPELL, pipelineContext = announced,
+                )
+                legal.size < requirement.effectiveMinCount || com.wingedsheep.engine.mechanics.targeting
+                    .ControllingOpponentTargets.nobodyCanChoose(state, requirement, casterId, legal)
             }
+            if (opponentCannotChoose) return TargetPrep.NoLegalTargets
             if (isModalSpell || targetRequirements.isEmpty()) {
                 return TargetPrep.NotNeeded
             }
@@ -490,7 +614,8 @@ class CastFromCollectionWithoutPayingCostExecutor(
                     controllerId = casterId,
                     sourceId = cardId,
                     targetingSourceType = TargetingSourceType.SPELL,
-                )
+                    pipelineContext = announced,
+                ) - cardId // It is on the stack as targets are chosen, never its own target (CR 601.2a, 115.5).
                 val compatible = com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality.eligible(state, legal, requirement)
                 legalTargetsMap[index] = compatible
                 // A dynamic count ("up to X targets", Avacyn's Judgment's madness cap) reads the
@@ -536,8 +661,12 @@ class CastFromCollectionWithoutPayingCostExecutor(
                     sourceName = cardName,
                     phase = DecisionPhase.CASTING,
                 ),
-                targetRequirements = requirementInfos,
-                legalTargets = legalTargetsMap,
+                targetRequirements = com.wingedsheep.engine.mechanics.targeting.RequiredTargets.describe(
+                    state, casterId, requirementInfos, legalTargetsMap
+                ),
+                legalTargets = com.wingedsheep.engine.mechanics.targeting.RequiredTargets.forDecision(
+                    state, casterId, requirementInfos, legalTargetsMap
+                ),
                 canCancel = false,
             ) }
             val continuation = CastFromCollectionTargetsContinuation(
@@ -550,19 +679,5 @@ class CastFromCollectionWithoutPayingCostExecutor(
             return TargetPrep.NeedsTargets(question, continuation)
         }
 
-        /**
-         * Shared `state + targets → ExecutionResult` shim used by both the inline
-         * (no-targets) path and the targets-continuation resumer.
-         */
-        fun castWithTargets(
-            state: GameState,
-            casterId: EntityId,
-            cardId: EntityId,
-            targets: List<com.wingedsheep.engine.state.components.stack.ChosenTarget>,
-            castSpellHandler: CastSpellHandler,
-        ): com.wingedsheep.engine.core.ExecutionResult {
-            val stateForCast = state.copy(priorityPlayerId = casterId)
-            return castSpellHandler.execute(stateForCast, CastSpell(casterId, cardId, targets))
-        }
     }
 }

@@ -1,17 +1,24 @@
 package com.wingedsheep.engine.handlers.actions.spell
 
+import com.wingedsheep.engine.mechanics.cost.ManaSymbolCosts
+import com.wingedsheep.engine.mechanics.cost.spell.SpellCosts
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.dsl.Costs
 import com.wingedsheep.engine.mechanics.BeamMeUp
+import com.wingedsheep.engine.mechanics.SpliceCasts
 import com.wingedsheep.engine.core.AlternativeCostType
 import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.mechanics.EscalateCosts
 import com.wingedsheep.engine.mechanics.WarpGrants
 import com.wingedsheep.engine.mechanics.EscapeCasts
+import com.wingedsheep.engine.mechanics.FlashbackGrants
+import com.wingedsheep.engine.mechanics.MadnessGrants
 import com.wingedsheep.engine.mechanics.mana.CostCalculator
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.state.components.identity.MadnessComponent
 import com.wingedsheep.engine.state.components.identity.PlayWithAdditionalCostComponent
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.scripting.AdditionalCost
@@ -53,10 +60,10 @@ class CastAdditionalCosts(
             declaredOptionalCosts(
                 action,
                 com.wingedsheep.engine.mechanics.OffspringGrants.effectiveOptionalCosts(
-                    state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator
+                    state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator, action.faceIndex
                 )
             ),
-            action.declaredCostTimes
+            action.declaredCostTimes, action.declaredSecondCostTimes, action.additionalCostPayment?.replicatePayments.orEmpty()
         )
 
     /**
@@ -64,7 +71,15 @@ class CastAdditionalCosts(
      * cost's non-mana half, the chosen alternative cost's bundled costs, and the costs a cast
      * permission attaches.
      */
-    fun owedAdditionalCosts(state: GameState, action: CastSpell, cardDef: CardDefinition?): List<AdditionalCost> = buildList {
+    fun owedAdditionalCosts(state: GameState, action: CastSpell, cardDef: CardDefinition?): List<AdditionalCost> {
+        val face = action.faceIndex?.let { cardDef?.cardFaces?.getOrNull(it) } ?: return collectOwedCosts(state, action, cardDef)
+        // "Pay life equal to its mana value" reads the face being cast, which the card in hand can't tell.
+        return collectOwedCosts(state, action, cardDef).map {
+            if (it is AdditionalCost.PayLifeEqualToManaValueOfSpell) com.wingedsheep.sdk.dsl.Costs.additional.PayLife(face.manaCost.cmc) else it
+        }
+    }
+
+    private fun collectOwedCosts(state: GameState, action: CastSpell, cardDef: CardDefinition?): List<AdditionalCost> = buildList {
         for (payment in action.optionalCostPayments) {
             costCalculator.optionalModifier(state, payment)?.optionalLifePayment?.let {
                 add(com.wingedsheep.sdk.dsl.Costs.additional.PayLife(it))
@@ -75,7 +90,19 @@ class CastAdditionalCosts(
         val faceDefinition = action.faceIndex?.let { cardDef?.cardFaces?.getOrNull(it) }
             ?.let { face -> cardDef?.let { costCalculator.faceCharacteristics(it, face) } }
         val costDefinition = faceDefinition ?: cardDef
-        if (costDefinition != null) addAll(additionalCostsForModes(costDefinition, action))
+        if (costDefinition != null) {
+            // A madness cast uses the fixed exile permission. Charge its life component with
+            // the other casting costs, only while that particular permission is being used.
+            val madnessLife = state.getEntity(action.cardId)?.get<MadnessComponent>()?.payLife ?: 0
+            if (madnessLife > 0 && !action.useAlternativeCost && MadnessGrants.castPaysMadnessCost(state, action.cardId)) {
+                add(Costs.additional.PayLife(madnessLife))
+            }
+            addAll(SpellCosts.resolveCounts(additionalCostsForModes(costDefinition, action), state, action.playerId, predicateEvaluator))
+            for (id in action.splicedCardIds) {
+                SpliceCasts.spliceOf(state, id, cardRegistry)?.additionalCost?.let { add(it) }
+            }
+            if (!action.castFaceDown) addAll(ManaSymbolCosts.spell(state, costDefinition.manaCost))
+        }
         val slotDefinition = if (action.alternativeCostType == AlternativeCostType.ESCAPE) costDefinition else cardDef
         declaredSlotCost(state, action, slotDefinition)?.let { add(it) }
         if (action.useAlternativeCost && cardDef != null) {
@@ -99,8 +126,8 @@ class CastAdditionalCosts(
             // kinds — which is also what makes it validate and surface a picker like every other
             // selection cost.
             if (action.altAllows(AlternativeCostType.GRANTED)) {
-                costCalculator.findAlternativeCastingCosts(state, action.playerId, cardDef)
-                    .firstOrNull()?.let { addAll(it.additionalCosts) }
+                costCalculator.chosenAlternativeCastingCost(state, action, faceDefinition ?: cardDef)
+                    ?.let { addAll(it.additionalCosts) }
             }
             // Beam me up's non-mana half: return a creature. Which creatures qualify (the offer's
             // pool) is checked in CastValidator.validateAlternativeCostSelections.
@@ -109,13 +136,14 @@ class CastAdditionalCosts(
             ) {
                 add(Costs.additional.ReturnToHand(GameObjectFilter.Creature))
             }
-            // Flashback's bundled additional cost (e.g., Behold three Elementals)
+            // Flashback's bundled additional cost (e.g., Behold three Elementals), off the flashback
+            // being used: a granted one has none, even on a card whose printed one does.
             if (action.altAllows(AlternativeCostType.FLASHBACK) &&
                 zoneResolver.hasFlashbackPermission(state, action.playerId, action.cardId)
             ) {
-                cardDef.keywordAbilities
-                    .filterIsInstance<KeywordAbility.Flashback>()
-                    .firstOrNull()
+                FlashbackGrants.effectiveFlashback(
+                    state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator, action.flashbackAbility
+                )
                     ?.additionalCost
                     ?.let { add(it) }
             }
@@ -141,7 +169,8 @@ class CastAdditionalCosts(
             if (action.altAllows(AlternativeCostType.BLITZ) &&
                 zoneResolver.hasBlitzPermission(state, action.playerId, action.cardId)
             ) {
-                cardDef.keywordAbilities.filterIsInstance<KeywordAbility.Blitz>().firstOrNull()
+                com.wingedsheep.engine.mechanics.mana.GrantedKeywordResolver(cardRegistry)
+                    .blitz(state, action.playerId, cardDef, action.cardId, action.alternativeCostSource)
                     ?.additionalCost
                     ?.let { add(it) }
             }
@@ -157,22 +186,30 @@ class CastAdditionalCosts(
         zoneResolver.findLinkedExileGranter(state, action.playerId, action.cardId)
             ?.additionalCost?.let { add(it) }
 
-        // Self-referential MayCastSelfFromZones grant's additional cost (e.g. Alien Symbiosis'
-        // "by discarding a card")
-        zoneResolver.findMayCastSelfFromZoneAbility(state, action.playerId, action.cardId, action)
-            ?.additionalCost?.let { add(it) }
+        // Only the permission selected for the cast can add a cost. In particular a
+        // creature cast through another route doesn't forage for Osteomancer Adept.
+        val card = state.getEntity(action.cardId)?.get<CardComponent>()
+        val route = card?.let { zoneResolver.graveyardCastRoute(state, action, it) }
+        when (route) {
+            null, CastSourceRoute.SELF_ZONE_PERMISSION ->
+                zoneResolver.findMayCastSelfFromZoneAbility(state, action.playerId, action.cardId, action)
+                    ?.additionalCost?.let { add(it) }
+            CastSourceRoute.GRAVEYARD_PERMISSION -> {
+                zoneResolver.selectedGraveyardGrant(state, action, card)?.additionalCost?.let { add(it) }
+            }
+            CastSourceRoute.FORAGE_FROM_GRAVEYARD -> add(AdditionalCost.Forage)
+            else -> Unit
+        }
 
-        // A graveyard-cast grant's additional cost (Six's continuous retrace: "discard a land card"),
-        // owed only when that grant is the permission the cast goes through.
-        zoneResolver.graveyardGrantAdditionalCost(state, action)?.let { add(it) }
-
-        // Gwenom: pay-life additional cost for a spell cast from the top of the library.
-        zoneResolver.topOfLibraryAlternativeGrant(state, action.playerId, action.cardId)
-            ?.additionalCost?.let { add(it) }
+        // Gwenom: pay-life additional cost for a spell cast from the top of the library. A card that may
+        // itself be cast free (a ripple match on top of the library) goes through that permission instead.
+        if (!zoneResolver.hasOwnFreeCastPermission(state, action.playerId, action.cardId)) {
+            zoneResolver.topOfLibraryAlternativeGrant(state, action.playerId, action.cardId)
+                ?.additionalCost?.let { add(it) }
+        }
 
         // Falco Spara: a costed cast-from-top permission's additional cost ("by removing a counter
         // from a creature you control"), owed only when it is the permission the cast goes through.
         zoneResolver.topOfLibraryGrantAdditionalCost(state, action.playerId, action.cardId)?.let { add(it) }
     }
-
 }

@@ -1,6 +1,13 @@
 package com.wingedsheep.sdk.dsl
 
+import com.wingedsheep.sdk.core.Keyword
+import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.scripting.effects.CardDestination
+import com.wingedsheep.sdk.scripting.effects.CastFromCollectionWithoutPayingCostEffect
 import com.wingedsheep.sdk.scripting.effects.Chooser
+import com.wingedsheep.sdk.scripting.effects.GatedEffect
+import com.wingedsheep.sdk.scripting.effects.SearchDestination
+import com.wingedsheep.sdk.scripting.effects.ZonePlacement
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 
@@ -55,7 +62,7 @@ internal fun effectTargetToChooser(target: EffectTarget): Chooser = when (target
         // the controller or an opponent. The discarding player chooses from their own hand, so
         // derive the chooser from the gathered cards rather than the spell's controller.
         is Player.OwnerOf -> when (target.player.entity) {
-            is EffectTarget.ContextTarget, in ATTACHMENT_HOSTS -> Chooser.ControllerOfSelection
+            is EffectTarget.ContextTarget, EffectTarget.TriggeringEntity, in ATTACHMENT_HOSTS -> Chooser.ControllerOfSelection
             else -> Chooser.Controller
         }
         // "Defending player discards three cards" (Mindstab Thrull): the discard is the defending
@@ -74,3 +81,28 @@ internal fun effectTargetToChooser(target: EffectTarget): Chooser = when (target
     EffectTarget.TargetController -> Chooser.ControllerOfTarget
     else -> Chooser.Controller
 }
+
+/** The move and the player's instructions use the same destination. */
+internal fun SearchDestination.toZone(entersTapped: Boolean = false): CardDestination.ToZone = when (this) {
+    SearchDestination.HAND -> CardDestination.ToZone(Zone.HAND)
+    SearchDestination.GRAVEYARD -> CardDestination.ToZone(Zone.GRAVEYARD)
+    SearchDestination.TOP_OF_LIBRARY -> CardDestination.ToZone(Zone.LIBRARY, placement = ZonePlacement.Top)
+    SearchDestination.BATTLEFIELD -> CardDestination.ToZone(
+        Zone.BATTLEFIELD, placement = if (entersTapped) ZonePlacement.Tapped else ZonePlacement.Default
+    )
+}
+
+/** The resolving card offers its own paid cast. Madness gets its price from exile, miracle from [castUsing]. */
+internal fun mayCastSelf(
+    name: String,
+    description: String,
+    sourceRequiredZone: Zone? = null,
+    castUsing: Keyword? = null
+): GatedEffect = Effects.May(
+    PipelineBuilder.namedPattern {
+        val card = storeEntity(EffectTarget.Self, name = name)
+        run(CastFromCollectionWithoutPayingCostEffect(from = card.key, payManaCost = true, castUsing = castUsing))
+    },
+    sourceRequiredZone = sourceRequiredZone,
+    descriptionOverride = description
+)

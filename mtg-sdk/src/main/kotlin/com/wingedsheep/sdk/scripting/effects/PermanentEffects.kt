@@ -1,10 +1,16 @@
 package com.wingedsheep.sdk.scripting.effects
 
 import com.wingedsheep.sdk.core.Keyword
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
+import com.wingedsheep.sdk.scripting.text.replaceColorNames
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
+import com.wingedsheep.sdk.scripting.text.replaceWords
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -125,8 +131,18 @@ data class BecomeCreatureEffect(
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newPower = power.applyTextReplacement(replacer)
         val newToughness = toughness.applyTextReplacement(replacer)
-        return if (newPower !== power || newToughness !== toughness)
-            copy(power = newPower, toughness = newToughness) else this
+        val newDynamicPower = dynamicPower?.applyTextReplacement(replacer)
+        val newDynamicToughness = dynamicToughness?.applyTextReplacement(replacer)
+        val newColors = colors?.replaceColorNames(replacer)
+        val newCreatureTypes = creatureTypes.mapTo(linkedSetOf(), replacer::replaceCreatureType)
+        val newRemoveSubtypes = removeSubtypes.mapTo(linkedSetOf(), replacer::replaceCreatureType)
+        val newKeywords = keywords.replaceWords(replacer)
+        return if (newPower === power && newToughness === toughness && newDynamicPower === dynamicPower &&
+            newDynamicToughness === dynamicToughness && newColors == colors && newCreatureTypes == creatureTypes &&
+            newRemoveSubtypes == removeSubtypes && newKeywords === keywords) this
+        else copy(power = newPower, toughness = newToughness, dynamicPower = newDynamicPower,
+            dynamicToughness = newDynamicToughness, colors = newColors, creatureTypes = newCreatureTypes,
+            removeSubtypes = newRemoveSubtypes, keywords = newKeywords)
     }
 }
 
@@ -209,10 +225,13 @@ data class BecomeArtifactEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newAbility = grantedAbility?.applyTextReplacement(replacer)
-        val newStatics = grantedStaticAbilities.map { it.applyTextReplacement(replacer) }
-        return if (newAbility !== grantedAbility || newStatics != grantedStaticAbilities) {
-            copy(grantedAbility = newAbility, grantedStaticAbilities = newStatics)
-        } else this
+        val newStatics = grantedStaticAbilities.applyTextReplacement(replacer)
+        val newColors = colors?.replaceColorWords(replacer)
+        val newSubtypes = subtypes?.mapTo(linkedSetOf(), replacer::replaceCreatureType)
+        return if (newAbility !== grantedAbility || newStatics != grantedStaticAbilities || newColors != colors ||
+            newSubtypes != subtypes)
+            copy(grantedAbility = newAbility, grantedStaticAbilities = newStatics, colors = newColors,
+                subtypes = newSubtypes) else this
     }
 }
 
@@ -230,7 +249,8 @@ data class BecomeArtifactEffect(
  * This is the one-shot, fixed-set companion to expressing the same effect *continuously* through
  * [com.wingedsheep.sdk.scripting.GrantCardType] + [com.wingedsheep.sdk.scripting.LoseAllAbilities] +
  * [com.wingedsheep.sdk.scripting.SetBasePowerToughnessDynamicStatic] group statics on a permanent
- * (which take the same [DynamicAmount] P/T). Use the statics for the while-on-battlefield behavior;
+ * (which take the same [DynamicAmount] P/T), bundled in one
+ * [com.wingedsheep.sdk.scripting.CompositeStaticAbility] so every layer reaches the same objects. Use the statics for the while-on-battlefield behavior;
  * use this effect for the "this effect continues until end of turn" linger when the permanent that
  * generated those statics leaves — Titania's Song: "Each noncreature artifact ... becomes an
  * artifact creature with power and toughness each equal to its mana value. If this enchantment
@@ -261,7 +281,10 @@ data class MassAnimateEffect(
     }
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newPower = power.applyTextReplacement(replacer)
+        val newToughness = toughness.applyTextReplacement(replacer)
+        return if (newFilter === filter && newPower === power && newToughness === toughness) this
+        else copy(filter = newFilter, power = newPower, toughness = newToughness)
     }
 }
 
@@ -375,6 +398,11 @@ data class BecomeMonstrousEffect(
     val x: DynamicAmount? = null
 ) : Effect {
     override val description: String = "${target.description} becomes monstrous"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newX = x?.applyTextReplacement(replacer)
+        return if (newX === x) this else copy(x = newX)
+    }
 }
 
 /**
@@ -446,9 +474,20 @@ data class UnprepareEffect(
 @SerialName("TurnFaceDown")
 @Serializable
 data class TurnFaceDownEffect(
-    val target: EffectTarget = EffectTarget.ContextTarget(0)
+    val target: EffectTarget = EffectTarget.ContextTarget(0),
+    /**
+     * What the face-down permanent has besides being a 2/2 creature (CR 708.2a): "It's a 2/2 Cyberman
+     * artifact creature" (Cyber Conversion). Part of the face-down status, so it ends when the
+     * permanent is turned face up, and nothing gets it if it can't be turned face down.
+     */
+    val characteristics: EntersWithCharacteristics? = null
 ) : Effect {
     override val description: String = "Turn ${target.description} face down"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newCharacteristics = characteristics?.applyTextReplacement(replacer)
+        return if (newCharacteristics !== characteristics) copy(characteristics = newCharacteristics) else this
+    }
 }
 
 /**
@@ -520,8 +559,9 @@ data class AttachTargetEquipmentToCreatureEffect(
 }
 
 /**
- * Attach an Aura or Equipment that is already on the battlefield to **another** permanent that the
- * effect's controller chooses at resolution — the new host is not a target. Models "Attach target
+ * Attach an Aura or Equipment that is already on the battlefield to **another** permanent, or
+ * a card in [hostZone], that the effect's controller chooses at resolution — the new host is not a
+ * target. Models "Attach target
  * Aura attached to a creature to another creature" (Autumn-Tail, Kitsune Sage; Crown of the Ages)
  * and "Attach it to another permanent it can enchant" (Aura Graft).
  *
@@ -530,17 +570,53 @@ data class AttachTargetEquipmentToCreatureEffect(
  * currently attached to is excluded ("another"). With no such host the effect does nothing and the
  * attachment stays where it is (CR 701.3b). Hexproof and shroud don't matter: the host isn't targeted.
  *
- * @property attachment The Aura or Equipment to move (e.g. the ability's target).
- * @property hostFilter Which permanents are eligible new hosts, before the legality check.
+ * With [from] set, the effect moves **every** attachment in that pipeline collection onto **one**
+ * chosen host instead of moving [attachment] — "attach all Auras enchanting target permanent to
+ * another permanent with the same controller" (Glamer Spinners). The host must be one that *every*
+ * attachment could legally be attached to and none is attached to already; with no such host none
+ * of them move (the Glamer Spinners ruling), and an empty collection does nothing.
+ *
+ * With [hostZone] set to another zone the new host is a **card** there, in any player's zone, instead
+ * of a permanent — "attach this Aura to another instant card in a graveyard" (Spellweaver Volute).
+ * Only an Aura whose enchant ability names cards in that zone can go there (CR 702.5a), and an Aura
+ * attached to nothing may be attached too: its old host left as an earlier part of the same effect.
+ *
+ * @property attachment The Aura or Equipment to move (e.g. the ability's target). Ignored when
+ *   [from] is set.
+ * @property hostFilter Which objects are eligible new hosts, before the legality check.
+ * @property from Pipeline collection of attachments that all move onto the single chosen host, or
+ *   null to move only [attachment].
+ * @property hostZone The zone the new host is chosen from.
  */
 @SerialName("AttachToChosenHost")
 @Serializable
 data class AttachToChosenHostEffect(
     val attachment: EffectTarget = EffectTarget.ContextTarget(0),
-    val hostFilter: GameObjectFilter = GameObjectFilter.Creature
+    val hostFilter: GameObjectFilter = GameObjectFilter.Creature,
+    val from: String? = null,
+    val hostZone: Zone = Zone.BATTLEFIELD,
+    /** Choose from these players instead of objects in [hostZone]. Enchant restrictions still apply. */
+    val playerHosts: Player? = null,
+    /** Choose uniformly among legal hosts other than the current host. */
+    val random: Boolean = false,
+    /** "To a land" can keep a surviving host. "To another land" excludes it. */
+    val allowCurrentHost: Boolean = false
 ) : Effect {
+    /** What the host is, as printed: "creature", "instant card in a graveyard". */
+    val hostDescription: String
+        get() = if (playerHosts != null) "player"
+            else if (hostZone == Zone.BATTLEFIELD) hostFilter.description
+            else "${hostFilter.description} card in ${hostZone.displayName}"
+
     override val description: String =
-        "Attach ${attachment.description} to another ${hostFilter.description}"
+        if (from != null) "Attach all those attachments to another $hostDescription"
+        else if (allowCurrentHost) "Attach ${attachment.description} to a $hostDescription"
+        else "Attach ${attachment.description} to another $hostDescription"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newHostFilter = hostFilter.applyTextReplacement(replacer)
+        return if (newHostFilter === hostFilter) this else copy(hostFilter = newHostFilter)
+    }
 }
 
 /**
@@ -576,6 +652,11 @@ data class EnchantPutOntoBattlefieldEffect(
     override val description: String =
         "this Aura loses its enchant ability and gains \"enchant ${filter.description.lowercase()} put onto the " +
             "battlefield with this Aura,\" then attach it to that ${filter.description.lowercase()}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -610,13 +691,16 @@ data class EnchantPutOntoBattlefieldEffect(
 @Serializable
 data class BecomeAuraEffect(
     val enchant: GameObjectFilter,
-    val attachTo: EffectTarget
+    val attachTo: EffectTarget,
+    /** A reversible change to an Aura enchantment, losing the ability that made the change. */
+    val endCost: com.wingedsheep.sdk.core.ManaCost? = null
 ) : Effect {
     override val description: String = buildString {
         val host = enchant.description.lowercase()
         append("It becomes an Aura with enchant $host. Attach it to ")
         // A pipeline object is the one the same ability just made ("that creature"), not a target.
         append(if (attachTo is EffectTarget.PipelineTarget) "that $host" else attachTo.description)
+        if (endCost != null) append(". You may pay $endCost to end this effect")
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
@@ -677,6 +761,11 @@ data class PutOntoBattlefieldAttachedToChosenEffect(
 ) : Effect {
     override val description: String =
         "Put ${target.description} onto the battlefield attached to ${hostFilter.description}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newHostFilter = hostFilter.applyTextReplacement(replacer)
+        return if (newHostFilter === hostFilter) this else copy(hostFilter = newHostFilter)
+    }
 }
 
 /**

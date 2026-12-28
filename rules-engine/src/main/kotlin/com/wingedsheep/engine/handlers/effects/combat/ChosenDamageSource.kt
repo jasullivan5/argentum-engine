@@ -1,6 +1,11 @@
 package com.wingedsheep.engine.handlers.effects.combat
 
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.PredicateContext
+import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent
+import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.engine.handlers.ObjectReferenceEnvironment
 import com.wingedsheep.engine.mechanics.layers.SerializableModification
 import com.wingedsheep.sdk.model.EntityId
@@ -48,7 +53,7 @@ fun damageSourceChoices(state: GameState, resolvingContext: EffectContext? = nul
     resolvingContext?.let { context ->
         environment(context.objectReferences, context.lastKnownSourceSnapshot?.let { if (it.wasFaceDown) "Face-down source" else it.name } ?: "Resolving ability source")
         if (!context.objectReferences.captured) add(context.sourceId?.let(state::objectRef))
-        snapshots(context.sacrificedPermanents + context.exiledAsCostSnapshots + context.tappedEntitySnapshots + context.chosenEntitySnapshots)
+        snapshots(context.sacrificedPermanents + context.exiledAsCostSnapshots + context.tappedEntitySnapshots + context.chosenEntitySnapshots + context.putIntoGraveyardAsCostSnapshots)
         context.lastKnownSourceSnapshot?.let { snapshots(listOf(it)) }
         ids(context.discardedAsCostCards + context.exiledAsCostCards)
         context.pipeline.storedCollections?.values?.forEach(::ids)
@@ -71,13 +76,13 @@ fun damageSourceChoices(state: GameState, resolvingContext: EffectContext? = nul
             ability.granterId?.let { ids(listOf(it)) }
         }
         entity.get<ActivatedAbilityOnStackComponent>()?.let { ability ->
-            snapshots(ability.sacrificedPermanents + ability.tappedEntitySnapshots)
+            snapshots(ability.sacrificedPermanents + ability.tappedEntitySnapshots + ability.putIntoGraveyardAsCostSnapshots)
             ability.lastKnownSourceSnapshot?.let { snapshots(listOf(it)) }
             ids(ability.exiledAsCostCards + ability.discardedAsCostCards)
             ability.granterId?.let { ids(listOf(it)) }
         }
         entity.get<SpellOnStackComponent>()?.let { spell ->
-            snapshots(spell.sacrificedPermanents + spell.exiledAsCostSnapshots + spell.chosenEntitySnapshots)
+            snapshots(spell.sacrificedPermanents + spell.exiledAsCostSnapshots + spell.chosenEntitySnapshots + spell.putIntoGraveyardAsCostSnapshots)
             ids(spell.exiledAsCostCards + spell.discardedAsCostCards + spell.beheldCards)
         }
         entity.get<TargetsComponent>()?.targets?.forEach { target ->
@@ -124,6 +129,10 @@ fun damageSourceChoices(state: GameState, resolvingContext: EffectContext? = nul
         if (referredSource != null && floating.referencedObjects.none { it.entityId == referredSource }) {
             add(state.objectRef(referredSource))
         }
+        if (mod is SerializableModification.AmplifyDamage) {
+            add(mod.nextInstanceOf)
+            add(mod.onlyFromSource)
+        }
         if (mod is SerializableModification.RedirectNextDamage) {
             mod.chosenSource?.let { choices.putIfAbsent(it.reference, it) }
             add(mod.protectedRef)
@@ -134,4 +143,35 @@ fun damageSourceChoices(state: GameState, resolvingContext: EffectContext? = nul
         if (state.logicalZone(id)?.zoneType == Zone.COMMAND && !entity.has<FaceDownComponent>()) add(state.objectRef(id))
     }
     return choices.values.toList()
+}
+
+/** A departed source is matched against the last known characteristics of that visit. */
+internal fun ChosenDamageSource.matches(
+    state: GameState, filter: GameObjectFilter, context: EffectContext, predicates: PredicateEvaluator
+): Boolean {
+    val test = PredicateContext(controllerId = context.controllerId, sourceId = context.sourceId)
+    val id = reference.entityId
+    if (state.isCurrentObject(reference)) {
+        return predicates.matches(state, state.projectedState, id, filter, test)
+    }
+    val lastKnown = state.getEntity(id)?.get<LastKnownPermanentComponent>()?.snapshot
+        ?.takeIf { it.objectRef == reference }
+        ?: state.stack.firstNotNullOfOrNull { stackId ->
+            val entity = state.getEntity(stackId)
+            (entity?.get<ActivatedAbilityOnStackComponent>()?.lastKnownSourceSnapshot
+                ?: entity?.get<TriggeredAbilityOnStackComponent>()?.lastKnownSourceSnapshot)
+                ?.takeIf { it.objectRef == reference }
+        }
+        ?: return filter == GameObjectFilter.Any
+    return predicates.matchesSnapshot(state, lastKnown, filter, test, zone = Zone.BATTLEFIELD)
+}
+
+// Store the chosen visit next to the collection. A later coin-flip choice can pause the
+// resolution again before the damage replacement is installed.
+internal fun damageSourceGenerationKey(slot: String) = "damageSourceGeneration:$slot"
+
+internal fun EffectContext.chosenDamageReference(target: EffectTarget, id: EntityId): ObjectRef? {
+    if (target !is EffectTarget.PipelineTarget) return null
+    val generation = pipeline.chosenValues[damageSourceGenerationKey(target.collectionName)]?.toLongOrNull() ?: return null
+    return ObjectRef(id, generation)
 }

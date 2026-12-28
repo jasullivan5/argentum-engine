@@ -1,16 +1,20 @@
 import type React from 'react'
 import { useState } from 'react'
 import { useGameStore } from '@/store/gameStore.ts'
-import { useStackCards, selectGameState, selectTeamMap, identitySeatColor } from '@/store/selectors.ts'
-import type { EntityId } from '@/types'
+import { useStackCards, useHighlightableIds, selectGameState, selectTeamMap, identitySeatColor } from '@/store/selectors.ts'
+import { CounterType, type EntityId } from '@/types'
 import type { ClientAbilityIdentity, ClientCard } from '@/types/gameState'
 import { getCardImageUrl, faceDownImageUrl } from '@/utils/cardImages.ts'
+import { railReservedWidth } from '../OpponentRail'
 import { ActiveEffectBadges } from '../card/CardOverlays'
 import { AbilityArtTile, isArtlessAbility } from '../card/AbilityArtTile'
 import { AbilityText, ManaCost } from '../../ui/ManaSymbols'
 import { useOpenCardMenuOnTap } from '@/hooks/useOpenCardMenuOnTap.ts'
-import { useResponsiveContext, handleImageError } from './shared'
-import { styles } from './styles'
+import { useInteraction } from '@/hooks/useInteraction.ts'
+import { TARGET_COLOR, TARGET_GLOW, TARGET_SHADOW } from '@/styles/targetingColors.ts'
+import { counterManaClass } from '@/assets/icons/keywords'
+import { useResponsiveContext, handleImageError, listCardCounters } from './shared'
+import { styles, passiveCounterBadgeStyle } from './styles'
 import { chosenModeGroupsForStack, groupStackCards, type StackGroup } from './stackGrouping'
 import { zoneCardTargetLabels } from './graveyardTargets'
 import { YieldContextMenu } from './YieldContextMenu'
@@ -36,6 +40,16 @@ export function StackDisplay() {
   const decisionSelectionState = useGameStore((state) => state.decisionSelectionState)
   const toggleDecisionSelection = useGameStore((state) => state.toggleDecisionSelection)
   const pendingDecision = useGameStore((state) => state.pendingDecision)
+  // A spell can have an ability of its own that works while it is on the stack (Lightning Storm):
+  // the server lists it like any card's, and the spell glows and opens the same action menu.
+  const { handleCardClick } = useInteraction()
+  const selectCard = useGameStore((state) => state.selectCard)
+  const selectedCardId = useGameStore((state) => state.selectedCardId)
+  const highlightableIds = useHighlightableIds()
+  const isChoosingSomething = useGameStore((state) =>
+    state.targetingState != null || state.decisionSelectionState != null || state.pendingDecision != null
+    || state.pipelineState != null || state.tapForPowerSelectionState != null)
+  const isActivatable = (cardId: EntityId) => !isChoosingSomething && highlightableIds.has(cardId)
   const gameState = useGameStore((state) => state.gameState)
   // Which collapsible piles the player has manually expanded (by groupId = first member's id).
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<EntityId>>(() => new Set())
@@ -122,13 +136,18 @@ export function StackDisplay() {
 
   /**
    * A tap/click on a stack item. Targeting and decision selection own it whenever either is
-   * running; otherwise the gesture only ever means "let me read this", which without hover has to
-   * go through the action menu's "View card" row — the same route as any other card the player
-   * can't do anything with.
+   * running, then an ability of the spell's own. Otherwise the gesture only ever means "let me read
+   * this", which without hover has to go through the action menu's "View card" row — the same route
+   * as any other card the player can't do anything with.
    */
   const handleStackItemTap = (cardId: EntityId) => {
     if (targetingState || decisionSelectionState) {
       handleStackItemClick(cardId)
+      return
+    }
+    if (isActivatable(cardId)) {
+      if (selectedCardId === cardId) selectCard(null)
+      else handleCardClick(cardId)
       return
     }
     openCardMenuOnTap?.(cardId)
@@ -154,8 +173,12 @@ export function StackDisplay() {
         return sourceId ? gameState?.cards[sourceId] : null
       })()
     : null
-  const stackImageWidth = responsive.isMobile ? 55 : 140
-  const stackImageHeight = responsive.isMobile ? 77 : 196
+  // A landscape phone has tablet width but little room for a stack card and its text.
+  const shortPod = isMulti && responsive.viewportHeight < 560
+  const portraitPod = isMulti && responsive.isMobile && responsive.viewportHeight >= 760
+  const compactStack = responsive.isMobile || shortPod
+  const stackImageWidth = compactStack ? (isMulti ? 70 : 55) : 140
+  const stackImageHeight = Math.round(stackImageWidth * 1.4)
   // A sideways-printed card (split layout, Room, battle) keeps its full card size and is turned
   // to lie landscape: `stackImageHeight` wide and `stackImageWidth` tall. The column widens to fit
   // it rather than the card shrinking to the column, which left a battle too small to read.
@@ -187,21 +210,32 @@ export function StackDisplay() {
     const isSelectedTarget = (targetingState?.selectedTargets.includes(card.id) ?? false)
       || (decisionSelectionState?.selectedOptions.includes(card.id) ?? false)
 
+    const activatable = isActivatable(card.id)
+    const isClickable = isValidTarget || activatable || opts.onClick != null
+
     const pileShadow = '5px 5px 0 -2px rgba(40, 22, 64, 0.9), 9px 9px 0 -3px rgba(40, 22, 64, 0.6), 0 2px 8px rgba(0, 0, 0, 0.5)'
     const highlight: React.CSSProperties = isValidTarget && !isSelectedTarget
       ? { boxShadow: '0 0 12px 4px rgba(255, 200, 0, 0.8)', borderRadius: 6 }
       : isSelectedTarget
         ? { boxShadow: '0 0 12px 4px rgba(0, 255, 100, 0.8)', borderRadius: 6 }
-        : opts.stacked
-          ? { boxShadow: pileShadow, borderRadius: 6 }
-          : card.copyIndex != null
-            ? { boxShadow: '0 0 8px 2px rgba(60, 140, 255, 0.5)', borderRadius: 6 }
-            : {}
+        : activatable
+          ? { boxShadow: `0 0 0 2px ${TARGET_COLOR}, 0 0 12px ${TARGET_GLOW}, 0 0 24px ${TARGET_SHADOW}`, borderRadius: 6 }
+          : opts.stacked
+            ? { boxShadow: pileShadow, borderRadius: 6 }
+            : card.copyIndex != null
+              ? { boxShadow: '0 0 8px 2px rgba(60, 140, 255, 0.5)', borderRadius: 6 }
+              : {}
 
     // Badges sharing the top-left corner stack downwards in a fixed order, so adding one never
     // silently parks it on top of another. `topOf` returns the row a badge occupies, given which
     // of the ones above it are showing.
+    const counters = listCardCounters(card)
+    const caster = seatMetaFor(card.controllerId)
+    const giftRecipient = isMulti && card.giftRecipient
+      ? players?.find((player) => player.playerId === card.giftRecipient)?.name
+      : undefined
     const topLeftBadges = [
+      caster ? 'caster' : null,
       card.castProvenanceLabel ? 'provenance' : null,
       card.costSacrificeLabel ? 'costSacrifice' : null,
       card.optionalCostLabel ? 'optionalCost' : null,
@@ -209,6 +243,29 @@ export function StackDisplay() {
       card.wasBlightPaid ? 'blight' : null,
     ].filter((b): b is string => b !== null)
     const topOf = (badge: string) => 4 + Math.max(0, topLeftBadges.indexOf(badge)) * 22
+
+    // Counters on the spell itself (Lightning Storm's charge counters). They move up into the top badge
+    // row when a later item covers the rest of the card.
+    const isCovered = renderIndex < slots.length - 1
+    const counterBadges = counters.length > 0 && (
+      <div style={{ display: 'flex', gap: 3, pointerEvents: 'auto' }}>
+        {counters.map(({ type, label, count }) => (
+          <div
+            key={type}
+            title={`${label} counters: ${count}`}
+            style={{
+              ...(type === CounterType.CHARGE ? styles.chargeCounterBadge : passiveCounterBadgeStyle(type)),
+              position: 'static',
+              fontSize: compactStack ? 9 : 12,
+              padding: '1px 5px',
+            }}
+          >
+            <i className={`ms ms-${counterManaClass[type]}`} />
+            <span>{count}</span>
+          </div>
+        ))}
+      </div>
+    )
 
     return (
       <div
@@ -250,8 +307,8 @@ export function StackDisplay() {
               typeLine={card.typeLine}
               width={stackImageWidth}
               height={stackImageHeight}
-              fontSize={responsive.isMobile ? 8 : 12}
-              style={{ cursor: isValidTarget || opts.onClick ? 'pointer' : 'default' }}
+              fontSize={compactStack ? 8 : 12}
+              style={{ cursor: isClickable ? 'pointer' : 'default' }}
             />
           ) : (
             <img
@@ -271,7 +328,7 @@ export function StackDisplay() {
                       transform: 'translate(-50%, -50%) rotate(90deg)',
                     }
                   : {}),
-                cursor: isValidTarget || opts.onClick ? 'pointer' : 'default',
+                cursor: isClickable ? 'pointer' : 'default',
                 ...dimmed,
               }}
               title={faceDown ? undefined : card.name}
@@ -312,7 +369,7 @@ export function StackDisplay() {
                 background: 'rgba(14, 10, 22, 0.88)',
                 border: `1px solid ${tone.border}`,
                 color: tone.fg,
-                fontSize: responsive.isMobile ? 7 : 9,
+                fontSize: compactStack ? 7 : 9,
                 fontWeight: 800,
                 letterSpacing: '0.02em',
                 whiteSpace: 'nowrap',
@@ -346,35 +403,31 @@ export function StackDisplay() {
           </div>
         )}
         {/* Caster tag (multiplayer) — names whose spell/ability this is, in their seat color */}
-        {(() => {
-          const meta = seatMetaFor(card.controllerId)
-          if (!meta) return null
-          return (
-            <div
-              title={`Cast by ${meta.name}`}
-              style={{
-                position: 'absolute',
-                top: 3,
-                left: 3,
-                maxWidth: stackImageWidth - 10,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 3,
-                padding: '1px 6px 1px 4px',
-                borderRadius: 4,
-                background: 'rgba(8, 10, 16, 0.82)',
-                border: `1px solid ${meta.seat.base}`,
-                zIndex: 3,
-                pointerEvents: 'none',
-              }}
-            >
-              <span aria-hidden style={{ width: 7, height: 7, borderRadius: '50%', background: meta.seat.base, boxShadow: `0 0 4px ${meta.seat.base}`, flexShrink: 0 }} />
-              <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: '0.02em', color: meta.seat.bright, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {meta.name}
-              </span>
-            </div>
-          )
-        })()}
+        {caster && (
+          <div
+            title={`Cast by ${caster.name}`}
+            style={{
+              position: 'absolute',
+              top: 3,
+              left: 3,
+              maxWidth: stackImageWidth - 10,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              padding: '1px 6px 1px 4px',
+              borderRadius: 4,
+              background: 'rgba(8, 10, 16, 0.82)',
+              border: `1px solid ${caster.seat.base}`,
+              zIndex: 3,
+              pointerEvents: 'none',
+            }}
+          >
+            <span aria-hidden style={{ width: 7, height: 7, borderRadius: '50%', background: caster.seat.base, boxShadow: `0 0 4px ${caster.seat.base}`, flexShrink: 0 }} />
+            <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: '0.02em', color: caster.seat.bright, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {caster.name}
+            </span>
+          </div>
+        )}
         {/* Show chosen X value for X spells */}
         {card.chosenX != null && (
           <div style={styles.stackXBadge}>
@@ -387,7 +440,7 @@ export function StackDisplay() {
             the provenance label gives way (ellipsis) and the pips never do. It's the one row that
             stays visible when a cast trigger or a later spell covers the rest of this card, so the
             tooltip carries the whole story. Ends short of the corner when an X badge owns it. */}
-        {(card.castProvenanceLabel || card.manaPaidCost) && (
+        {(card.castProvenanceLabel || card.manaPaidCost || (counterBadges && isCovered)) && (
           <div
             style={{
               ...styles.stackTopBadgeRow,
@@ -414,6 +467,9 @@ export function StackDisplay() {
                 <ManaCost cost={card.manaPaidCost} size={9} gap={1} />
               </div>
             )}
+            {counterBadges && isCovered && (
+              <div style={{ marginLeft: card.manaPaidCost ? 0 : 'auto' }}>{counterBadges}</div>
+            )}
           </div>
         )}
         {/* What the alternative cost ate — "Sacrificed Niblis of the Urn". Emerge (CR 702.119a)
@@ -436,11 +492,19 @@ export function StackDisplay() {
         {/* Show gift badge when the caster promised a gift (Bloomburrow) */}
         {card.giftPromised && (
           <div
-            style={{ ...styles.stackGiftBadge, top: topOf('gift') }}
-            title="Gift promised"
+            style={{
+              ...styles.stackGiftBadge,
+              top: topOf('gift'),
+              maxWidth: 'calc(100% - 8px)',
+              boxSizing: 'border-box',
+              paddingInline: compactStack ? 2 : 6,
+            }}
+            title={giftRecipient ? `Gift promised to ${giftRecipient}` : 'Gift promised'}
           >
-            <i className="ms ms-ability-gift" style={{ fontSize: 12 }} />
-            <span>Gift</span>
+            <i className="ms ms-ability-gift" style={{ fontSize: compactStack ? 9 : 12 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {giftRecipient ? (compactStack ? giftRecipient : `Gift to ${giftRecipient}`) : 'Gift'}
+            </span>
           </div>
         )}
         {/* Show blight-paid badge when the optional Blight additional cost was paid (Lorwyn Eclipsed) */}
@@ -458,6 +522,9 @@ export function StackDisplay() {
           <div style={styles.stackCopyBadge}>
             Copy {card.copyIndex}/{card.copyTotal}
           </div>
+        )}
+        {counterBadges && !isCovered && (
+          <div style={{ position: 'absolute', bottom: 4, right: 4, zIndex: 10 }}>{counterBadges}</div>
         )}
         {/* Show chosen creature type for spells like Aphetto Dredging */}
         {card.chosenCreatureType && (
@@ -538,11 +605,12 @@ export function StackDisplay() {
     <>
     <div data-learn="stack" style={{
       position: 'fixed',
-      // A tablet's HUD reaches further left than a desktop's; at 120px the stack sat on the
-      // left life orb's name.
-      left: responsive.isMobile ? 12 : responsive.viewportWidth < 1200 ? 16 : 120,
-      top: '50%',
-      transform: 'translateY(-50%)',
+      // Keep caster and recipient clear of the seat rail on short multiplayer boards.
+      left: portraitPod ? '50%' : isMulti && responsive.viewportHeight < 760
+        ? railReservedWidth(responsive)
+        : compactStack ? 12 : responsive.viewportWidth < 1200 ? 16 : 120,
+      top: portraitPod ? 8 : '50%',
+      transform: portraitPod ? 'translateX(-50%)' : 'translateY(-50%)',
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',
@@ -554,8 +622,8 @@ export function StackDisplay() {
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',
-      padding: responsive.isMobile ? '4px 6px' : '8px 12px',
-      backgroundColor: 'rgba(100, 50, 150, 0.3)',
+      padding: compactStack ? '4px 6px' : '8px 12px',
+      backgroundColor: shortPod ? '#28183b' : 'rgba(100, 50, 150, 0.3)',
       borderRadius: 8,
       border: '1px solid rgba(150, 100, 200, 0.4)',
       maxHeight: '60vh',
@@ -601,11 +669,11 @@ export function StackDisplay() {
             {topCard && (
               <div style={{
                 color: '#e0d4f0',
-                fontSize: responsive.isMobile ? 10 : 11,
+                fontSize: compactStack ? 10 : 11,
                 fontWeight: 600,
                 marginTop: 4,
                 textAlign: 'center',
-                maxWidth: responsive.isMobile ? 80 : 100,
+                maxWidth: compactStack ? 80 : 100,
                 lineHeight: 1.2,
               }}>
                 {topCard.name}
@@ -627,19 +695,19 @@ export function StackDisplay() {
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 5,
-                    padding: responsive.isMobile ? '2px 7px' : '3px 10px',
+                    padding: compactStack ? '2px 7px' : '3px 10px',
                     borderRadius: 999,
                     background: active ? 'rgba(110, 80, 190, 0.35)' : 'rgba(30, 18, 50, 0.85)',
                     border: `1px solid ${active ? 'rgba(170, 140, 250, 0.7)' : 'rgba(150, 100, 200, 0.45)'}`,
                     color: active ? '#d9cbff' : '#c8b8e0',
-                    fontSize: responsive.isMobile ? 9 : 11,
+                    fontSize: compactStack ? 9 : 11,
                     fontWeight: 700,
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
                     boxShadow: '0 2px 6px rgba(0, 0, 0, 0.35)',
                   }}
                 >
-                  <span aria-hidden style={{ fontSize: responsive.isMobile ? 10 : 12, lineHeight: 1 }}>»</span>
+                  <span aria-hidden style={{ fontSize: compactStack ? 10 : 12, lineHeight: 1 }}>»</span>
                   <span>{active ? 'Yielding' : 'Yield…'}</span>
                 </button>
               )
@@ -712,7 +780,7 @@ export function StackDisplay() {
           {/* Prompt text describing what the trigger does */}
           <div style={{
             color: '#ccc',
-            fontSize: responsive.isMobile ? 9 : 10,
+            fontSize: compactStack ? 9 : 10,
             textAlign: 'center',
             maxWidth: 100,
             lineHeight: 1.3,
@@ -737,11 +805,11 @@ export function StackDisplay() {
       if (perModeGroups.length > 0) {
         return (
           <div style={{
-            padding: responsive.isMobile ? '4px 6px' : '6px 10px',
+            padding: compactStack ? '4px 6px' : '6px 10px',
             backgroundColor: 'rgba(30, 18, 50, 0.85)',
             borderRadius: 6,
             border: '1px solid rgba(150, 100, 200, 0.3)',
-            maxWidth: responsive.isMobile ? 140 : 200,
+            maxWidth: shortPod ? 94 : compactStack ? 140 : 200,
             boxShadow: '0 2px 8px rgba(0, 0, 0, 0.4)',
             display: 'flex',
             flexDirection: 'column',
@@ -751,7 +819,7 @@ export function StackDisplay() {
               <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <div style={{
                   color: '#e0d4f0',
-                  fontSize: responsive.isMobile ? 9 : 10,
+                  fontSize: compactStack ? 9 : 10,
                   lineHeight: 1.35,
                   fontWeight: 600,
                   display: 'flex',
@@ -759,13 +827,13 @@ export function StackDisplay() {
                 }}>
                   <span style={{ color: '#b8a8cc' }}>•</span>
                   <span style={{ flex: 1 }}>
-                    <AbilityText text={group.modeDescription} size={responsive.isMobile ? 9 : 10} />
+                    <AbilityText text={group.modeDescription} size={compactStack ? 9 : 10} />
                   </span>
                 </div>
                 {group.targetNames.length > 0 && (
                   <div style={{
                     color: '#ffcc66',
-                    fontSize: responsive.isMobile ? 8 : 9,
+                    fontSize: compactStack ? 8 : 9,
                     lineHeight: 1.3,
                     paddingLeft: 10,
                     fontStyle: 'italic',
@@ -792,11 +860,11 @@ export function StackDisplay() {
       if (!displayText && zoneTargets.length === 0) return null
       return (
         <div style={{
-          padding: responsive.isMobile ? '4px 6px' : '6px 10px',
+          padding: compactStack ? '4px 6px' : '6px 10px',
           backgroundColor: 'rgba(30, 18, 50, 0.85)',
           borderRadius: 6,
           border: '1px solid rgba(150, 100, 200, 0.3)',
-          maxWidth: responsive.isMobile ? 120 : 160,
+          maxWidth: compactStack ? 120 : 160,
           boxShadow: '0 2px 8px rgba(0, 0, 0, 0.4)',
         }}>
           {/* Never clamped: a cut-off rules sentence ("triggers only once..") reads as a different
@@ -806,7 +874,7 @@ export function StackDisplay() {
             title={displayText ?? undefined}
             style={{
               color: '#b8a8cc',
-              fontSize: responsive.isMobile ? 8 : 9,
+              fontSize: compactStack ? 8 : 9,
               lineHeight: 1.35,
               textAlign: 'center',
               whiteSpace: 'pre-line',
@@ -816,13 +884,13 @@ export function StackDisplay() {
               scrollbarWidth: 'thin',
             }}
           >
-            {displayText && <AbilityText text={displayText} size={responsive.isMobile ? 9 : 10} />}
+            {displayText && <AbilityText text={displayText} size={compactStack ? 9 : 10} />}
           </div>
           {zoneTargets.length > 0 && (
             <div style={{
               marginTop: displayText ? 4 : 0,
               color: '#ffcc66',
-              fontSize: responsive.isMobile ? 8 : 9,
+              fontSize: compactStack ? 8 : 9,
               lineHeight: 1.3,
               textAlign: 'center',
               fontStyle: 'italic',

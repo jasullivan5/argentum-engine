@@ -116,7 +116,7 @@ class EngineServices(
     )
     val combatManager = CombatManager(zones, cardRegistry, manaAbilitySideEffectExecutor)
     val triggerDetector = TriggerDetector(cardRegistry, predicateEvaluator = predicateEvaluator, conditionEvaluator = conditionEvaluator)
-    val stateTriggerPoller = com.wingedsheep.engine.event.StateTriggerPoller(cardRegistry, conditionEvaluator = conditionEvaluator)
+    val stateTriggerPoller = effectExecutorRegistry.stateTriggerPoller
     val stackResolver = StackResolver(
         zones,
         cardRegistry = cardRegistry,
@@ -161,13 +161,14 @@ class EngineServices(
     val legalActionEnumerator: LegalActionEnumerator = LegalActionEnumerator(
         cardRegistry, manaSolver, costCalculator, predicateEvaluator, conditionEvaluator, turnManager
     )
+    val gameRestarter = GameRestarter(cardRegistry) { state, events ->
+        mulliganHandler.beginFirstTurn(state, events, turnManager)
+    }
     val continuationHandler = ContinuationHandler(this)
     val settler = Settler(
         triggerDetector, triggerProcessor, sbaChecker, stateTriggerPoller, turnManager,
         effectExecutor = effectExecutorRegistry::execute,
-        gameRestarter = GameRestarter(cardRegistry) { state, events ->
-            mulliganHandler.beginFirstTurn(state, events, turnManager)
-        },
+        gameRestarter = gameRestarter,
         subgames = Subgames(
             cardRegistry,
             beginFirstTurn = { state, events -> mulliganHandler.beginFirstTurn(state, events, turnManager) },

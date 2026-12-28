@@ -16,11 +16,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -31,37 +32,11 @@
                     },
                     "id": "t0"
                 }
-            },
-            {
-                "id": "Aang's Iceberg:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
             }
         ],
         "activatedAbilities": [
             {
-                "id": "Aang's Iceberg:3",
+                "id": "Aang's Iceberg:2",
                 "cost": {
                     "type": "CostAtomWrapper",
                     "atom": {
@@ -126,7 +101,8 @@
                                     "zone": "Library",
                                     "filter": "basicland"
                                 },
-                                "storeAs": "gathered0"
+                                "storeAs": "gathered0",
+                                "search": true
                             },
                             {
                                 "type": "SelectFromCollection",
@@ -148,7 +124,8 @@
                                     "zone": "Library",
                                     "filter": "Shrine"
                                 },
-                                "storeAs": "gathered2"
+                                "storeAs": "gathered2",
+                                "search": true
                             },
                             {
                                 "type": "SelectFromCollection",
@@ -181,7 +158,8 @@
                                 },
                                 "revealed": true
                             },
-                            "ShuffleLibrary"
+                            "ShuffleLibrary",
+                            "EmitLibrarySearchedEvent"
                         ]
                     },
                     "otherwise": {
@@ -903,7 +881,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "Lesson"
@@ -2249,13 +2227,13 @@
                     "scope": "AttachedTo"
                 },
                 "powerBonus": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "creature"
                 },
                 "toughnessBonus": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "creature"
@@ -2344,7 +2322,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature",
+                        "group": {
+                            "baseFilter": "creature"
+                        },
                         "excludeChosenTargets": true
                     },
                     "storeAs": "airbendChosen"
@@ -2543,7 +2523,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature nontoken",
+                                "group": {
+                                    "baseFilter": "creature nontoken"
+                                },
                                 "player": {
                                     "type": "BoundVariable",
                                     "name": "t0"
@@ -4199,7 +4181,7 @@
                     "chooseCount": 3,
                     "minChooseCount": 0,
                     "dynamicChooseCount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "Lesson"
@@ -4426,7 +4408,7 @@
                 },
                 "binding": "OTHER",
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": "Self"
                 },
                 "interveningIf": "TriggeringEntityHadCounters",
@@ -4740,7 +4722,7 @@
                             "amount": 2
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "Lesson"
@@ -5695,16 +5677,18 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        {
-                                            "type": "CompareNumericProperty",
-                                            "property": "MANA_VALUE",
-                                            "operator": "LTE",
-                                            "amount": "XValue"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "CompareNumericProperty",
+                                                "property": "MANA_VALUE",
+                                                "operator": "LTE",
+                                                "amount": "XValue"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -6001,7 +5985,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Graveyard",
                 "filter": "noncreature nonland"
@@ -6278,11 +6262,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -6291,32 +6276,6 @@
                         "baseFilter": "artifact|creature|enchantment mv>=3 ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Earth Kingdom Jailer:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -7445,27 +7404,32 @@
                             {
                                 "type": "AddSubtype",
                                 "subtype": "Plains",
-                                "target": "IterationEntity"
+                                "target": "IterationEntity",
+                                "fixedWord": true
                             },
                             {
                                 "type": "AddSubtype",
                                 "subtype": "Island",
-                                "target": "IterationEntity"
+                                "target": "IterationEntity",
+                                "fixedWord": true
                             },
                             {
                                 "type": "AddSubtype",
                                 "subtype": "Swamp",
-                                "target": "IterationEntity"
+                                "target": "IterationEntity",
+                                "fixedWord": true
                             },
                             {
                                 "type": "AddSubtype",
                                 "subtype": "Mountain",
-                                "target": "IterationEntity"
+                                "target": "IterationEntity",
+                                "fixedWord": true
                             },
                             {
                                 "type": "AddSubtype",
                                 "subtype": "Forest",
-                                "target": "IterationEntity"
+                                "target": "IterationEntity",
+                                "fixedWord": true
                             }
                         ]
                     }
@@ -8797,7 +8761,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "Lesson"
@@ -9304,9 +9268,8 @@
                 {
                     "type": "CreateToken",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "land Plains"
                     },
                     "power": 1,
@@ -9717,7 +9680,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "Lesson"
@@ -10077,14 +10040,11 @@
                         {
                             "type": "GrantMayPlayFromExile",
                             "from": "moved3",
-                            "expiry": "Permanent",
-                            "condition": {
-                                "type": "All",
-                                "conditions": [
-                                    "IsYourTurn",
-                                    "YouControlSource"
-                                ]
+                            "expiry": {
+                                "type": "WhileYouControlSource",
+                                "sourceDescription": "Hama"
                             },
+                            "condition": "IsYourTurn",
                             "fixedAlternativeCostIsManaValue": true,
                             "waterbend": true
                         }
@@ -10289,7 +10249,7 @@
                     "from": "Battlefield"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -15209,11 +15169,14 @@
                 "interveningIf": {
                     "type": "All",
                     "conditions": [
-                        "WasCast",
+                        {
+                            "type": "WasCast",
+                            "caster": "You"
+                        },
                         {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "Dragon|Lesson"
@@ -16716,9 +16679,8 @@
                     "source": {
                         "type": "TopOfLibrary",
                         "count": {
-                            "type": "Count",
+                            "type": "AggregateBattlefield",
                             "player": "You",
-                            "zone": "Battlefield",
                             "filter": "land"
                         }
                     },
@@ -16801,7 +16763,7 @@
         "conditionalFlash": {
             "type": "Compare",
             "left": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Graveyard",
                 "filter": "Lesson"
@@ -19126,7 +19088,7 @@
                             "type": "AddDynamicCounters",
                             "counterType": "PLUS_ONE_PLUS_ONE",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
@@ -19457,7 +19419,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "permanent mv>=3 ctrl:opponent"
+                                "group": {
+                                    "baseFilter": "permanent mv>=3 ctrl:opponent"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -19698,7 +19662,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "Lesson"
@@ -19715,7 +19679,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "Lesson"
@@ -19839,7 +19803,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -23376,6 +23342,7 @@
                                             "player": "You"
                                         }
                                     },
+                                    "ChooseOpponentForSource",
                                     {
                                         "type": "MoveToZone",
                                         "target": "Self",
@@ -23387,7 +23354,7 @@
                                         "destination": "Battlefield",
                                         "controllerOverride": {
                                             "type": "PlayerRef",
-                                            "player": "AnOpponent"
+                                            "player": "ChosenOpponent"
                                         }
                                     }
                                 ]

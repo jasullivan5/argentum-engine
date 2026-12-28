@@ -31,9 +31,11 @@ export function stackGroupKey(card: ClientCard): string {
     // Effect signature: spells carry `stackText`, abilities carry their text in `oracleText`.
     card.stackText ?? card.oracleText ?? '',
     card.chosenX ?? '',
+    card.giftRecipient ?? '',
     card.sourceZone ?? '',
     (card.chosenModeDescriptions ?? []).join('|'),
     card.chosenCreatureType ?? '',
+    JSON.stringify(card.counters ?? {}),
   ].join('§')
 }
 

@@ -83,9 +83,8 @@ object KeywordActionReplacements {
     ): List<Effect> {
         val prefixes = mutableListOf<Effect>()
         for (permanentId in state.getBattlefield()) {
-            val container = state.getEntity(permanentId) ?: continue
             val replacementComponent = state.activeReplacementSource(permanentId) ?: continue
-            val sourceControllerId = container.get<ControllerComponent>()?.playerId ?: continue
+            val sourceControllerId = state.controllerOf(permanentId) ?: continue
             for (replacement in replacementComponent.replacementEffects) {
                 if (replacement !is ModifyKeywordAction) continue
                 val filter = subjectFilterFor(replacement.appliesTo, action) ?: continue
@@ -118,7 +117,9 @@ object KeywordActionReplacements {
     fun repetitions(
         state: GameState,
         playerId: EntityId,
-        action: ReplaceableKeywordAction
+        action: ReplaceableKeywordAction,
+        subjectId: EntityId? = null,
+        predicateEvaluator: PredicateEvaluator? = null
     ): Int {
         var times = 1
         for (permanentId in state.getBattlefield()) {
@@ -129,7 +130,14 @@ object KeywordActionReplacements {
                 ?: continue
             for (replacement in replacementComponent.replacementEffects) {
                 if (replacement !is RepeatKeywordAction) continue
-                if (!repeats(state, replacement.appliesTo, action, playerId, sourceControllerId)) continue
+                val pattern = replacement.appliesTo
+                if (action == ReplaceableKeywordAction.EXPLORE && pattern is EventPattern.ExploredEvent) {
+                    val filter = pattern.filter
+                    if (subjectId == null || (filter != null && predicateEvaluator?.matches(
+                            state, state.projectedState, subjectId, filter,
+                            PredicateContext(controllerId = sourceControllerId, sourceId = permanentId)
+                        ) != true)) continue
+                } else if (!repeats(state, pattern, action, playerId, sourceControllerId)) continue
                 times *= replacement.times
             }
         }
@@ -183,6 +191,7 @@ object KeywordActionReplacements {
             for (cardId in state.getGraveyard(ownerId)) {
                 val definitionId = state.getEntity(cardId)?.get<CardComponent>()?.cardDefinitionId ?: continue
                 val definition = cardRegistry.getCard(definitionId) ?: continue
+                if (state.projectedState.hasLostAbilitiesInGraveyard(cardId)) continue
                 consider(cardId, ownerId, definition.script.replacementEffects, Zone.GRAVEYARD)
             }
         }

@@ -22,7 +22,7 @@ import com.wingedsheep.sdk.scripting.references.Player
  * hand (counted after the lands are gone), then creatures (counted after the discards, so a land
  * creature sacrificed in part one isn't counted again).
  *
- * Each part is `forEachPlayerCollecting(ActivePlayerFirst)`: every player, in APNAP order, keeps
+ * Each part collects choices in APNAP order. Every player keeps
  * exactly N of their own objects — N being [DynamicAmounts.fewestControlledBySinglePlayer] (or
  * [DynamicAmounts.leastAmongPlayers] over hand size), measured once per player — and the unkept
  * remainder is collected across the table. Only after every player has chosen is that collection
@@ -44,51 +44,28 @@ val Balance = card("Balance") {
     spell {
         effect = Effects.Pipeline {
             // Part one: lands.
-            val (landsToSacrifice) = forEachPlayerCollecting(Player.ActivePlayerFirst) {
-                val lands = gather(CardSource.ControlledPermanents(Player.You, GameObjectFilter.Land))
-                val (_, rest) = chooseExactlySplit(
-                    DynamicAmounts.fewestControlledBySinglePlayer(GameObjectFilter.Land),
-                    from = lands,
-                    chooser = Chooser.Controller,
-                    selectedLabel = "Keep",
-                    remainderLabel = "Sacrifice",
-                    prompt = "Choose lands to keep; the rest are sacrificed.",
-                    useTargetingUI = true
-                )
-                listOf(rest)
-            }
-            sacrifice(landsToSacrifice)
+            eachPlayerKeepsAndSacrificesRest(
+                DynamicAmounts.fewestControlledBySinglePlayer(GameObjectFilter.Land), GameObjectFilter.Land
+            )
 
             // Part two: cards in hand, counted after the lands are gone.
-            val (cardsToDiscard) = forEachPlayerCollecting(Player.ActivePlayerFirst) {
+            val cardsToDiscard = collectFrom(Player.ActivePlayerFirst) {
                 val hand = gather(CardSource.FromZone(Zone.HAND, Player.You))
-                val (_, rest) = chooseExactlySplit(
+                chooseExactlySplit(
                     DynamicAmounts.leastAmongPlayers(DynamicAmounts.cardsInYourHand()),
                     from = hand,
                     chooser = Chooser.Controller,
                     selectedLabel = "Keep",
                     remainderLabel = "Discard",
                     prompt = "Choose cards to keep; the rest are discarded."
-                )
-                listOf(rest)
+                ).remainder
             }
             discard(cardsToDiscard)
 
             // Part three: creatures, counted after the discards.
-            val (creaturesToSacrifice) = forEachPlayerCollecting(Player.ActivePlayerFirst) {
-                val creatures = gather(CardSource.ControlledPermanents(Player.You, GameObjectFilter.Creature))
-                val (_, rest) = chooseExactlySplit(
-                    DynamicAmounts.fewestControlledBySinglePlayer(GameObjectFilter.Creature),
-                    from = creatures,
-                    chooser = Chooser.Controller,
-                    selectedLabel = "Keep",
-                    remainderLabel = "Sacrifice",
-                    prompt = "Choose creatures to keep; the rest are sacrificed.",
-                    useTargetingUI = true
-                )
-                listOf(rest)
-            }
-            sacrifice(creaturesToSacrifice)
+            eachPlayerKeepsAndSacrificesRest(
+                DynamicAmounts.fewestControlledBySinglePlayer(GameObjectFilter.Creature), GameObjectFilter.Creature
+            )
         }
     }
 

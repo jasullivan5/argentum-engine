@@ -2,7 +2,9 @@ package com.wingedsheep.ai.engine.knowledge
 
 import com.wingedsheep.sdk.scripting.DoubleDamage
 import com.wingedsheep.sdk.scripting.EventPattern
+import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.ModifyDamageAmount
+import com.wingedsheep.sdk.scripting.ModifyLifeLoss
 import com.wingedsheep.sdk.scripting.ReplacementEffect
 import com.wingedsheep.sdk.scripting.effects.AmplifyDamageThisTurnEffect
 import com.wingedsheep.sdk.scripting.events.AmountFilter
@@ -26,9 +28,26 @@ internal object DamageAmplifiers {
      * the host grows, so it is a curse to put across the table, and an amplifier for its controller.
      */
     fun cursesHost(replacement: ReplacementEffect): Boolean {
+        // Doubling all life lost by the enchanted player also doubles the life lost to damage.
+        // Keep this out of damage-only calculations such as a creature's lethal damage threshold.
+        if (replacement is ModifyLifeLoss) {
+            return replacement.restrictions.isEmpty() && replacement.multiplier > 1 && replacement.modifier == 0 &&
+                replacement.appliesTo == EventPattern.LifeLossEvent(player = Player.EnchantedPlayer)
+        }
         val event = scaledEvent(replacement) ?: return false
         if (event.damageType != DamageType.Any || event.amount != AmountFilter.Any) return false
         return event.recipient == Recipient.EnchantedPlayer || event.recipient == Recipient.EnchantedCreature
+    }
+
+    /**
+     * Every source's damage to every recipient scaled up alike — Furnace of Rath, Dictate of the
+     * Twin Gods. Not [reads]: the opponent's burn and attackers grow as much as ours, so it is a
+     * symmetric rule ([com.wingedsheep.ai.engine.knowledge.IntentTag.SYMMETRIC_RULE]), not a payoff.
+     */
+    fun symmetric(replacement: ReplacementEffect): Boolean {
+        val event = scaledEvent(replacement) ?: return false
+        return event.damageType == DamageType.Any && event.amount == AmountFilter.Any &&
+            event.source == GameObjectFilter.Any && event.recipient == Recipient.Any
     }
 
     /** The damage pattern [replacement] scales up unconditionally, or null. */
@@ -63,7 +82,7 @@ internal object DamageAmplifiers {
 
     private fun opponentsOnly(recipient: Recipient): Boolean = when (recipient) {
         is Recipient.Player -> recipient.player == Player.EachOpponent
-        is Recipient.Object -> recipient.filter.controllerPredicate == ControllerPredicate.ControlledByOpponent
+        is Recipient.Object -> CardIntentAnalyzer.someoneElses(recipient.filter.controllerPredicate)
         is Recipient.AnyOf -> recipient.options.all(::opponentsOnly)
         Recipient.AnotherPlayer -> false
     }

@@ -2,6 +2,7 @@ package com.wingedsheep.engine.mechanics.mana
 
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.legalactions.utils.CastPermissionUtils
+import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
@@ -41,13 +42,14 @@ object ManaAbilityPresence {
         val card = container.get<CardComponent>() ?: return false
         val onBattlefield = entityId in state.getBattlefield()
         val faceDown = container.has<FaceDownComponent>()
-        val removed = onBattlefield && projected.hasLostManaAbilities(entityId)
+        val removed = if (onBattlefield) projected.hasLostManaAbilities(entityId)
+        else projected.hasLostAbilitiesInGraveyard(entityId)
         val intrinsic = if (onBattlefield) {
             projected.hasType(entityId, "LAND") && projected.getSubtypes(entityId).any { it in basicLandTypes }
         } else {
             !faceDown && IntrinsicManaAbilities.forCard(card).isNotEmpty()
         }
-        if (intrinsic && (!removed || projected.hasBasicLandTypesSetByEffect(entityId))) return true
+        if (intrinsic && (if (onBattlefield) IntrinsicManaAbilities.retainsIntrinsic(projected, entityId) else !removed)) return true
 
         if (!faceDown && !removed) {
             val definition = registry.getCard(card.cardDefinitionId)
@@ -64,21 +66,19 @@ object ManaAbilityPresence {
                     }) return true
                 // These data types represent triggered mana abilities on their source, rather than
                 // abilities granted to the tapped land (e.g. Wild Growth belongs to its Aura).
-                if (RoomFaceStatics.activeStaticAbilities(container, definition).any(::isTriggeredManaAbility)) return true
+                if (RoomFaceStatics.activeStaticAbilities(state, entityId, container, definition).any(::isTriggeredManaAbility)) return true
             }
         }
         if (state.grantedActivatedAbilities.any {
-                it.entityId == entityId && it.ability.isManaAbility && it.ability.activateFromZone == Zone.BATTLEFIELD
+                it.entityId == entityId && it.ability.isManaAbility && it.ability.activateFromZone == Zone.BATTLEFIELD &&
+                    !GrantDurationGate.activatedGrantLost(projected, it)
             }) return true
-        if (state.grantedStaticAbilities.any {
-                it.entityId == entityId && isTriggeredManaAbility(it.ability)
-            }) return true
+        if (projected.liveStaticGrantsOn(entityId).any(::isTriggeredManaAbility)) return true
 
         val nested = predicates.duringManaAbilityQuery(entityId)
         val permissions = CastPermissionUtils(registry, nested, nested.conditions)
         return permissions.getStaticGrantedAbilitiesWithGranter(entityId, state, projected).any {
-            it.ability.isManaAbility && it.ability.activateFromZone == Zone.BATTLEFIELD &&
-                !projected.hasLostAllAbilities(it.granterId)
+            it.ability.isManaAbility && it.ability.activateFromZone == Zone.BATTLEFIELD
         } || onBattlefield && permissions.getEmblemGrantedActivatedAbilities(entityId, state, projected).any {
             it.isManaAbility && it.activateFromZone == Zone.BATTLEFIELD
         }

@@ -169,7 +169,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "permanent ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsPermanent"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -2154,7 +2162,10 @@
                             "type": "Fixed",
                             "amount": 0
                         },
-                        "right": "YourLifeTotal"
+                        "right": {
+                            "type": "LifeTotal",
+                            "player": "You"
+                        }
                     },
                     "multiplier": -1
                 },
@@ -2166,7 +2177,10 @@
                             "type": "Fixed",
                             "amount": 0
                         },
-                        "right": "YourLifeTotal"
+                        "right": {
+                            "type": "LifeTotal",
+                            "player": "You"
+                        }
                     },
                     "multiplier": -1
                 }
@@ -5285,16 +5299,18 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsSource"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsSource"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -5365,12 +5381,12 @@
                 "powerBonus": {
                     "type": "UnspentMana",
                     "player": "You",
-                    "color": "GREEN"
+                    "manaType": "GREEN"
                 },
                 "toughnessBonus": {
                     "type": "UnspentMana",
                     "player": "You",
-                    "color": "GREEN"
+                    "manaType": "GREEN"
                 }
             }
         ]
@@ -6038,7 +6054,7 @@
                         {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "TriggeringPlayer",
                                 "zone": "Hand"
                             },
@@ -6561,7 +6577,7 @@
                 {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": {
                             "type": "ControllerOf",
                             "targetDescription": "target land"

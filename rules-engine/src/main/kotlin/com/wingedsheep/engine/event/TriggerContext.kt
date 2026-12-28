@@ -18,11 +18,13 @@ import com.wingedsheep.engine.core.TappedEvent
 import com.wingedsheep.engine.core.TurnFaceUpEvent
 import com.wingedsheep.engine.core.UntappedEvent
 import com.wingedsheep.engine.core.PhasedInEvent
+import com.wingedsheep.engine.core.PhasedOutEvent
 import com.wingedsheep.engine.core.ZoneChangeEvent
 import com.wingedsheep.engine.state.components.stack.EntitySnapshot
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Subtype
+import com.wingedsheep.sdk.core.Supertype
 import com.wingedsheep.sdk.core.TypeLine
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.core.Step
@@ -85,6 +87,8 @@ data class TriggerContext(
     val selfCastTimeValues: Map<String, Int>? = null,
     /** Actual payment of this trigger's own source spell; zero payment is distinct from no snapshot. */
     val selfCastManaSpent: com.wingedsheep.engine.state.components.battlefield.CastRecordComponent? = null,
+    /** The payment a `keywordCostPaid` trigger watched, for `ManaPayment.KEYWORD_COST`. */
+    val keywordCostManaSpent: com.wingedsheep.engine.mechanics.mana.SpentMana? = null,
     /** Last known +1/+1 counter count when the source left the battlefield */
     val counterCount: Int? = null,
     /** Last known total counter count (all types) when the source left the battlefield */
@@ -119,6 +123,16 @@ data class TriggerContext(
      * the same combat damage has ceased to exist by then. Null when the event carries no snapshot.
      */
     val damageSourceControllerId: EntityId? = null,
+    /** The damage source as it was when it dealt the damage; what `EntityMatches(DamageSource, …)` reads once it's gone. */
+    val damageSourceSnapshot: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null,
+    /**
+     * The damaged permanent's controller at the instant the triggering damage was dealt (CR 603.10),
+     * read off the event's `targetLastKnown` — the recipient counterpart of [damageSourceControllerId].
+     * "That creature's controller" (Greatbow Doyen) still names a player once the damaged creature
+     * has died to that damage, including a token that has ceased to exist or a stolen creature now
+     * in its owner's graveyard. Null when the recipient is a player or the event carries no snapshot.
+     */
+    val damageRecipientControllerId: EntityId? = null,
     /** Last known power when the triggering entity left the battlefield (for dies/leaves triggers) */
     val lastKnownPower: Int? = null,
     /** Last known toughness when the triggering entity left the battlefield (for dies/leaves triggers) */
@@ -151,12 +165,23 @@ data class TriggerContext(
      */
     val lastKnownCardTypes: Set<String>? = null,
     /**
+     * Last-known **projected** supertypes (basic, legendary, snow, ...) when the triggering entity
+     * left the battlefield — the supertype sibling of [lastKnownCardTypes], so
+     * [lastKnownTypeLineSnapshot] answers "a basic land" / "a legendary permanent" rather than
+     * reading a departed basic land as nonbasic. Null when it had none or never left.
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val lastKnownSupertypes: Set<String>? = null,
+    /**
      * Last-known counter map (kind → count) when the triggering source left
      * the battlefield. Used by triggers that move every counter onto another permanent
      * (e.g., Essence Channeler's "put its counters on target creature you control").
      * Null when the trigger's source never left the battlefield (or had no counters).
      */
     val lastKnownCounters: Map<CounterType, Int>? = null,
+    /** Only the counters placed in the triggering event, before any subsequent changes. */
+    val placedCounters: Map<CounterType, Int> = emptyMap(),
     /**
      * Per-player damage dealt to the triggering source this turn, captured at LTB time.
      * Read by LTB effects like Grothama's "each player draws X cards where X is the damage
@@ -226,6 +251,12 @@ data class TriggerContext(
      * scale by "the top X cards of your library."
      */
     val xValueOfTriggeringSpell: Int? = null,
+    /**
+     * The name the triggering spell was cast with, blank if it had none (face down). "The same name
+     * as that spell" still means this once the spell has left the stack and its card shows another
+     * face (CR 608.2h).
+     */
+    val triggeringSpellName: String? = null,
     /**
      * Power of the creature the trigger's source (an Aura/Equipment) was attached to, captured
      * when the trigger fired. Carried as last-known information (CR 608.2h) so that an
@@ -322,13 +353,16 @@ data class TriggerContext(
      */
     val capturedEntitySnapshots: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot>? = null,
     /**
-     * For a "whenever [player] attack(s) with …" firing ([com.wingedsheep.sdk.scripting.EventPattern.YouAttackEvent]),
+     * For a "whenever [player] attack(s) with …" firing ([com.wingedsheep.sdk.scripting.EventPattern.YouAttackEvent])
+     * or an observer's "whenever a creature attacks",
      * whom each captured attacker was declared attacking — a player, planeswalker or battle id —
      * frozen as the trigger fired so a creature removed from combat in response still counts.
      * Read by [com.wingedsheep.sdk.scripting.conditions.TriggeringAttackersAttackedPlayer]
      * (Firemane Commando). Null for every other trigger.
      */
     val capturedAttackerDefenders: Map<EntityId, EntityId>? = null,
+    /** Power at first departure of each declared attacker since this trigger fired. */
+    val departedAttackerPower: Map<EntityId, Int> = emptyMap(),
     /**
      * For [com.wingedsheep.engine.core.PermanentAttachedEvent] /
      * [com.wingedsheep.engine.core.PermanentUnattachedEvent] triggers — the permanent the triggering
@@ -348,6 +382,7 @@ data class TriggerContext(
      * case, and leaves the attach case on its live read (CR 611.2b). `null` otherwise.
      */
     val unattachedFromEntityId: EntityId? = null,
+    val unattachedFromObject: com.wingedsheep.engine.state.ObjectRef? = null,
     /**
      * For an attachment's own "enters" trigger — the permanent it entered attached to, frozen at
      * trigger time. Resolves
@@ -384,11 +419,15 @@ data class TriggerContext(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val sacrificedPermanents: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList(),
+    /** Exploit associated with this particular departure (CR 702.110b), if any. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val exploiterId: EntityId? = null,
 ) {
     /**
-     * The triggering permanent's last-known type line ([lastKnownCardTypes] + [lastKnownSubtypes],
-     * both projected at departure — CR 603.10) as an [EntitySnapshot] the snapshot filter matcher
-     * can read. It carries nothing else, so a predicate on any other characteristic is unknown
+     * The triggering permanent's last-known type line ([lastKnownSupertypes], [lastKnownCardTypes]
+     * and [lastKnownSubtypes], all projected at departure — CR 603.10) as an [EntitySnapshot] the
+     * snapshot filter matcher can read. It carries nothing else, so a predicate on any other characteristic is unknown
      * there. Null when the trigger's source never left the battlefield.
      */
     fun lastKnownTypeLineSnapshot(): EntitySnapshot? {
@@ -398,7 +437,11 @@ data class TriggerContext(
         return EntitySnapshot(
             entityId = entityId,
             subtypes = subtypes,
+            supertypes = lastKnownSupertypes.orEmpty(),
             typeLine = TypeLine(
+                supertypes = lastKnownSupertypes.orEmpty().mapNotNullTo(mutableSetOf()) { name ->
+                    Supertype.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                },
                 cardTypes = cardTypes.mapNotNullTo(mutableSetOf()) { name ->
                     CardType.entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
                 },
@@ -414,49 +457,8 @@ data class TriggerContext(
                     triggeringEntityId = event.enlistedId,
                     triggeringPlayerId = event.controllerId,
                 )
-                is ZoneChangeEvent -> TriggerContext(
-                    triggeringEntityId = event.entityId,
-                    triggeringLastKnownSnapshot = event.lastKnown,
-                    triggeringOrigin = if (event.toZone == Zone.BATTLEFIELD) event.newObject else event.oldObject,
-                    triggeringObject = if (event.toZone in setOf(Zone.BATTLEFIELD, Zone.GRAVEYARD, Zone.EXILE, Zone.STACK, Zone.COMMAND)) event.newObject else event.oldObject,
-                    triggeringBattlefieldTimestamp = event.lastKnown?.battlefieldEntryTimestamp
-                        ?: event.enteredBattlefieldTimestamp,
-                    // The player associated with a zone change is the object's controller as it
-                    // changed zones — its last-known controller when leaving the battlefield (CR
-                    // 603.10/608.2h last-known information; differs from the owner for stolen
-                    // permanents), falling back to the owner for non-battlefield origins. This is
-                    // what "that creature's controller" / "they" mean in a dies/leaves trigger, so
-                    // Player.TriggeringPlayer resolves to the dying creature's controller rather than
-                    // (previously) falling through to the dead creature's entity id.
-                    triggeringPlayerId = event.lastKnown?.controllerId ?: event.ownerId,
-                    counterCount = event.lastKnown?.plusOnePlusOneCounters?.takeIf { it > 0 },
-                    totalCounterCount = event.lastKnown?.totalCounters?.takeIf { it > 0 },
-                    minusOneMinusOneCounterCount = event.lastKnown?.minusOneMinusOneCounters?.takeIf { it > 0 },
-                    xValue = event.xValue,
-                    lastKnownPower = event.lastKnown?.power,
-                    lastKnownToughness = event.lastKnown?.toughness,
-                    lastKnownSubtypes = event.lastKnown?.subtypes?.takeIf { it.isNotEmpty() },
-                    lastKnownCardTypes = event.lastKnown?.typeLine?.cardTypes
-                        ?.mapTo(mutableSetOf()) { it.name }?.takeIf { it.isNotEmpty() },
-                    lastKnownCounters = event.lastKnown?.counters?.takeIf { it.isNotEmpty() },
-                    lastKnownDamageDealtByPlayers =
-                        event.lastKnown?.damageDealtByPlayers?.takeIf { it.isNotEmpty() },
-                    lastKnownDamageSources = event.lastKnown?.damageSources?.takeIf { it.isNotEmpty() },
-                    lastKnownBlockingOrBlockedByIds =
-                        event.lastKnown?.blockingOrBlockedByIds?.takeIf { it.isNotEmpty() },
-                    lastKnownAttachmentIds = event.lastKnown?.attachmentIds?.takeIf { it.isNotEmpty() },
-                    lastKnownChosenCreature = event.lastKnown?.chosenCreature,
-                )
-                is DamageDealtEvent -> TriggerContext(
-                    triggeringEntityId = event.targetId,
-                    damageSourceId = event.sourceId,
-                    damageRecipientId = event.targetId,
-                    damageSourceControllerId = event.sourceLastKnown?.controllerId,
-                    triggeringPlayerId = event.targetLastKnown?.controllerId,
-                    damageAmount = event.amount,
-                    excessDamageAmount = event.excessAmount.takeIf { it > 0 },
-                    recipientToughnessAtDamage = event.targetToughnessAtDamage
-                )
+                is ZoneChangeEvent -> fromZoneChangeEvent(event)
+                is DamageDealtEvent -> fromDamageDealtEvent(event)
                 is com.wingedsheep.engine.core.DamagePreventedEvent -> TriggerContext(
                     // The prevented source — so "deal that much to that source's controller" resolves
                     // via EffectTarget.ControllerOfTriggeringEntity, and damageAmount feeds PREVENTED_DAMAGE_AMOUNT.
@@ -481,6 +483,8 @@ data class TriggerContext(
                 )
                 is com.wingedsheep.engine.core.CountersAddedEvent -> TriggerContext(
                     triggeringEntityId = event.entityId,
+                    triggeringPlayerId = event.placedBy,
+                    placedCounters = mapOf(event.counterType to event.amount),
                     counterCount = event.amount
                 )
                 // The permanent the counters left, and how many left it — the mirror of the
@@ -490,23 +494,10 @@ data class TriggerContext(
                     triggeringEntityId = event.entityId,
                     counterCount = event.amount
                 )
-                is SpellCastEvent -> TriggerContext(
-                    triggeringEntityId = event.spellEntityId,
-                    triggeringPlayerId = event.casterId,
-                    modesChosenCount = event.chosenModesCount.takeIf { it > 0 },
-                    manaSpentOnTriggeringSpell = event.totalManaSpent.takeIf { it > 0 },
-                    colorsSpentOnTriggeringSpell = event.distinctColorsSpent.takeIf { it > 0 },
-                    timesTriggeringSpellWasKicked = event.timesKicked.takeIf { it > 0 },
-                    manaValueOfTriggeringSpell = event.manaValue.takeIf { it > 0 },
-                    xValueOfTriggeringSpell = event.xValue
-                )
+                is SpellCastEvent -> fromSpellCastEvent(event)
                 // A copy is a spell too (CR 707.10): "that spell" is the copy, cast by no one but
                 // controlled by the player who copied it. No mana was spent on it.
-                is com.wingedsheep.engine.core.SpellCopiedEvent -> TriggerContext(
-                    triggeringEntityId = event.copyEntityId,
-                    triggeringPlayerId = event.controllerId,
-                    manaValueOfTriggeringSpell = event.manaValue.takeIf { it > 0 }
-                )
+                is com.wingedsheep.engine.core.SpellCopiedEvent -> fromSpellCopiedEvent(event)
                 // A cycling draw's cycled card is "the cycled card" a `DrawEvent.cyclingOf` trigger refers to.
                 is CardsDrawnEvent -> TriggerContext(triggeringPlayerId = event.playerId, triggeringEntityId = event.cycledCardId)
                 // A player losing the game: the loser is both the triggering player (so
@@ -588,6 +579,13 @@ data class TriggerContext(
                     triggeringEntityId = event.entityId,
                     triggeringPlayerId = event.controllerId
                 )
+                // A keyword's cost was paid: the permanent is "it", and the player whose ability asked
+                // for the payment the triggering player.
+                is com.wingedsheep.engine.core.KeywordCostPaidEvent -> TriggerContext(
+                    triggeringEntityId = event.permanentId,
+                    triggeringPlayerId = event.controllerId,
+                    keywordCostManaSpent = event.manaSpent
+                )
                 // Fight (CR 701.14): the fighter is "it" and its controller the triggering player.
                 is com.wingedsheep.engine.core.CreatureFoughtEvent -> TriggerContext(
                     triggeringEntityId = event.creatureId,
@@ -605,10 +603,7 @@ data class TriggerContext(
                 // TRIGGER_CAPTURED_COLLECTION so "a card you put into your graveyard this way"
                 // payoffs (Paranormal Analyst) can move it out. Empty when the library held fewer
                 // than two cards (the trigger still fires per CR 701.60b).
-                is com.wingedsheep.engine.core.ManifestedDreadEvent -> TriggerContext(
-                    triggeringPlayerId = event.playerId,
-                    capturedEntityIds = event.graveyardCardIds.takeIf { it.isNotEmpty() }
-                )
+                is com.wingedsheep.engine.core.ManifestedDreadEvent -> fromManifestedDreadEvent(event)
                 // The batch size feeds TRIGGER_DISCARD_COUNT ("that much") — one event per
                 // discard, however many cards it contained (CR 603.2c).
                 is CardsDiscardedEvent -> TriggerContext(
@@ -645,18 +640,23 @@ data class TriggerContext(
                 )
                 is BlockersDeclaredEvent, is com.wingedsheep.engine.core.BlocksCreatedEvent -> TriggerContext()
                 is com.wingedsheep.engine.core.RemovedFromCombatEvent -> TriggerContext(triggeringEntityId = event.entityId)
+                is com.wingedsheep.engine.core.AttackDefenderChangedEvent -> TriggerContext(triggeringEntityId = event.attackerId)
                 is TappedEvent -> TriggerContext(triggeringEntityId = event.entityId)
                 is UntappedEvent -> TriggerContext(triggeringEntityId = event.entityId)
                 is com.wingedsheep.engine.core.PermanentTappedForManaEvent -> TriggerContext(
                     triggeringEntityId = event.permanentId,
                     triggeringPlayerId = event.tapperId,
-                    producedManaColors = event.producedColors
+                    producedManaColors = event.producedColors,
+                    // The permanent tapped, not the card it has since become (CR 400.7).
+                    triggeringObject = event.lastKnown?.objectRef,
+                    triggeringLastKnownSnapshot = event.lastKnown,
                 )
                 is com.wingedsheep.engine.core.ManaAbilityResolvedEvent -> TriggerContext(
                     triggeringEntityId = event.sourceId,
                     triggeringPlayerId = event.playerId,
                     manaProduced = event.amount
                 )
+                is PhasedOutEvent -> TriggerContext(triggeringEntityId = event.entityId)
                 is PhasedInEvent -> TriggerContext(triggeringEntityId = event.entityId)
                 is LifeChangedEvent -> TriggerContext(
                     triggeringEntityId = event.playerId,
@@ -698,15 +698,22 @@ data class TriggerContext(
                     // rides along as "that permanent" (Stitcher's Graft sacrifices it).
                     triggeringEntityId = event.attachmentId,
                     triggeringPlayerId = event.controllerId,
-                    unattachedFromEntityId = event.attachedToId
+                    unattachedFromEntityId = event.attachedToId,
+                    unattachedFromObject = event.formerHost
                 )
-                is BecomesTargetEvent -> TriggerContext(
-                    triggeringEntityId = event.targetEntityId,
-                    // A targeted *player* is the triggering player as well, so "that player" is
-                    // reachable from a player-target trigger (Loki, God of Mischief). Left null for
-                    // object targets, exactly as before.
-                    triggeringPlayerId = event.targetEntityId.takeIf { event.targetIsPlayer },
-                    targetingSourceEntityId = event.sourceEntityId
+                is BecomesTargetEvent -> fromBecomesTargetEvent(event)
+                is com.wingedsheep.engine.core.VariantDeckEvent -> TriggerContext(
+                    triggeringEntityId = event.cardId, triggeringPlayerId = event.playerId
+                )
+                // "That player" is the one who just took the designation.
+                is com.wingedsheep.engine.core.MonarchChangedEvent -> TriggerContext(
+                    triggeringPlayerId = event.newMonarchId
+                )
+                is com.wingedsheep.engine.core.InitiativeTakenEvent -> TriggerContext(
+                    triggeringPlayerId = event.newHolderId
+                )
+                is com.wingedsheep.engine.core.PlayerActionTakenEvent -> TriggerContext(
+                    triggeringPlayerId = event.playerId
                 )
                 // A library search (CR 701.23): the searcher is "that player", so a payoff on
                 // "whenever an opponent searches their library, that player …" (Ob Nixilis,
@@ -716,13 +723,15 @@ data class TriggerContext(
                 )
                 is com.wingedsheep.engine.core.LibraryShuffledEvent -> TriggerContext(
                     // "…deals 2 damage to that player" — the shuffler is the triggering player.
-                    triggeringPlayerId = event.playerId
+                    triggeringPlayerId = event.playerId,
+                    causeControllerId = event.causeControllerId
                 )
                 is com.wingedsheep.engine.core.TargetsChosenEvent -> TriggerContext(
                     triggeringEntityId = event.stackObjectId,
                     triggeringPlayerId = event.chooserId
                 )
                 is AbilityActivatedEvent -> TriggerContext(
+                    damageAmount = event.lifePaid,
                     // The ability's stack entity — copy effects target it (Ertha Jo's
                     // CopyTargetSpellOrAbility(TriggeringEntity)). "That artifact's controller"
                     // reads resolve THROUGH it: ControllerOfTriggeringEntity falls through the
@@ -732,10 +741,15 @@ data class TriggerContext(
                     triggeringEntityId = event.abilityEntityId ?: event.sourceId,
                     triggeringPlayerId = event.controllerId
                 )
+                is com.wingedsheep.engine.core.AbilityResolvedEvent -> TriggerContext(
+                    triggeringEntityId = event.mentoredCreatureId,
+                    triggeringPlayerId = event.controllerId
+                )
                 is AbilityTriggeredEvent -> TriggerContext(
                     triggeringEntityId = event.abilityEntityId,
                     triggeringPlayerId = event.controllerId
                 )
+                is com.wingedsheep.engine.core.CoinFlipEvent -> TriggerContext(triggeringPlayerId = event.playerId)
                 is com.wingedsheep.engine.core.DieRolledEvent -> TriggerContext(
                     triggeringPlayerId = event.playerId,
                     dieResult = event.result,
@@ -753,6 +767,147 @@ data class TriggerContext(
                 )
                 else -> TriggerContext()
             }
+        }
+
+        // Branches of [fromEvent], kept out of its body so it stays below HotSpot's 8000-byte limit for JIT
+        // compilation (see MethodSizeTest).
+
+        /** The public zones an ability can follow a moved card into (CR 400.7e). */
+        private val FOLLOWED_ZONES = setOf(Zone.BATTLEFIELD, Zone.GRAVEYARD, Zone.EXILE, Zone.STACK, Zone.COMMAND)
+
+        private fun fromZoneChangeEvent(
+            event: ZoneChangeEvent,
+        ): TriggerContext {
+            return fromSnapshot(event.entityId, event.lastKnown).copy(
+                triggeringOrigin = if (event.toZone == Zone.BATTLEFIELD) event.newObject else event.oldObject,
+                triggeringObject = if (event.toZone in FOLLOWED_ZONES) event.newObject else event.oldObject,
+                triggeringBattlefieldTimestamp = event.lastKnown?.battlefieldEntryTimestamp
+                    ?: event.enteredBattlefieldTimestamp,
+                // The player associated with a zone change is the object's controller as it
+                // changed zones — its last-known controller when leaving the battlefield (CR
+                // 603.10/608.2h last-known information; differs from the owner for stolen
+                // permanents), falling back to the owner for non-battlefield origins. This is
+                // what "that creature's controller" / "they" mean in a dies/leaves trigger, so
+                // Player.TriggeringPlayer resolves to the dying creature's controller rather than
+                // (previously) falling through to the dead creature's entity id.
+                // An entry instead asks who put the object there. That player need not own or
+                // control the permanent (for example, returning another player's exiled card).
+                triggeringPlayerId = event.putOntoBattlefieldBy ?: event.lastKnown?.controllerId ?: event.ownerId,
+                xValue = event.xValue,
+            )
+        }
+
+        /**
+         * A departed permanent as the triggering object, read from its last-known snapshot alone:
+         * "enchanted creature" for an Aura that followed its host in a later batch, when the host's
+         * own zone-change event is no longer at hand. Its "that player" is its last controller, and
+         * "that card" is the object it became in the public zone it left for. Once that card has
+         * moved again, the reference stays on the departed permanent and names nothing (CR 400.7).
+         */
+        fun ofDepartedPermanent(
+            snapshot: com.wingedsheep.engine.state.components.stack.EntitySnapshot,
+            state: com.wingedsheep.engine.state.GameState,
+        ): TriggerContext =
+            fromSnapshot(snapshot.entityId, snapshot).copy(
+                triggeringOrigin = snapshot.objectRef,
+                triggeringObject = snapshot.objectRef?.let { departed ->
+                    if (snapshot.leftTo in FOLLOWED_ZONES && state.successorZone(departed) != null) {
+                        state.objectRef(snapshot.entityId)
+                    } else departed
+                },
+                triggeringBattlefieldTimestamp = snapshot.battlefieldEntryTimestamp,
+                triggeringPlayerId = snapshot.controllerId ?: snapshot.ownerId,
+            )
+
+        /** The last-known facts of a triggering object, shared by every departure-shaped context. */
+        private fun fromSnapshot(
+            entityId: EntityId,
+            lastKnown: com.wingedsheep.engine.state.components.stack.EntitySnapshot?,
+        ): TriggerContext = TriggerContext(
+            triggeringEntityId = entityId,
+            triggeringLastKnownSnapshot = lastKnown,
+            counterCount = lastKnown?.plusOnePlusOneCounters?.takeIf { it > 0 },
+            totalCounterCount = lastKnown?.totalCounters?.takeIf { it > 0 },
+            minusOneMinusOneCounterCount = lastKnown?.minusOneMinusOneCounters?.takeIf { it > 0 },
+            lastKnownPower = lastKnown?.power,
+            lastKnownToughness = lastKnown?.toughness,
+            lastKnownSubtypes = lastKnown?.subtypes?.takeIf { it.isNotEmpty() },
+            lastKnownCardTypes = lastKnown?.typeLine?.cardTypes
+                ?.mapTo(mutableSetOf()) { it.name }?.takeIf { it.isNotEmpty() },
+            lastKnownSupertypes = lastKnown?.typeLine?.supertypes
+                ?.mapTo(mutableSetOf()) { it.name }?.takeIf { it.isNotEmpty() },
+            lastKnownCounters = lastKnown?.counters?.takeIf { it.isNotEmpty() },
+            lastKnownDamageDealtByPlayers =
+                lastKnown?.damageDealtByPlayers?.takeIf { it.isNotEmpty() },
+            lastKnownDamageSources = lastKnown?.damageSources?.takeIf { it.isNotEmpty() },
+            lastKnownBlockingOrBlockedByIds =
+                lastKnown?.blockingOrBlockedByIds?.takeIf { it.isNotEmpty() },
+            lastKnownAttachmentIds = lastKnown?.attachmentIds?.takeIf { it.isNotEmpty() },
+            lastKnownChosenCreature = lastKnown?.chosenCreature,
+        )
+
+        private fun fromDamageDealtEvent(
+            event: DamageDealtEvent,
+        ): TriggerContext {
+            return TriggerContext(
+                triggeringEntityId = event.targetId,
+                damageSourceId = event.sourceId,
+                damageRecipientId = event.targetId,
+                damageSourceControllerId = event.sourceLastKnown?.controllerId,
+                damageSourceSnapshot = event.sourceLastKnown,
+                damageRecipientControllerId = event.targetLastKnown?.controllerId,
+                triggeringPlayerId = event.targetLastKnown?.controllerId,
+                damageAmount = event.amount,
+                excessDamageAmount = event.excessAmount.takeIf { it > 0 },
+                recipientToughnessAtDamage = event.targetToughnessAtDamage
+            )
+        }
+
+        private fun fromSpellCastEvent(
+            event: SpellCastEvent,
+        ): TriggerContext {
+            return TriggerContext(
+                triggeringEntityId = event.spellEntityId,
+                triggeringPlayerId = event.casterId,
+                modesChosenCount = event.chosenModesCount.takeIf { it > 0 },
+                manaSpentOnTriggeringSpell = event.totalManaSpent.takeIf { it > 0 },
+                colorsSpentOnTriggeringSpell = event.distinctColorsSpent.takeIf { it > 0 },
+                timesTriggeringSpellWasKicked = event.timesKicked.takeIf { it > 0 },
+                manaValueOfTriggeringSpell = event.manaValue.takeIf { it > 0 },
+                xValueOfTriggeringSpell = event.xValue,
+                triggeringSpellName = event.spellName
+            )
+        }
+
+        private fun fromSpellCopiedEvent(
+            event: com.wingedsheep.engine.core.SpellCopiedEvent,
+        ): TriggerContext {
+            return TriggerContext(
+                triggeringEntityId = event.copyEntityId,
+                triggeringPlayerId = event.controllerId,
+                manaValueOfTriggeringSpell = event.manaValue.takeIf { it > 0 }
+            )
+        }
+
+        private fun fromManifestedDreadEvent(
+            event: com.wingedsheep.engine.core.ManifestedDreadEvent,
+        ): TriggerContext {
+            return TriggerContext(
+                triggeringPlayerId = event.playerId,
+                capturedEntityIds = event.graveyardCardIds.takeIf { it.isNotEmpty() }
+            )
+        }
+
+        private fun fromBecomesTargetEvent(
+            event: BecomesTargetEvent,
+        ): TriggerContext {
+            return TriggerContext(
+                triggeringEntityId = event.targetEntityId,
+                // A player target is the triggering player. For an object target, “that player”
+                // refers to the controller of the targeting spell or ability at the event.
+                triggeringPlayerId = if (event.targetIsPlayer) event.targetEntityId else event.controllerId,
+                targetingSourceEntityId = event.sourceEntityId
+            )
         }
     }
 }
@@ -799,6 +954,23 @@ internal fun com.wingedsheep.engine.handlers.EffectContext.withoutDepartedCaptur
     val departed = refs.filterNot { state.isCurrentObject(it) }.mapTo(HashSet()) { it.entityId }
     if (departed.isEmpty()) return this
     return copy(pipeline = pipeline.copy(storedCollections = pipeline.storedCollections + (key to captured - departed)))
+}
+
+/**
+ * Drops from a resolving delayed trigger's carried collections every object that changed zones after
+ * it triggered: the ability doesn't affect one that is no longer where it was expected (CR 603.7c).
+ * Its intervening "if" and its effect both read what is left.
+ */
+internal fun com.wingedsheep.engine.handlers.EffectContext.withoutDepartedCarries(
+    state: com.wingedsheep.engine.state.GameState,
+    carried: com.wingedsheep.engine.handlers.PipelineState?,
+): com.wingedsheep.engine.handlers.EffectContext {
+    val departed = carried?.carriedObjects.orEmpty()
+        .filterNot { objectReferences.isCurrent(it, state) }.mapTo(HashSet()) { it.entityId }
+    if (carried == null || departed.isEmpty()) return this
+    return copy(pipeline = pipeline.copy(storedCollections = pipeline.storedCollections.mapValues { (name, ids) ->
+        if (name in carried.storedCollections) ids - departed else ids
+    }))
 }
 
 /** Carries [departed] onto the triggering attachment's own snapshot when that was its last host. */

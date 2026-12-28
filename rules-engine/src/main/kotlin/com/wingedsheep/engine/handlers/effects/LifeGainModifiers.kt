@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.effects
 
+import com.wingedsheep.engine.core.GameLimits
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.replacement.PendingGameEvent
 import com.wingedsheep.engine.replacement.ReplacementEffectProcessor
@@ -29,10 +30,10 @@ object LifeGainModifiers {
      * skipped, text changes apply, the recipient filter and `restrictions` are read the same way,
      * and granted or floating modifiers count too.
      */
-    fun gather(state: GameState, recipientId: EntityId, amount: Int, predicateEvaluator: PredicateEvaluator): List<ModifyLifeGain> {
+    fun gather(state: GameState, recipientId: EntityId, amount: Int, causeControllerId: EntityId?, predicateEvaluator: PredicateEvaluator): List<ModifyLifeGain> {
         if (amount <= 0) return emptyList()
         return ReplacementEffectProcessor(predicateEvaluator.conditions)
-            .gatherReplacements(state, PendingGameEvent.LifeGainPending(recipientId, amount))
+            .gatherReplacements(state, PendingGameEvent.LifeGainPending(recipientId, amount, causeControllerId))
             .mapNotNull { it.effect as? ModifyLifeGain }
     }
 
@@ -60,10 +61,11 @@ object LifeGainModifiers {
      * @param state Current game state
      * @param recipientId The player who is gaining life
      * @param originalAmount The life amount the event would normally apply
+     * @param causeControllerId The controller of the spell or ability causing the gain, null when none does
      */
-    fun apply(state: GameState, recipientId: EntityId, originalAmount: Int, predicateEvaluator: PredicateEvaluator): Int {
+    fun apply(state: GameState, recipientId: EntityId, originalAmount: Int, causeControllerId: EntityId?, predicateEvaluator: PredicateEvaluator): Int {
         if (originalAmount <= 0) return originalAmount
-        return gather(state, recipientId, originalAmount, predicateEvaluator)
-            .fold(originalAmount) { amount, effect -> (amount * effect.multiplier + effect.modifier).coerceAtLeast(0) }
+        return gather(state, recipientId, originalAmount, causeControllerId, predicateEvaluator)
+            .fold(originalAmount) { amount, effect -> GameLimits.scaleClamped(amount, effect.multiplier, effect.modifier).coerceAtLeast(0) }
     }
 }

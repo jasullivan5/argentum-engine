@@ -1,12 +1,13 @@
 package com.wingedsheep.engine.mechanics.mana
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AdditionalManaForEntryCounters
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Finds the [AdditionalManaForEntryCounters] static (Chorus of the Conclave) that lets [casterId]
@@ -31,8 +32,8 @@ object AdditionalManaForCounters {
         val projected = state.projectedState
         for (permanentId in projected.getBattlefieldControlledBy(casterId)) {
             if (projected.hasLostAllAbilities(permanentId)) continue
-            val def = state.getEntity(permanentId)?.faceUpCardDefinition(cardRegistry) ?: continue
-            for (ability in def.script.staticAbilities) {
+            val def = state.functioningCardDefinition(permanentId, cardRegistry) ?: continue
+            for (ability in def.script.staticAbilities.withTextChangesOf(state, permanentId)) {
                 if (ability !is AdditionalManaForEntryCounters) continue
                 val matches = predicateEvaluator.matches(
                     state, projected, cardId, ability.spellFilter,

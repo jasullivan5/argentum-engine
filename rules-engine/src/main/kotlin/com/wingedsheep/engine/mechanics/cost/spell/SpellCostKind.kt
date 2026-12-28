@@ -81,10 +81,32 @@ interface SpellCostKind<in C : Any> {
     fun selectionSupplied(cost: C, payment: AdditionalCostPayment): Boolean = false
 
     /**
-     * Mana this cost folds into the spell's total cost (CR 601.2f) for the payment the caster made,
-     * as a mana-cost string — the declined leg of an "… or pay {N}" cost. Null for nothing.
+     * The ways [cost] can be paid, as what each takes from the payment lists other costs of the same
+     * cast may also fill ([PaymentChannel]). [SharedPayment] splits a list two costs share by them;
+     * a cost no other cost shares a list with keeps reading the whole payment.
      */
-    fun manaSurcharge(cost: C, payment: AdditionalCostPayment?): String? = null
+    fun draws(cost: C): List<Draw> = NO_DRAWS
+
+    /**
+     * The values of X the caster can announce for [cost] (CR 601.2b) and still pay it beside the
+     * cast's other costs, or null when [cost] has no X.
+     */
+    fun announceableX(announcement: SpellCostAnnouncement, cost: C): AnnounceableX? = null
+
+    /**
+     * Whether an offer to cast the spell asks for this cost's X on its own. False for a cost whose
+     * picker, or whose own separate offers, already say what X is.
+     */
+    fun offersX(cost: C, manaHasX: Boolean): Boolean = true
+
+    /** [payment] with the announced [x] recorded, for a cost that is paid by an amount and not by what is chosen. */
+    fun announceX(cost: C, x: Int, payment: AdditionalCostPayment): AdditionalCostPayment = payment
+
+    /**
+     * What the caster has to choose to pay [cost] when an effect casts the spell and no client
+     * supplied it, or null when there is nothing to choose. Reads the X already announced.
+     */
+    fun selection(announcement: SpellCostAnnouncement, cost: C): SpellCostSelection? = null
 
     /** Rejects an illegal submitted payment for [cost] (CR 601.2h); null when it is legal. */
     fun validate(check: SpellCostCheck, cost: C): String? = null
@@ -103,6 +125,12 @@ interface SpellCostKind<in C : Any> {
     fun paysUnprompted(cost: C): Boolean = false
 
     /**
+     * Costs paid after automatic mana activation (CR 601.2g–h). A land can first tap for mana
+     * and then be returned or sacrificed. A tap cost must still reserve its sources up front.
+     */
+    fun payAfterMana(cost: C): Boolean = false
+
+    /**
      * Pays [cost] from the caster's submitted selection. Only called when a payment was submitted
      * ([CastSpell.additionalCostPayment] is non-null), or always when [paysUnprompted]. Returns an
      * error to abort the cast.
@@ -116,9 +144,14 @@ class SpellCostCheck(
     val action: CastSpell,
     val costHandler: CostHandler,
     val predicateEvaluator: PredicateEvaluator,
+    /** This cost's share of a payment list it shares with another cost ([SharedPayment]). */
+    private val share: AdditionalCostPayment? = null,
 ) {
     val playerId: EntityId get() = action.playerId
-    val payment: AdditionalCostPayment? get() = action.additionalCostPayment
+    val payment: AdditionalCostPayment? get() = share ?: action.additionalCostPayment
+
+    /** The same check, reading [share] as the cost's payment. */
+    fun sharing(share: AdditionalCostPayment?) = SpellCostCheck(state, action, costHandler, predicateEvaluator, share)
 }
 
 /** Where a spell's additional costs are enumerated: the payer, the card being cast, and the finders. */
@@ -140,6 +173,9 @@ class SpellCostEnumeration(
  * candidate pool it contributes; the enumerator turns the result into one `AdditionalCostData`.
  */
 class SpellCostOffer {
+    /** Maximum generic mana the caster can deduct by removing counters. */
+    var counterReduction: Int = 0
+
     var lifeRequired = 0
     val sacrificeTargets = mutableListOf<EntityId>()
     var reducingCost: AdditionalCost.AnyNumberForCostReduction? = null
@@ -150,6 +186,8 @@ class SpellCostOffer {
     var variablePermanentsTargets = emptyList<EntityId>()
     var exileTargets = emptyList<EntityId>()
     var exileMinCount = 0
+    /** Set when "exile X cards" shares its X with the mana cost: the picker takes exactly the announced X. */
+    var exileCountIsX = false
     var collectEvidenceCost: CostAtom.CollectEvidence? = null
     var discardTargets = emptyList<EntityId>()
     var discardCount = 0
@@ -208,8 +246,14 @@ class SpellCostLedger(
 ) {
     val playerId: EntityId get() = action.playerId
 
+    /**
+     * The cost being paid's share of a payment list it shares with another cost ([SharedPayment]),
+     * set by the payer around each [SpellCostKind.pay]; null reads the whole submitted payment.
+     */
+    var share: AdditionalCostPayment? = null
+
     /** The submitted payment; [SpellCostKind.pay] is only called when there is one. */
-    val payment: AdditionalCostPayment get() = action.additionalCostPayment ?: AdditionalCostPayment.NONE
+    val payment: AdditionalCostPayment get() = share ?: action.additionalCostPayment ?: AdditionalCostPayment.NONE
 
     val sacrificedSnapshots = mutableListOf<EntitySnapshot>()
     var exiledCardCount = 0
@@ -234,6 +278,9 @@ class SpellCostLedger(
     /** Revealed from hand to pay, captured as paid — read at resolution as `EffectTarget.RevealedAsCost`. */
     val revealedAsCostSnapshots = mutableListOf<EntitySnapshot>()
 
+    /** Put from exile into a graveyard to pay — read at resolution as `EffectTarget.PutIntoGraveyardAsCost`. */
+    val putIntoGraveyardAsCostSnapshots = mutableListOf<EntitySnapshot>()
+
     /**
      * Exiled to pay — named at resolution by `CardSource.ExiledAsCost`. Snapshots are only taken for
      * battlefield exiles (see `SpellOnStackComponent.exiledAsCostSnapshots`).
@@ -253,6 +300,18 @@ class SpellCostLedger(
 
     /** Pipeline storage populated by Behold / ChooseEntity, consumed by ExileFromStorage. */
     val costPipelineCollections = mutableMapOf<String, List<EntityId>>()
+
+    /**
+     * Sacrifices each of [permIds] still in the game as one cost payment: their look-back grants
+     * are frozen before the first leaves ([ZoneTransitionService.freezeLookBack]).
+     */
+    fun sacrificeEach(permIds: List<EntityId>) {
+        val lookBack = zones.freezeLookBack(state, permIds)
+        for (permId in permIds) {
+            if (state.getEntity(permId) == null) continue
+            sacrifice(permId, ZoneEntryOptions(lookBackGrants = lookBack[permId]))
+        }
+    }
 
     /**
      * Sacrifices [permId] as a cost: the sacrifice record (for "whenever you sacrifice"), the

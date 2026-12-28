@@ -3,11 +3,13 @@ package com.wingedsheep.engine.mechanics.combat
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
+import com.wingedsheep.engine.mechanics.mana.ManaAbilitySideEffectExecutor
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.PutIntoGraveyardThisTurnComponent
 import com.wingedsheep.engine.state.components.combat.*
+import com.wingedsheep.engine.state.components.player.BlockerCountLimitThisCombatComponent
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.Duration
@@ -37,14 +39,14 @@ import com.wingedsheep.engine.mechanics.combat.rules.defaultBlockEvasionRules
 class CombatManager(
     private val zones: ZoneTransitionService,
     private val cardRegistry: CardRegistry,
-    private val manaAbilitySideEffectExecutor: com.wingedsheep.engine.mechanics.mana.ManaAbilitySideEffectExecutor,
+    private val manaAbilitySideEffectExecutor: ManaAbilitySideEffectExecutor,
     private val damageCalculator: DamageCalculator = DamageCalculator(cardRegistry, predicateEvaluator = zones.predicateEvaluator),
     private val blockEvasionRules: List<BlockEvasionRule> = defaultBlockEvasionRules(zones.predicateEvaluator),
     private val attackRestrictionRules: List<AttackRestrictionRule> = defaultAttackRestrictionRules(predicateEvaluator = zones.predicateEvaluator),
     private val attackDefenderRules: List<AttackDefenderRule> = defaultAttackDefenderRules(predicateEvaluator = zones.predicateEvaluator)
 ) {
-    internal val attackPhase = AttackPhaseManager(cardRegistry, attackRestrictionRules, attackDefenderRules, manaAbilitySideEffectExecutor, predicateEvaluator = zones.predicateEvaluator)
-    internal val blockPhase = BlockPhaseManager(cardRegistry, blockEvasionRules, manaAbilitySideEffectExecutor, predicateEvaluator = zones.predicateEvaluator)
+    internal val attackPhase = AttackPhaseManager(cardRegistry, attackRestrictionRules, attackDefenderRules, manaAbilitySideEffectExecutor, zones)
+    internal val blockPhase = BlockPhaseManager(cardRegistry, blockEvasionRules, manaAbilitySideEffectExecutor, zones)
     private val damagePhase = CombatDamageManager(zones, cardRegistry, damageCalculator)
 
     // =========================================================================
@@ -87,12 +89,12 @@ class CombatManager(
     fun beginBlockerPiles(state: GameState, blockingPlayer: EntityId): ExecutionResult =
         blockPhase.beginBlockerPiles(state, blockingPlayer)
 
-    fun resolveBlockerPiles(state: GameState, continuation: com.wingedsheep.engine.core.BlockerPilesContinuation,
-                          response: com.wingedsheep.engine.core.PilesSplitResponse): ExecutionResult =
+    fun resolveBlockerPiles(state: GameState, continuation: BlockerPilesContinuation,
+                          response: PilesSplitResponse): ExecutionResult =
         blockPhase.resolveBlockerPiles(state, continuation, response)
 
-    fun resolvePileRestrictions(state: GameState, continuation: com.wingedsheep.engine.core.BlockerPileRestrictionChoiceContinuation,
-                                response: com.wingedsheep.engine.core.PilesSplitResponse): ExecutionResult =
+    fun resolvePileRestrictions(state: GameState, continuation: BlockerPileRestrictionChoiceContinuation,
+                                response: PilesSplitResponse): ExecutionResult =
         blockPhase.resolvePileRestrictions(state, continuation, response)
 
     fun canCreatureBlockAnyAttacker(state: GameState, blockerId: EntityId, blockingPlayer: EntityId): Boolean =
@@ -145,13 +147,17 @@ class CombatManager(
      */
     fun repauseCombatResolution(
         state: GameState,
-        previous: com.wingedsheep.engine.core.CombatResolutionDecision,
+        previous: CombatResolutionDecision,
         remainingChoosers: List<EntityId>,
         latestAmounts: Map<String, Int>,
         firstStrike: Boolean,
     ): ExecutionResult = damagePhase.repauseCombatResolution(
         state, previous, remainingChoosers, latestAmounts, firstStrike,
     )
+
+    /** Carry on with the damage step once it is chosen whether [attackerId] assigns as though unblocked. */
+    fun resumeAssignAsUnblocked(state: GameState, attackerId: EntityId, asUnblocked: Boolean, firstStrike: Boolean): ExecutionResult =
+        damagePhase.resumeAssignAsUnblocked(state, attackerId, asUnblocked, firstStrike)
 
     // =========================================================================
     // End Combat
@@ -166,6 +172,13 @@ class CombatManager(
     private fun endNextCombatAttackRequirements(state: GameState, projected: ProjectedState): GameState {
         var newState = state
         for ((entityId, container) in state.entities) {
+            val directed = container.get<MustAttackDefendersThisTurnComponent>()
+            if (directed != null && !directed.thisCombat.isEmpty()) {
+                newState = newState.updateEntity(entityId) {
+                    if (directed.defenders.isEmpty()) it.without<MustAttackDefendersThisTurnComponent>()
+                    else it.with(directed.copy(thisCombat = NamedAttackDefenders()))
+                }
+            }
             val mark = container.get<MustAttackNextCombatComponent>() ?: continue
             val controller = projected.getController(entityId) ?: continue
             if (!state.isActiveTurnFor(controller)) continue
@@ -192,30 +205,40 @@ class CombatManager(
      * phase" is still to come.
      */
     fun endCombat(state: GameState, combatPhaseRan: Boolean = true): ExecutionResult {
-        var newState = if (state.entities.isEmpty()) state else state.copy(
-            entities = state.entities.mapValues { (_, container) ->
-                container
-                    .without<AttackingComponent>()
-                    .without<com.wingedsheep.engine.state.components.combat.BeingAttackedComponent>()
-                    .without<BlockingComponent>()
-                    .without<BlockedComponent>()
-                    .without<com.wingedsheep.engine.state.components.combat.BlockersThisCombatComponent>()
-                    .without<com.wingedsheep.engine.state.components.combat.CombatPartnersThisCombatComponent>()
-                    .without<DamageAssignmentComponent>()
-                    .without<DamageAssignmentOrderComponent>()
-                    .without<AttackerOrderComponent>()
-                    .without<FirstStrikeStepAssignerComponent>()
-                    .without<RequiresManualDamageAssignmentComponent>()
-                    .without<AttackersDeclaredThisCombatComponent>()
-                    .without<BlockersDeclaredThisCombatComponent>()
-                    .without<com.wingedsheep.engine.state.components.combat.TeamBlockerChoicesComponent>()
-                    .without<com.wingedsheep.engine.state.components.player.BlockerCountLimitThisCombatComponent>()
-                    .without<AttackedThisCombatComponent>()
-                    .without<BlockedThisCombatComponent>()
-                    .without<com.wingedsheep.engine.state.components.combat.PlayerAttackersThisCombatComponent>()
-                    .endingCombatGraveyardArrival()
+        var newState = state.updateEntities { _, container ->
+            container
+                .without<AttackingComponent>()
+                .without<BeingAttackedComponent>()
+                .without<BlockingComponent>()
+                .without<BlockedComponent>()
+                .without<BlockersThisCombatComponent>()
+                .without<CombatPartnersThisCombatComponent>()
+                .without<DamageAssignmentComponent>()
+                .without<DamageAssignmentOrderComponent>()
+                .without<AttackerOrderComponent>()
+                .without<FirstStrikeStepAssignerComponent>()
+                .without<RequiresManualDamageAssignmentComponent>()
+                .without<AttackersDeclaredThisCombatComponent>()
+                .without<BlockersDeclaredThisCombatComponent>()
+                .without<TeamBlockerChoicesComponent>()
+                .without<BlockerCountLimitThisCombatComponent>()
+                .without<AttackedThisCombatComponent>()
+                .without<BlockedThisCombatComponent>()
+                .without<PlayerAttackersThisCombatComponent>()
+                .endingCombatGraveyardArrival()
+        }
+
+        // Roll only the attacking seats' records. A combat without an attack clears the old record,
+        // while a skipped combat and other players' turns leave it alone.
+        if (combatPhaseRan) state.activePlayerId?.let { active ->
+            for (player in state.sharedTurnTeam(active)) {
+                val attacks = state.getEntity(player)?.get<PlayerAttackersThisCombatComponent>()?.directAttacks.orEmpty()
+                newState = newState.updateEntity(player) { seat ->
+                    if (attacks.isEmpty()) seat.without<LastCombatAttacksComponent>()
+                    else seat.with(LastCombatAttacksComponent(attacks))
+                }
             }
-        )
+        }
 
         // "You choose which creatures block this combat" (Odric, Master Tactician) ends with the
         // combat phase; "this turn" grants stay for any later combat phase this turn.
@@ -242,11 +265,14 @@ class CombatManager(
             newState = newState.copy(activeCounterPlacementModifiers = survivingCounterModifiers)
         }
 
+        newState = endCombatAbilityGrants(newState)
+
         // Discard combat-duration mana (firebending, CR 702.189): "Any of this mana you still
         // have as combat ends will be lost." Ordinary (end-of-turn) mana is untouched. A player
         // controlling a ConvertEmptyingMana permanent (Ozai, the Phoenix King) instead has that
         // would-be-lost mana become its colour (CR 614.1a) — it survives combat as ordinary mana,
         // exactly as the step/phase-end emptying path already handles the general pool.
+        val beforeManaLoss = newState
         val conversions = emptyingManaConversions(newState, cardRegistry)
         for (playerId in newState.turnOrder) {
             val pool = newState.getEntity(playerId)?.get<ManaPoolComponent>() ?: continue
@@ -262,19 +288,43 @@ class CombatManager(
             }
         }
 
-        return ExecutionResult.success(newState)
+        val events = mutableListOf<com.wingedsheep.engine.core.GameEvent>()
+        newState = com.wingedsheep.engine.core.applyManaLoss(
+            beforeManaLoss, newState, cardRegistry, zones.predicateEvaluator, events,
+        )
+        return ExecutionResult.success(newState, events)
     }
 
     // =========================================================================
     // Queries
     // =========================================================================
 
-    fun getAttackers(state: GameState): List<EntityId> =
-        state.findEntitiesWith<AttackingComponent>().map { it.first }
-
-    fun getBlockers(state: GameState): List<EntityId> =
-        state.findEntitiesWith<BlockingComponent>().map { it.first }
-
     fun hasAttackers(state: GameState): Boolean =
         state.findEntitiesWith<AttackingComponent>().isNotEmpty()
+
+    companion object {
+        /** Ends the abilities and replacement effects granted "until end of combat" (CR 511.2). */
+        fun endCombatAbilityGrants(state: GameState): GameState {
+            fun ends(duration: Duration) = duration is Duration.EndOfCombat
+            val nothingEnds = state.grantedTriggeredAbilities.none { ends(it.duration) } &&
+                state.globalGrantedTriggeredAbilities.none { ends(it.duration) } &&
+                state.grantedStateTriggeredAbilities.none { ends(it.duration) } &&
+                state.grantedActivatedAbilities.none { ends(it.duration) } &&
+                state.grantedStaticAbilities.none { ends(it.duration) } &&
+                state.grantedReplacementEffects.none { ends(it.duration) } &&
+                state.grantedKeywordAbilities.none { ends(it.duration) } &&
+                state.playerActionPermissions.none { ends(it.action.duration) }
+            if (nothingEnds) return state
+            return state.copy(
+                grantedTriggeredAbilities = state.grantedTriggeredAbilities.filterNot { ends(it.duration) },
+                globalGrantedTriggeredAbilities = state.globalGrantedTriggeredAbilities.filterNot { ends(it.duration) },
+                grantedStateTriggeredAbilities = state.grantedStateTriggeredAbilities.filterNot { ends(it.duration) },
+                grantedActivatedAbilities = state.grantedActivatedAbilities.filterNot { ends(it.duration) },
+                grantedStaticAbilities = state.grantedStaticAbilities.filterNot { ends(it.duration) },
+                grantedReplacementEffects = state.grantedReplacementEffects.filterNot { ends(it.duration) },
+                grantedKeywordAbilities = state.grantedKeywordAbilities.filterNot { ends(it.duration) },
+                playerActionPermissions = state.playerActionPermissions.filterNot { ends(it.action.duration) },
+            )
+        }
+    }
 }

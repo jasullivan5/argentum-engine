@@ -2982,7 +2982,7 @@
                             "amount": {
                                 "type": "GreatestAmongPlayers",
                                 "inner": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Hand"
                                 }
@@ -4958,7 +4958,7 @@
                         "CostTap"
                     ]
                 },
-                "effect": "EndTheTurn",
+                "effect": "EndTurnOrPhase",
                 "restrictions": [
                     "OnlyDuringYourTurn"
                 ]

@@ -48,6 +48,7 @@ internal object BlockingRelationships {
                         .with(combatPartners.copy(blockedByIds = combatPartners.blockedByIds + blocker))
                         .with(
                             partners.copy(
+                                becameBlocked = true,
                                 blockedByIds = partners.blockedByIds + blocker,
                                 controllerWhenBlockedBy = if (controller == null) partners.controllerWhenBlockedBy
                                 else partners.controllerWhenBlockedBy + (blocker to controller),
@@ -74,7 +75,7 @@ internal object BlockingRelationships {
                 // keywords are projected here too, so a creature made legendary (or a Zombie) by a
                 // continuous effect counts as one, as it did on the battlefield.
                 val supertypes = snapshot.supertypes
-                    .mapNotNull { runCatching { com.wingedsheep.sdk.core.Supertype.valueOf(it) }.getOrNull() }
+                    .mapNotNull { name -> com.wingedsheep.sdk.core.Supertype.entries.find { it.name == name } }
                     .toSet()
                 val projectedEntry = state.projectedState.getProjectedValues(snapshot.entityId) != null
                 snapshot.copy(

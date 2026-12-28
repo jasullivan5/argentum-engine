@@ -2,10 +2,10 @@ package com.wingedsheep.engine.scenarios
 
 import com.wingedsheep.engine.mechanics.mana.CostCalculator
 import com.wingedsheep.engine.state.components.player.PlayerTurnHijackedComponent
-import com.wingedsheep.engine.state.components.player.SkipNextTurnComponent
 import com.wingedsheep.engine.support.ScenarioTestBase
 import com.wingedsheep.sdk.core.Phase
 import com.wingedsheep.sdk.core.Step
+import com.wingedsheep.engine.support.pendingExtraTurns
 import io.kotest.assertions.withClue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
@@ -199,7 +199,7 @@ class EmrakulThePromisedEndScenarioTest : ScenarioTestBase() {
                     .inPhase(Phase.PRECOMBAT_MAIN, Step.PRECOMBAT_MAIN)
                     .build()
 
-                val cast = game.castSpellTargetingPlayer(1, "Emrakul, the Promised End", 2)
+                val cast = game.castSpell(1, "Emrakul, the Promised End")
                 withClue("Emrakul is castable off 13 lands: ${cast.error}") { cast.error shouldBe null }
 
                 // The cast trigger goes on the stack above Emrakul and resolves first (CR 603.2).
@@ -213,8 +213,8 @@ class EmrakulThePromisedEndScenarioTest : ScenarioTestBase() {
                 }
 
                 withClue("the extra turn goes to the targeted opponent, so the *caster* skips a turn") {
-                    game.state.getEntity(game.player1Id)?.get<SkipNextTurnComponent>()?.turns shouldBe 1
-                    game.state.getEntity(game.player2Id)?.get<SkipNextTurnComponent>() shouldBe null
+                    game.state.pendingExtraTurns(game.player2Id) shouldBe 1
+                    game.state.pendingExtraTurns(game.player1Id) shouldBe 0
                 }
             }
         }

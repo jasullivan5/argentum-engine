@@ -1,21 +1,27 @@
 package com.wingedsheep.engine.mechanics.layers
 
-import com.wingedsheep.engine.state.components.battlefield.entitiesChoice
-import com.wingedsheep.engine.state.components.battlefield.chosenLandType
-import com.wingedsheep.engine.state.components.battlefield.chosenColor
-import com.wingedsheep.engine.state.components.battlefield.chosenCreatureType
 import com.wingedsheep.engine.handlers.ConditionEvaluationContext
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.linkedexile.LinkedExileLookup
-import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.legalactions.utils.donorCards
+import com.wingedsheep.engine.mechanics.AbilityPresence
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
+import com.wingedsheep.engine.state.components.battlefield.chosenCardName
+import com.wingedsheep.engine.state.components.battlefield.chosenColor
+import com.wingedsheep.engine.state.components.battlefield.chosenCreatureType
+import com.wingedsheep.engine.state.components.battlefield.chosenLandType
+import com.wingedsheep.engine.state.components.battlefield.entitiesChoice
+import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.state.components.identity.CommanderComponent
+import com.wingedsheep.engine.state.components.identity.CommanderRegistryComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.scripting.KeywordAbility
 import com.wingedsheep.sdk.scripting.KeywordCardPool
 import com.wingedsheep.sdk.scripting.KeywordFamily
+import com.wingedsheep.sdk.scripting.ProtectionQualities
 import com.wingedsheep.sdk.scripting.ProtectionSpares
 import com.wingedsheep.sdk.model.EntityId
 
@@ -42,25 +48,32 @@ internal class EffectApplicator(
      * printed toxic 2 plus a granted toxic 2 — would otherwise collapse to one and lose the N the
      * readers sum (CR 702.164b's total toxic value, `KeywordValue`).
      *
-     * Crew and renown are the exceptions: each `CREW_<n>` / `RENOWN_<n>` is a separate ability,
+     * Crew, renown and absorb are the exceptions: each `<KEYWORD>_<n>` is a separate ability,
      * not a share of one total (a Vehicle with crew 3 that gains crew 1 can be crewed for 1, not 4;
-     * renown 1 twice is two triggers, CR 702.112c, not one renown 2), so distinct Ns sit side by
-     * side. Renown grants are also tallied in [MutableProjectedValues.grantedKeywordInstances],
+     * renown 1 twice is two triggers, CR 702.112c, not one renown 2; each absorb applies
+     * separately, CR 702.64c), so distinct Ns sit side by side. Renown and absorb grants are also tallied in [MutableProjectedValues.grantedKeywordInstances],
      * because the set alone can't tell one "has renown 1" grant from two — and unlike crew, the
-     * number of renown instances matters. Bare exalted is tallied the same way: each grant of it is
-     * its own triggered ability, so two "other creatures you control have exalted"
-     * statics give a creature two instances.
+     * number of those instances matters. Exalted, flanking and vanishing are tallied the same way:
+     * each grant of one is its own triggered ability, so two "other creatures you control have
+     * exalted" statics give a creature two instances, and a Maelstrom Djinn turned face up twice
+     * has two vanishing countdowns (CR 702.63c).
      */
+    /** "Hexproof from [quality]" is a hexproof ability (CR 702.11d), so "can't have hexproof" covers it. */
+    private fun prohibited(values: MutableProjectedValues, keyword: String): Boolean =
+        keyword in values.prohibitedKeywords ||
+            (keyword.startsWith(HEXPROOF_FROM_PREFIX) && Keyword.HEXPROOF.name in values.prohibitedKeywords)
+
     private fun addKeyword(values: MutableProjectedValues, keyword: String) {
         // "Can't have or gain [keyword]" (Modification.RemoveKeyword.prohibitsGain) beats any grant.
-        if (keyword in values.prohibitedKeywords) return
+        if (prohibited(values, keyword)) return
         values.protectionSpares.remove(keyword)
         val keywords = values.keywords
         val split = keyword.lastIndexOf('_')
         val n = if (split > 0) keyword.substring(split + 1).toIntOrNull() else null
-        if (n == null || keyword.startsWith(CREW_PREFIX) || keyword.startsWith(RENOWN_PREFIX)) {
+        val tallied = keyword.startsWith(RENOWN_PREFIX) || keyword.startsWith(ABSORB_PREFIX)
+        if (n == null || tallied || keyword.startsWith(CREW_PREFIX)) {
             keywords.add(keyword)
-            if (keyword.startsWith(RENOWN_PREFIX) || keyword == EXALTED_KEYWORD) {
+            if (tallied || keyword == EXALTED_KEYWORD || keyword == VANISHING_KEYWORD || keyword == FADING_KEYWORD || keyword == FLANKING_KEYWORD) {
                 values.grantedKeywordInstances.merge(keyword, 1, Int::plus)
             }
             return
@@ -82,7 +95,15 @@ internal class EffectApplicator(
      * ([addKeyword]) drops the keyword's sparing record.
      */
     private fun addProtection(values: MutableProjectedValues, keyword: String, spares: ProtectionSpares, sourceId: EntityId) {
-        if (spares == ProtectionSpares.NONE) return addKeyword(values, keyword)
+        if (spares == ProtectionSpares.NONE) {
+            // Each protected mana value is a distinct quality. Adding two numeric suffixes
+            // would replace both protections with one from a different mana value.
+            if (keyword !in values.prohibitedKeywords) {
+                values.keywords.add(keyword)
+                values.protectionSpares.remove(keyword)
+            }
+            return
+        }
         val sparing = ProtectionSparing(sourceId, spares)
         if (values.keywords.add(keyword)) values.protectionSpares[keyword] = mutableListOf(sparing)
         else values.protectionSpares[keyword]?.add(sparing)
@@ -98,12 +119,21 @@ internal class EffectApplicator(
         keywords.forEach(values.protectionSpares::remove)
     }
 
-    fun applyEffect(
+    /** The protections of one grant: [addOrdinaryProtections], or [addProtection] for each when it [spares] any. */
+    private fun addProtections(values: MutableProjectedValues, keywords: Collection<String>, spares: ProtectionSpares, sourceId: EntityId) {
+        if (spares == ProtectionSpares.NONE) addOrdinaryProtections(values, keywords)
+        else keywords.forEach { addProtection(values, it, spares, sourceId) }
+    }
+
+    /**
+     * Whether [effect]'s own condition holds and the permanent that granted its ability, if any,
+     * still does so, judged over the projection built so far.
+     */
+    fun conditionsHold(
         effect: ContinuousEffect,
         state: GameState,
-        projectedValues: MutableMap<EntityId, MutableProjectedValues>,
-        restrictionSurvivesSourceAbilityRemoval: Boolean = false
-    ) {
+        projectedValues: Map<EntityId, MutableProjectedValues>
+    ): Boolean {
         val sourceCondition = effect.sourceCondition
         if (sourceCondition != null) {
             val sourceValues = projectedValues[effect.sourceId]
@@ -113,17 +143,150 @@ internal class EffectApplicator(
                 projectedValues = projectedValues,
                 fallbackControllerId = effect.controllerId
             )
-            if (!conditionEvaluator.evaluate(state, sourceCondition, ctx)) return
+            if (!conditionEvaluator.evaluate(state, sourceCondition, ctx)) return false
         }
         val grantedBy = effect.grantedBy
         if (grantedBy != null) {
             val granterValues = projectedValues[grantedBy]
-            if (granterValues?.lostAllAbilities == true) return
+            if (!effect.grantStartedBeforeAbility && granterValues?.lostAllAbilities == true) return false
             val grantCondition = effect.grantCondition
             if (grantCondition != null && !conditionEvaluator.evaluate(state, grantCondition,
-                    ConditionEvaluationContext.Projection(grantedBy, granterValues, projectedValues))) return
+                    ConditionEvaluationContext.Projection(grantedBy, granterValues, projectedValues))) return false
         }
+        return true
+    }
 
+    private fun grantProtectionFromControlledColors(
+        mod: Modification.GrantProtectionFromControlledColors,
+        effect: ContinuousEffect,
+        state: GameState,
+        projectedValues: Map<EntityId, MutableProjectedValues>,
+        values: MutableProjectedValues,
+    ) {
+        // Protection from the colors of permanents the source's controller controls
+        // (e.g., Pledge of Loyalty). Read the projected controller + projected colors
+        // so color-changing effects (Layer 5) are reflected; colorless permanents add
+        // no color.
+        val sourceController = projectedValues[effect.sourceId]?.controllerId
+            ?: state.getEntity(effect.sourceId)?.get<ControllerComponent>()?.playerId
+        if (sourceController != null) {
+            val colors = mutableSetOf<String>()
+            when (mod.qualities) {
+                ProtectionQualities.PERMANENT_COLORS -> for (other in projectedValues.values) {
+                    if (other.controllerId == sourceController) colors.addAll(other.colors)
+                }
+                ProtectionQualities.MISSING_COMMANDER_COLORS -> {
+                    val commanders = state.getEntity(sourceController)?.get<CommanderRegistryComponent>()?.commanderIds.orEmpty()
+                    val identity = commanders.flatMap { id ->
+                        state.getEntity(id)?.get<CommanderComponent>()?.colorIdentity.orEmpty()
+                    }
+                    // Without a commander the quality is undefined and grants nothing (CR 903.4f).
+                    if (commanders.isNotEmpty()) for (color in com.wingedsheep.sdk.core.Color.entries) {
+                        if (color !in identity) colors.add(color.name)
+                    }
+                }
+                ProtectionQualities.ARTIFACT_MANA_VALUES -> for ((id, other) in projectedValues) {
+                    if (other.controllerId != sourceController || "ARTIFACT" !in other.types) continue
+                    val card = state.getEntity(id)?.get<CardComponent>() ?: continue
+                    val mv = com.wingedsheep.engine.mechanics.ManaValues.of(state, id, card)
+                    addProtection(values, "PROTECTION_FROM_MANAVALUE_EQ_$mv", mod.spares, effect.sourceId)
+                }
+            }
+            // One grant per color, however many permanents share it.
+            for (colorName in colors) {
+                addProtection(values, "PROTECTION_FROM_$colorName", mod.spares, effect.sourceId)
+            }
+        }
+    }
+
+    /** The objects whose keywords a [Modification.GrantKeywordsOfCards] shares. */
+    private fun keywordDonors(
+        cards: KeywordCardPool,
+        effect: ContinuousEffect,
+        state: GameState,
+        projectedValues: Map<EntityId, MutableProjectedValues>,
+    ): List<EntityId> = when (cards) {
+        KeywordCardPool.OPPOSING_CREATURES_WITH_DIFFERENT_NAME -> {
+            val source = projectedValues[effect.sourceId]
+            val controller = source?.controllerId ?: effect.controllerId
+            val name = source?.name ?: state.getEntity(effect.sourceId)?.get<CardComponent>()?.name
+            val opponents = controller?.let(state::getOpponents).orEmpty()
+            state.getBattlefield().filter { id ->
+                val donor = projectedValues[id] ?: return@filter false
+                val donorName = donor.name ?: state.getEntity(id)?.get<CardComponent>()?.name
+                "CREATURE" in donor.types && donor.controllerId in opponents && donorName != name
+            }
+        }
+        KeywordCardPool.CREATURE_CARDS_IN_GRAVEYARDS -> if (
+            // Yixlid Jailer: those cards have no keywords left to share.
+            projectedValues.values.any { it.removesGraveyardAbilitiesAt != null }
+        ) emptyList() else state.turnOrder.flatMap { playerId ->
+            state.getGraveyard(playerId).filter {
+                state.getEntity(it)?.get<CardComponent>()?.typeLine?.isCreature == true
+            }
+        }
+        KeywordCardPool.CREATURE_CARDS_IN_EXILE -> state.turnOrder.flatMap { playerId ->
+            state.getExile(playerId).filter { id ->
+                val card = state.getEntity(id) ?: return@filter false
+                !card.has<com.wingedsheep.engine.state.components.identity.FaceDownComponent>() &&
+                    card.get<CardComponent>()?.typeLine?.isCreature == true
+            }
+        }
+        KeywordCardPool.CRAFT_MATERIALS -> state.getEntity(effect.sourceId)
+            ?.get<com.wingedsheep.engine.state.components.battlefield.CraftedFromExiledComponent>()
+            ?.exiledIds.orEmpty().filter { id -> state.turnOrder.any { id in state.getExile(it) } }
+        KeywordCardPool.CARDS_EXILED_WITH_SOURCE ->
+            LinkedExileLookup.exiledCards(state, effect.sourceId)
+        // Soulflayer: the payment record, wherever those cards are now ("was
+        // exiled" is history). "Creature card" is the card's own type line.
+        KeywordCardPool.CREATURE_CARDS_EXILED_WITH_DELVE ->
+            state.getEntity(effect.sourceId)
+                ?.entitiesChoice(com.wingedsheep.sdk.scripting.ChoiceSlot.DELVED_CARDS)
+                ?.entityIds
+                ?.filter { state.getEntity(it)?.get<CardComponent>()?.typeLine?.isCreature == true }
+                .orEmpty()
+        // Those cards aren't in the game: [removedFromDraftKeywords] reads the notes about them.
+        KeywordCardPool.CREATURE_CARDS_REMOVED_FROM_DRAFT -> emptyList()
+    }
+
+    /** What [mod] shares of the keywords [playerId] noted for creature cards removed from the draft. */
+    private fun removedFromDraftKeywords(mod: Modification.GrantKeywordsOfCards, state: GameState, playerId: EntityId?): Set<String> {
+        val notes = playerId?.let(state::getEntity)
+            ?.get<com.wingedsheep.engine.state.components.player.DraftNotesComponent>()?.notes ?: return emptySet()
+        val hexproof = KeywordFamily.HEXPROOF in mod.families
+        return buildSet {
+            notes.creatureKeywords.values.flatten()
+                .filter { it.name in mod.keywords || (hexproof && it == Keyword.HEXPROOF) }
+                .mapTo(this) { it.name }
+            if (hexproof) notes.creatureHexproofFrom.values.flatten()
+                .flatMapTo(this, com.wingedsheep.engine.mechanics.targeting.HexproofFromRules::keywordsFor)
+        }
+    }
+
+    fun applyEffect(
+        effect: ContinuousEffect,
+        state: GameState,
+        projectedValues: MutableMap<EntityId, MutableProjectedValues>,
+        restrictionSurvivesSourceAbilityRemoval: Boolean = false
+    ) {
+        if (!conditionsHold(effect, state, projectedValues)) return
+
+        // A donor pool is the same for every recipient, so it's read once.
+        val unprojected = effect.modification as? Modification.GrantUnprojectedAbility
+        val donorPool by lazy(LazyThreadSafetyMode.NONE) {
+            unprojected?.donated?.let { donated ->
+                donorCards(
+                    state, effect.sourceId, conditionEvaluator.predicates, donated.donors, donated.cardFilter,
+                    buildIntermediateProjectedState(state, projectedValues)
+                ).map { it.second }
+            }
+        }
+        val grantsAbility by lazy(LazyThreadSafetyMode.NONE) {
+            donorPool?.any(AbilityPresence::hasActivatedAbilityToDonate) ?: true
+        }
+        val grantsManaAbility by lazy(LazyThreadSafetyMode.NONE) {
+            donorPool?.any(AbilityPresence::hasManaAbilityToDonate) ?: (unprojected?.isManaAbility == true)
+        }
         for (entityId in effect.affectedEntities) {
             val values = projectedValues.getOrPut(entityId) { MutableProjectedValues() }
 
@@ -161,12 +324,11 @@ internal class EffectApplicator(
                         // A null half means "leave that stat alone" — the same semantics as
                         // SetBaseStatsEffect's null power/toughness, so "base power is equal to X"
                         // does not silently zero the printed toughness.
-                        mod.power?.let {
-                            values.power = dynamicAmountEvaluator.evaluate(state, it, context, intermediateProjected)
-                        }
-                        mod.toughness?.let {
-                            values.toughness = dynamicAmountEvaluator.evaluate(state, it, context, intermediateProjected)
-                        }
+                        // Both are read before either is written: the snapshot is taken on read.
+                        val power = mod.power?.let { dynamicAmountEvaluator.evaluate(state, it, context, intermediateProjected) }
+                        val toughness = mod.toughness?.let { dynamicAmountEvaluator.evaluate(state, it, context, intermediateProjected) }
+                        power?.let { values.power = it }
+                        toughness?.let { values.toughness = it }
                     }
                 }
                 is Modification.SetPower -> {
@@ -191,7 +353,15 @@ internal class EffectApplicator(
                     values.toughness = p
                 }
                 is Modification.SetName -> {
-                    values.name = mod.name
+                    if (mod.addNonlegendaryCreatureNames) {
+                        values.hasNonlegendaryCreatureNames = true
+                    } else {
+                        val name = mod.name ?: state.getEntity(effect.sourceId)?.chosenCardName()
+                        if (name != null) {
+                            values.name = name
+                            values.hasNonlegendaryCreatureNames = false
+                        }
+                    }
                 }
                 is Modification.GrantKeyword -> {
                     addKeyword(values, mod.keyword)
@@ -210,6 +380,10 @@ internal class EffectApplicator(
                     values.keywords.remove(mod.keyword)
                     values.protectionSpares.remove(mod.keyword)
                     values.grantedKeywordInstances.remove(mod.keyword)
+                    // CR 702.11e: losing hexproof loses every "hexproof from [quality]" too.
+                    if (mod.keyword == Keyword.HEXPROOF.name) {
+                        values.keywords.removeAll { it.startsWith(HEXPROOF_FROM_PREFIX) }
+                    }
                     // CR 702.22b: losing banding loses every "bands with other" ability too, and
                     // the family name itself means "loses all 'bands with other' abilities".
                     if (mod.keyword == Keyword.BANDING.name ||
@@ -262,7 +436,13 @@ internal class EffectApplicator(
                     // creature type (Adaptive Automaton) or a basic land type (Thran Portal, whose
                     // new land type then carries its intrinsic mana ability, CR 305.6).
                     val source = state.getEntity(effect.sourceId)
-                    val chosenType = source?.chosenCreatureType() ?: source?.chosenLandType()
+                    val creatureType = source?.chosenCreatureType()
+                    val chosenType = creatureType ?: source?.chosenLandType()
+                    if (creatureType != null && mod.replacesCreatureTypes) {
+                        val creatureTypes = com.wingedsheep.sdk.core.Subtype.ALL_CREATURE_TYPES.toSet()
+                        values.subtypes.removeAll { it in creatureTypes }
+                        values.types.removeAll { it in creatureTypes }
+                    }
                     if (chosenType != null) {
                         values.types.add(chosenType)
                         values.subtypes.add(chosenType)
@@ -334,6 +514,7 @@ internal class EffectApplicator(
                     // The new type's intrinsic mana ability survives a same-source lose-all-
                     // abilities effect (Blood Moon / Zhao). See ProjectedValues.basicLandTypesSetByEffect.
                     values.basicLandTypesSetByEffect = true
+                    if (mod.subtypes.isNotEmpty()) values.lostRulesTextToLandType = true
                 }
                 is Modification.SetBasicLandTypesFromChosen -> {
                     val chosenLandType = state.getEntity(effect.sourceId)
@@ -345,6 +526,7 @@ internal class EffectApplicator(
                         values.subtypes.add(chosenLandType)
                         values.types.add(chosenLandType)
                         values.basicLandTypesSetByEffect = true
+                        values.lostRulesTextToLandType = true
                     }
                 }
                 is Modification.SetCardTypes -> {
@@ -371,6 +553,9 @@ internal class EffectApplicator(
                 is Modification.ChangeController -> {
                     values.controllerId = mod.newControllerId
                 }
+                is Modification.ChangeControllerToHolder -> {
+                    state.designationHolder(mod.designation)?.let { values.controllerId = it }
+                }
                 is Modification.ChangeControllerToSourceController -> {
                     val sourceController = state.getEntity(effect.sourceId)
                         ?.get<ControllerComponent>()?.playerId
@@ -382,7 +567,7 @@ internal class EffectApplicator(
                     addProtection(values, "PROTECTION_FROM_${mod.color}", mod.spares, effect.sourceId)
                 }
                 is Modification.GrantProtectionFromCardType -> {
-                    values.keywords.add("PROTECTION_FROM_CARDTYPE_${mod.cardType.uppercase()}")
+                    addProtection(values, "PROTECTION_FROM_CARDTYPE_${mod.cardType.uppercase()}", mod.spares, effect.sourceId)
                 }
                 is Modification.GrantProtectionFromChosenColor -> {
                     val chosenColor = state.getEntity(effect.sourceId)
@@ -393,38 +578,25 @@ internal class EffectApplicator(
                 }
                 is Modification.GrantHexproofFromOwnColors -> {
                     for (colorName in values.colors) {
-                        values.keywords.add("HEXPROOF_FROM_$colorName")
+                        addKeyword(values, HEXPROOF_FROM_PREFIX + colorName)
                     }
                 }
                 is Modification.GrantHexproofFrom -> {
-                    values.keywords.addAll(mod.keywords)
+                    mod.keywords.forEach { addKeyword(values, it) }
                 }
                 is Modification.GrantProtectionFrom -> {
-                    addOrdinaryProtections(values, mod.keywords)
+                    addProtections(values, mod.keywords, mod.spares, effect.sourceId)
                 }
                 is Modification.GrantProtectionFromChosen -> {
                     com.wingedsheep.engine.mechanics.targeting.ProtectionKeywords
                         .resolveChosen(mod.scope, state.getEntity(effect.sourceId))
-                        ?.let { addOrdinaryProtections(values, com.wingedsheep.engine.mechanics.targeting.ProtectionKeywords.keywordsFor(it)) }
-                }
-                is Modification.GrantProtectionFromControlledColors -> {
-                    // Protection from the colors of permanents the source's controller controls
-                    // (e.g., Pledge of Loyalty). Read the projected controller + projected colors
-                    // so color-changing effects (Layer 5) are reflected; colorless permanents add
-                    // no color.
-                    val sourceController = projectedValues[effect.sourceId]?.controllerId
-                        ?: state.getEntity(effect.sourceId)?.get<ControllerComponent>()?.playerId
-                    if (sourceController != null) {
-                        val colors = mutableSetOf<String>()
-                        for (other in projectedValues.values) {
-                            if (other.controllerId == sourceController) colors.addAll(other.colors)
+                        ?.let {
+                            val keywords = com.wingedsheep.engine.mechanics.targeting.ProtectionKeywords.keywordsFor(it)
+                            addProtections(values, keywords, mod.spares, effect.sourceId)
                         }
-                        // One grant per color, however many permanents share it.
-                        for (colorName in colors) {
-                            addProtection(values, "PROTECTION_FROM_$colorName", mod.spares, effect.sourceId)
-                        }
-                    }
                 }
+                is Modification.GrantProtectionFromControlledColors ->
+                    grantProtectionFromControlledColors(mod, effect, state, projectedValues, values)
                 is Modification.GrantProtectionFromLinkedExiledCardTypes -> {
                     // Protection from each card type of the cards exiled with the source (Imprint,
                     // CR 702.15 — Mirror Golem). The card-type twin of the controlled-colors branch
@@ -434,9 +606,7 @@ internal class EffectApplicator(
                     // layer rewrites a card's types in exile.
                     for (exiledId in LinkedExileLookup.exiledCards(state, effect.sourceId)) {
                         val typeLine = state.getEntity(exiledId)?.get<CardComponent>()?.typeLine ?: continue
-                        for (cardType in typeLine.cardTypes) {
-                            values.keywords.add("PROTECTION_FROM_CARDTYPE_${cardType.name}")
-                        }
+                        addOrdinaryProtections(values, typeLine.cardTypes.map { "PROTECTION_FROM_CARDTYPE_${it.name}" })
                     }
                 }
                 is Modification.GrantKeywordsOfCards -> {
@@ -444,27 +614,31 @@ internal class EffectApplicator(
                     // projection entry and nothing on the battlefield can grant it an ability, so
                     // its keywords are its printed ones: the same base keywords and printed
                     // protections the projector starts a permanent from.
-                    val pool: List<EntityId> = when (mod.cards) {
-                        KeywordCardPool.CREATURE_CARDS_IN_GRAVEYARDS -> state.turnOrder.flatMap { playerId ->
-                            state.getGraveyard(playerId).filter {
-                                state.getEntity(it)?.get<CardComponent>()?.typeLine?.isCreature == true
-                            }
-                        }
-                        KeywordCardPool.CARDS_EXILED_WITH_SOURCE ->
-                            LinkedExileLookup.exiledCards(state, effect.sourceId)
-                        // Soulflayer: the payment record, wherever those cards are now ("was
-                        // exiled" is history). "Creature card" is the card's own type line.
-                        KeywordCardPool.CREATURE_CARDS_EXILED_WITH_DELVE ->
-                            state.getEntity(effect.sourceId)
-                                ?.entitiesChoice(com.wingedsheep.sdk.scripting.ChoiceSlot.DELVED_CARDS)
-                                ?.entityIds
-                                ?.filter { state.getEntity(it)?.get<CardComponent>()?.typeLine?.isCreature == true }
-                                .orEmpty()
-                    }
+                    val pool = keywordDonors(mod.cards, effect, state, projectedValues)
                     val landwalk = KeywordFamily.LANDWALK in mod.families
                     val hexproof = KeywordFamily.HEXPROOF in mod.families
+                    if (mod.cards == KeywordCardPool.CREATURE_CARDS_REMOVED_FROM_DRAFT) {
+                        val controller = projectedValues[effect.sourceId]?.controllerId ?: effect.controllerId
+                        removedFromDraftKeywords(mod, state, controller).forEach { addKeyword(values, it) }
+                    }
                     for (cardId in pool) {
                         val container = state.getEntity(cardId) ?: continue
+                        val required = mod.requiredCounter
+                        if (required != null && (container.get<CountersComponent>()?.getCount(required) ?: 0) == 0) continue
+                        // A battlefield donor shares its current abilities, including granted ones.
+                        if (mod.cards == KeywordCardPool.OPPOSING_CREATURES_WITH_DIFFERENT_NAME) {
+                            val current = projectedValues[cardId]?.keywords ?: continue
+                            for (keyword in mod.keywords) {
+                                if (keyword in current) addKeyword(values, keyword)
+                            }
+                            if (KeywordFamily.COLOR_PROTECTION in mod.families) {
+                                for (color in com.wingedsheep.sdk.core.Color.entries) {
+                                    val quality = "PROTECTION_FROM_${color.name}"
+                                    if (quality in current) addKeyword(values, quality)
+                                }
+                            }
+                            continue
+                        }
                         val card = container.get<CardComponent>() ?: continue
                         for (keyword in card.baseKeywords) {
                             if (keyword.name in mod.keywords ||
@@ -483,10 +657,16 @@ internal class EffectApplicator(
                     }
                 }
                 is Modification.CanAttackAsThoughHasty -> {
-                    values.canAttackAsThoughHasty = true
+                    if (mod.defendingPlayers == com.wingedsheep.sdk.scripting.references.Player.EachOpponent) {
+                        projectedValues[effect.sourceId]?.controllerId?.let { controller ->
+                            values.hastyAttackDefenders = values.hastyAttackDefenders + state.getOpponents(controller)
+                        }
+                    } else values.canAttackAsThoughHasty = true
                 }
                 is Modification.SetCantAttack -> {
-                    values.cantAttack = true
+                    if (!com.wingedsheep.engine.mechanics.optout.StaticEffectOptOuts.ignored(
+                            state, values.controllerId, effect.sourceId
+                        )) values.cantAttack = true
                 }
                 is Modification.SetAttacksWithoutTapping -> {
                     values.attacksWithoutTapping = true
@@ -498,11 +678,17 @@ internal class EffectApplicator(
                     values.isSuspected = true
                 }
                 is Modification.SetCantBlock -> {
-                    values.cantBlock = true
+                    if (!com.wingedsheep.engine.mechanics.optout.StaticEffectOptOuts.ignored(
+                            state, values.controllerId, effect.sourceId
+                        )) values.cantBlock = true
                 }
                 is Modification.SetCantBeBlocked -> {
                     // A rules effect, not a gained ability: no "can't gain" prohibition applies to it.
                     values.keywords.add(com.wingedsheep.sdk.core.AbilityFlag.CANT_BE_BLOCKED.name)
+                }
+                is Modification.SetAssignsNoCombatDamage -> {
+                    // Likewise a rules effect.
+                    values.keywords.add(com.wingedsheep.sdk.core.AbilityFlag.ASSIGNS_NO_COMBAT_DAMAGE.name)
                 }
                 is Modification.SetCantBeTurnedFaceUp -> {
                     values.cantBeTurnedFaceUp = true
@@ -557,12 +743,14 @@ internal class EffectApplicator(
                         ?: state.getEntity(effect.sourceId)?.get<ControllerComponent>()?.playerId
                     // See ModifyPowerToughness above: P/T mods apply only to creatures.
                     if (controllerId != null && "CREATURE" in values.types) {
+                        val intermediateProjected = buildIntermediateProjectedState(state, projectedValues)
                         val context = EffectContext(
                             sourceId = effect.sourceId,
                             controllerId = controllerId,
-                            affectedEntityId = entityId
+                            affectedEntityId = entityId,
+                            defendingPlayerId = com.wingedsheep.engine.handlers.effects.TargetResolutionUtils
+                                .defendingPlayerOfAttacker(state, entityId, intermediateProjected)
                         )
-                        val intermediateProjected = buildIntermediateProjectedState(state, projectedValues)
                         val powerMod = dynamicAmountEvaluator.evaluate(state, mod.powerBonus, context, intermediateProjected)
                         val toughnessMod = dynamicAmountEvaluator.evaluate(state, mod.toughnessBonus, context, intermediateProjected)
                         values.power = (values.power ?: 0) + powerMod
@@ -573,12 +761,14 @@ internal class EffectApplicator(
                     values.staticAbilities.add(mod.ability)
                     values.staticAbilitySourceIds.add(effect.sourceId)
                 }
+                is Modification.GrantReplacementEffect -> values.replacementEffects.add(mod.replacement)
                 is Modification.RemoveAllAbilities -> {
                     values.keywords.clear()
                     values.protectionSpares.clear()
                     values.grantedKeywordInstances.clear()
                     values.staticAbilities.clear()
                     values.staticAbilitySourceIds.clear()
+                    values.replacementEffects.clear()
                     values.manaAbilityLifeTax = 0
                     // Mana abilities survive only while every removal so far spared them: a full
                     // removal before or after "except mana abilities" takes them too.
@@ -587,10 +777,25 @@ internal class EffectApplicator(
                     values.lostAllAbilities = true
                     values.lostAllAbilitiesTimestamp =
                         maxOf(values.lostAllAbilitiesTimestamp ?: effect.timestamp, effect.timestamp)
+                    if (!mod.exceptManaAbilities) values.lostManaAbilitiesTimestamp =
+                        maxOf(values.lostManaAbilitiesTimestamp ?: effect.timestamp, effect.timestamp)
                     values.hasExileOnDeathAbility = false
+                    if (!mod.exceptManaAbilities) values.hasUnprojectedManaAbility = false
+                    values.hasUnprojectedAbility = values.hasUnprojectedManaAbility
+                }
+                is Modification.GrantKeywordOffBattlefield -> {
+                    // The effect marks its own source; it changes nothing about a permanent.
+                    values.offBattlefieldKeywordGrants += mod
+                }
+                is Modification.RemoveGraveyardAbilities -> {
+                    // Marked by StateProjector before Layer 6; it changes nothing about a permanent.
                 }
                 is Modification.GrantExileOnDeathAbility -> {
                     values.hasExileOnDeathAbility = true
+                }
+                is Modification.GrantUnprojectedAbility -> {
+                    if (grantsAbility) values.hasUnprojectedAbility = true
+                    if (grantsManaAbility) values.hasUnprojectedManaAbility = true
                 }
                 is Modification.NoOp -> {
                     // No-op: effect doesn't modify projected state
@@ -635,4 +840,11 @@ private val CREW_PREFIX = "${com.wingedsheep.sdk.core.Keyword.CREW.name}_"
 
 /** Prefix of a granted renown keyword ([com.wingedsheep.sdk.scripting.KeywordAbility.grantedRenown]); see `addKeyword`. */
 private val RENOWN_PREFIX = "${com.wingedsheep.sdk.core.Keyword.RENOWN.name}_"
+
+/** Prefix of a granted absorb keyword ([com.wingedsheep.sdk.scripting.KeywordAbility.grantedAbsorb]); see `addKeyword`. */
+private const val HEXPROOF_FROM_PREFIX = "HEXPROOF_FROM_"
+private val ABSORB_PREFIX = "${com.wingedsheep.sdk.core.Keyword.ABSORB.name}_"
 private val EXALTED_KEYWORD = com.wingedsheep.sdk.core.Keyword.EXALTED.name
+private val VANISHING_KEYWORD = com.wingedsheep.sdk.core.Keyword.VANISHING.name
+private val FADING_KEYWORD = com.wingedsheep.sdk.core.Keyword.FADING.name
+private val FLANKING_KEYWORD = com.wingedsheep.sdk.core.Keyword.FLANKING.name

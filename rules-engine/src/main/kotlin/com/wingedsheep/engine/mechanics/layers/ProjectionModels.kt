@@ -1,17 +1,24 @@
 package com.wingedsheep.engine.mechanics.layers
 
+import com.wingedsheep.engine.mechanics.targeting.UntargetableByRules
 import com.wingedsheep.engine.state.Component
-import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.KeywordCardPool
 import com.wingedsheep.sdk.scripting.KeywordFamily
+import com.wingedsheep.sdk.scripting.ProtectionQualities
 import com.wingedsheep.sdk.scripting.ProtectionSpares
 import com.wingedsheep.sdk.scripting.conditions.ComparisonOperator
 import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
+import com.wingedsheep.sdk.scripting.text.replaceColorNames
+import com.wingedsheep.sdk.scripting.text.replaceKeywordText
+import com.wingedsheep.sdk.scripting.text.replaceKeywordTexts
+import com.wingedsheep.sdk.scripting.text.replaceTypeWords
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.Serializable
 
@@ -34,14 +41,17 @@ data class ContinuousEffectSourceComponent(
  * [com.wingedsheep.engine.state.components.identity.MadnessComponent]) so it rides the card through
  * every zone, and its readers get it straight off the card without a definition lookup: the
  * registry-free [StateProjector] collects [effectsByZone] (layer effects), and
- * [com.wingedsheep.engine.mechanics.mana.CostCalculator] collects [costModifiersByZone]. Both scan
- * exactly [com.wingedsheep.sdk.scripting.ZoneScopedStaticAbility.SUPPORTED_ZONES], reading only the
- * entry for the zone the card is in. The battlefield never reads it.
+ * [com.wingedsheep.engine.mechanics.mana.CostCalculator] collects [costModifiersByZone]. Those two scan
+ * exactly [com.wingedsheep.sdk.scripting.ZoneScopedStaticAbility.PLAYER_ZONES], reading only the
+ * entry for the zone the card is in. [commandZoneRules] are the casting rules
+ * [com.wingedsheep.engine.legalactions.utils.CastPermissionUtils] reads from the command zone alone.
+ * The battlefield never reads it.
  */
 @Serializable
 data class ZoneStaticEffectsComponent(
     val effectsByZone: Map<com.wingedsheep.sdk.core.Zone, List<ContinuousEffectData>> = emptyMap(),
     val costModifiersByZone: Map<com.wingedsheep.sdk.core.Zone, List<com.wingedsheep.sdk.scripting.ModifySpellCost>> = emptyMap(),
+    val commandZoneRules: List<com.wingedsheep.sdk.scripting.StaticAbility> = emptyList(),
 ) : Component
 
 /**
@@ -61,14 +71,22 @@ data class ContinuousEffectData(
      * Non-null and shared across every [ContinuousEffectData] a single static ability lowers to
      * when that ability touches more than one layer (e.g. an animate/transform ability, or a
      * [com.wingedsheep.sdk.scripting.CompositeStaticAbility]). Effects sharing a groupId (within
-     * one source permanent) resolve their affected-object set once — when the group first starts
-     * to apply — and reuse it in every later layer, and keep applying even if the source loses the
+     * one source permanent) and an [affectsFilter] resolve their affected-object set once — when it
+     * first starts to apply — and reuse it in every later layer, and all of them keep applying even if the source loses the
      * generating ability in Layer 6. Null for single-layer abilities, which need no grouping.
      */
     val groupId: String? = null
-) {
+) : TextReplaceable<ContinuousEffectData> {
     val layer: Layer get() = modification.layer
     val sublayer: Sublayer? get() = modification.sublayer
+
+    override fun applyTextReplacement(replacer: TextReplacer): ContinuousEffectData {
+        val newModification = modification.applyTextReplacement(replacer)
+        val newCondition = sourceCondition?.applyTextReplacement(replacer)
+        val newFilter = affectsFilter?.applyTextReplacement(replacer)
+        return if (newModification === modification && newCondition === sourceCondition && newFilter === affectsFilter) this
+        else copy(modification = newModification, sourceCondition = newCondition, affectsFilter = newFilter)
+    }
 }
 
 /**
@@ -164,30 +182,6 @@ sealed interface AffectsFilter {
     }
 
     /**
-     * All creatures that have a specific counter type.
-     * Used for Aurification: "Each creature with a gold counter on it..."
-     */
-    @Serializable
-    data class CreaturesWithCounter(val counterType: CounterType) : AffectsFilter {
-    }
-
-    /**
-     * All creatures you control that have a specific counter type.
-     * Used for outlast lords: "Each creature you control with a +1/+1 counter on it has reach."
-     */
-    @Serializable
-    data class OwnCreaturesWithCounter(val counterType: CounterType) : AffectsFilter {
-    }
-
-    /**
-     * All lands that have a specific counter type.
-     * Used for Eluge: "Each land with a flood counter on it is an Island."
-     */
-    @Serializable
-    data class LandsWithCounter(val counterType: CounterType) : AffectsFilter {
-    }
-
-    /**
      * All face-down creatures.
      * Used for Ixidor, Reality Sculptor: "Face-down creatures get +1/+1."
      */
@@ -251,8 +245,9 @@ data class ContinuousEffect(
     /**
      * See [ContinuousEffectData.groupId]. Identifies the single multi-layer static ability this
      * effect belongs to (CR 613.6); shared across the group's per-layer effects from one source.
-     * The lock key is `(sourceId, groupId)`, so the same groupId string on two different source
-     * permanents stays independent. Null for single-layer and floating effects.
+     * The lock key is `(sourceId, groupId, affectsFilter)` ([AffectedGroup]), so the same groupId
+     * string on two different source permanents stays independent, and so do two parts that name
+     * different objects. Null for single-layer and floating effects.
      */
     val groupId: String? = null,
     /**
@@ -282,13 +277,26 @@ data class ContinuousEffect(
     /**
      * For an effect a permanent generates from a static ability another permanent's static grants
      * it (a Rune's Equipment generating "Equipped creature gets +1/+1"), the granting permanent.
-     * The effect stops when the granter loses all abilities or [grantCondition] fails, because the
-     * holder then no longer has the ability (CR 604.2). The holder's own ability loss is covered by
-     * [sourceId] being the holder. Null for every other effect.
+     * The effect stops when the granter loses all abilities (unless [grantStartedBeforeAbility]) or
+     * [grantCondition] fails, because the holder then no longer has the ability (CR 604.2). The
+     * holder's own ability loss is covered by [sourceId] being the holder. Null for every other effect.
      */
     val grantedBy: EntityId? = null,
+    /**
+     * With [grantedBy], the very grant ([Modification.GrantStaticAbility] instance) this holder
+     * effect comes from — compared by identity, so [StateProjector] can tell the holder effects of
+     * one grant from those of another grant on the same granter when it re-derives them after
+     * Layers 2 and 4 have moved the grant's holders. Null for every other effect.
+     */
+    val grantedThrough: Modification.GrantStaticAbility? = null,
     /** The granting static's own condition ("as long as enchanted permanent is an Equipment"), read with [grantedBy] as source. */
-    val grantCondition: Condition? = null
+    val grantCondition: Condition? = null,
+    /**
+     * With [grantedBy], whether the grant is part of an effect that began before Layer 6 ("artifacts
+     * you control are Equipment and have …"). It goes on after the granter loses its abilities
+     * (CR 613.6), so the holder keeps the ability and this effect with it.
+     */
+    val grantStartedBeforeAbility: Boolean = false
 ) {
     val layer: Layer get() = modification.layer
     val sublayer: Sublayer? get() = modification.sublayer
@@ -326,9 +334,14 @@ enum class Sublayer {
  * Each modification declares its own [layer] and [sublayer], making the Rule 613 layer
  * assignment explicit and self-documenting. This prevents mismatches between the modification
  * type and the layer it's applied in.
+ *
+ * One lowered from a permanent's static ability holds that ability's words, so a modification that
+ * names a color, a type or a filter rewrites them in [applyTextReplacement] (CR 612.1; ModificationTextTest
+ * fails for one that forgets). [StateProjector] asks for it with the text changes of the permanent
+ * whose ability it is, never with those of the objects it affects (CR 612.3).
  */
 @Serializable
-sealed interface Modification {
+sealed interface Modification : TextReplaceable<Modification> {
     /** The Rule 613 layer this modification applies in. */
     val layer: Layer
     /** The sublayer within Layer 7 (P/T), or null for other layers. */
@@ -351,6 +364,13 @@ sealed interface Modification {
         override val layer get() = Layer.CONTROL
     }
 
+    @Serializable
+    data class ChangeControllerToHolder(
+        val designation: com.wingedsheep.sdk.core.PlayerDesignation
+    ) : Modification {
+        override val layer get() = Layer.CONTROL
+    }
+
     // --- Layer 3: Text-changing ---
 
     /**
@@ -360,7 +380,7 @@ sealed interface Modification {
      * facade's `setName` lowers to this.
      */
     @Serializable
-    data class SetName(val name: String) : Modification {
+    data class SetName(val name: String?, val addNonlegendaryCreatureNames: Boolean = false) : Modification {
         override val layer get() = Layer.TEXT
     }
 
@@ -377,10 +397,14 @@ sealed interface Modification {
     @Serializable
     data class AddType(val type: String, val crossZone: CrossZoneReach? = null) : Modification {
         override val layer get() = Layer.TYPE
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = crossZone?.applyTextReplacement(replacer)
+            return if (changed === crossZone) this else copy(crossZone = changed)
+        }
     }
 
     /**
-     * Where a type grant reaches beyond the battlefield — the "the same is true for … spells you
+     * Where a type grant or stat bonus reaches beyond the battlefield — the "the same is true for … spells you
      * control and … cards you own that aren't on the battlefield" clause. [eligibility] carries the
      * card predicates an off-battlefield object must match (its printed characteristics).
      */
@@ -388,8 +412,15 @@ sealed interface Modification {
     data class CrossZoneReach(
         val includeControlledSpells: Boolean,
         val includeOwnedCardsOutsideBattlefield: Boolean,
-        val eligibility: GameObjectFilter
-    )
+        val eligibility: GameObjectFilter,
+        /** The zones [includeOwnedCardsOutsideBattlefield] covers; null for all of them. Read by [AddType] only. */
+        val ownedZones: Set<com.wingedsheep.sdk.core.Zone>? = null
+    ) : TextReplaceable<CrossZoneReach> {
+        override fun applyTextReplacement(replacer: TextReplacer): CrossZoneReach {
+            val changed = eligibility.applyTextReplacement(replacer)
+            return if (changed === eligibility) this else copy(eligibility = changed)
+        }
+    }
     @Serializable
     data class RemoveType(val type: String) : Modification {
         override val layer get() = Layer.TYPE
@@ -402,15 +433,33 @@ sealed interface Modification {
     @Serializable
     data class RemoveSubtype(val subtype: String) : Modification {
         override val layer get() = Layer.TYPE
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = replacer.replaceCreatureType(subtype)
+            return if (changed == subtype) this else copy(subtype = changed)
+        }
     }
 
     /**
      * Add a subtype (also adds to types set).
      * Used for effects like "is a Wall in addition to its other creature types."
+     *
+     * As with [AddType], [StateProjector] reads [crossZone] to register the off-battlefield half
+     * (Dune Chanter) in [ProjectedState.crossZoneSubtypeGrants].
+     *
+     * [fixedWord]: the ability's text doesn't print [subtype], as one of the five of "every basic land type".
      */
     @Serializable
-    data class AddSubtype(val subtype: String) : Modification {
+    data class AddSubtype(
+        val subtype: String,
+        val crossZone: CrossZoneReach? = null,
+        val fixedWord: Boolean = false
+    ) : Modification {
         override val layer get() = Layer.TYPE
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val newSubtype = if (fixedWord) subtype else replacer.replaceCreatureType(subtype)
+            val newReach = crossZone?.applyTextReplacement(replacer)
+            return if (newSubtype == subtype && newReach === crossZone) this else copy(subtype = newSubtype, crossZone = newReach)
+        }
     }
 
     /**
@@ -426,11 +475,15 @@ sealed interface Modification {
      * by [EffectApplicator]; they are read by [StateProjector] to register entries in
      * [ProjectedState.crossZoneSubtypeGrants], which the non-battlefield subtype read-sites
      * consult. See [com.wingedsheep.sdk.scripting.GrantChosenSubtype].
+     *
+     * [replacesCreatureTypes] removes the other creature types first (Conspiracy).
      */
     @Serializable
     data class AddChosenSubtype(
         val includeControlledSpells: Boolean = false,
-        val includeOwnedCardsOutsideBattlefield: Boolean = false
+        val includeOwnedCardsOutsideBattlefield: Boolean = false,
+        val replacesCreatureTypes: Boolean = false,
+        val cardZone: com.wingedsheep.sdk.core.Zone? = null
     ) : Modification {
         override val layer get() = Layer.TYPE
     }
@@ -460,6 +513,10 @@ sealed interface Modification {
     @Serializable
     data class SetCreatureSubtypes(val subtypes: Set<String>) : Modification {
         override val layer get() = Layer.TYPE
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = subtypes.replaceEach(replacer::replaceCreatureType)
+            return if (changed === subtypes) this else copy(subtypes = changed)
+        }
     }
 
     /**
@@ -479,6 +536,10 @@ sealed interface Modification {
         val retainedTypes: Set<String> = emptySet()
     ) : Modification {
         override val layer get() = Layer.TYPE
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = retainedTypes.replaceEach(replacer::replaceCreatureType)
+            return if (changed === retainedTypes) this else copy(retainedTypes = changed)
+        }
     }
 
     /**
@@ -487,10 +548,17 @@ sealed interface Modification {
      * Removes every existing land type (basic ones and Desert, Gate, Urza's… — see
      * `Subtype.ALL_LAND_TYPES`), keeps non-land subtypes, and adds the specified types.
      * An empty set is "loses all land types" (Lithoform Blight).
+     * [fixedWord]: the ability's text prints no word for [subtypes]
+     * ([com.wingedsheep.sdk.scripting.SetLandTypesForGroup.fixedWord]).
      */
     @Serializable
-    data class SetBasicLandTypes(val subtypes: Set<String>) : Modification {
+    data class SetBasicLandTypes(val subtypes: Set<String>, val fixedWord: Boolean = false) : Modification {
         override val layer get() = Layer.TYPE
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            if (fixedWord) return this
+            val changed = subtypes.replaceTypeWords(replacer)
+            return if (changed === subtypes) this else copy(subtypes = changed)
+        }
     }
 
     /**
@@ -524,6 +592,10 @@ sealed interface Modification {
     @Serializable
     data class SetAllSubtypes(val subtypes: Set<String>) : Modification {
         override val layer get() = Layer.TYPE
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = subtypes.replaceEach(replacer::replaceCreatureType)
+            return if (changed === subtypes) this else copy(subtypes = changed)
+        }
     }
 
     // --- Layer 5: Color-changing ---
@@ -533,10 +605,22 @@ sealed interface Modification {
      * carries a `SetColors` static's reach past the battlefield; like [CrossZoneReach] it isn't
      * read by [EffectApplicator] — [StateProjector] resolves it into the off-battlefield color
      * overlay that [ProjectedState.colorsOf] consults.
+     *
+     * [fixedColor]: the ability's text prints no word for [colors] ([com.wingedsheep.sdk.scripting.SetColors.fixedColor]).
      */
     @Serializable
-    data class ChangeColor(val colors: Set<String>, val offBattlefield: OffBattlefieldReach? = null) : Modification {
+    data class ChangeColor(
+        val colors: Set<String>,
+        val offBattlefield: OffBattlefieldReach? = null,
+        val fixedColor: Boolean = false
+    ) : Modification {
         override val layer get() = Layer.COLOR
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val newColors = if (fixedColor) colors else colors.replaceColorNames(replacer)
+            val newReach = offBattlefield?.applyTextReplacement(replacer)
+            return if (newColors === colors && newReach === offBattlefield) this
+            else copy(colors = newColors, offBattlefield = newReach)
+        }
     }
 
     /**
@@ -548,28 +632,72 @@ sealed interface Modification {
     data class OffBattlefieldReach(
         val players: com.wingedsheep.sdk.scripting.references.Player,
         val eligibility: GameObjectFilter
-    )
+    ) : TextReplaceable<OffBattlefieldReach> {
+        override fun applyTextReplacement(replacer: TextReplacer): OffBattlefieldReach {
+            val changed = eligibility.applyTextReplacement(replacer)
+            return if (changed === eligibility) this else copy(eligibility = changed)
+        }
+    }
     @Serializable
     data class AddColor(val colors: Set<String>) : Modification {
         override val layer get() = Layer.COLOR
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = colors.replaceColorNames(replacer)
+            return if (changed === colors) this else copy(colors = changed)
+        }
     }
 
     /**
      * Adds the chosen color (resolved dynamically from source's CastChoicesComponent).
      * Used for Shimmerwilds Growth: "Enchanted land is the chosen color."
-     * If the source has no chosen color, no modification is applied.
+     * If the source has no chosen color, no modification is applied. [offBattlefield] carries a
+     * `GrantChosenColor` static's reach past the battlefield (Painter's Servant); as with
+     * [ChangeColor] it isn't read by [EffectApplicator] — [StateProjector] resolves it into the
+     * off-battlefield color overlay, as an additive rule.
      */
     @Serializable
-    data object AddChosenColor : Modification {
+    data class AddChosenColor(val offBattlefield: OffBattlefieldReach? = null) : Modification {
         override val layer get() = Layer.COLOR
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = offBattlefield?.applyTextReplacement(replacer)
+            return if (changed === offBattlefield) this else copy(offBattlefield = changed)
+        }
     }
 
     // --- Layer 6: Ability-adding/removing ---
 
+    /** [fixedWord]: the ability's text doesn't print the word in [keyword] ([com.wingedsheep.sdk.scripting.GrantKeyword.fixedWord]). */
     @Serializable
-    data class GrantKeyword(val keyword: String) : Modification {
+    data class GrantKeyword(val keyword: String, val fixedWord: Boolean = false) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = if (fixedWord) keyword else replaceKeywordWords(keyword, replacer)
+            return if (changed == keyword) this else copy(keyword = changed)
+        }
     }
+
+    /**
+     * Cards the source's controller owns off the battlefield that match [eligibility] have
+     * [keyword] ("Creature cards you own that aren't on the battlefield have flash"). Projection
+     * only covers permanents, so [EffectApplicator] marks the source
+     * ([ProjectedValues.offBattlefieldKeywordGrants]) and
+     * [ProjectedState.offBattlefieldGrantedKeywords] answers for the cards. [fixedWord]: as for [GrantKeyword].
+     */
+    @Serializable
+    data class GrantKeywordOffBattlefield(
+        val keyword: String,
+        val eligibility: GameObjectFilter,
+        val fixedWord: Boolean = false
+    ) : Modification {
+        override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val newKeyword = if (fixedWord) keyword else replaceKeywordWords(keyword, replacer)
+            val newEligibility = eligibility.applyTextReplacement(replacer)
+            return if (newKeyword == keyword && newEligibility === eligibility) this
+            else copy(keyword = newKeyword, eligibility = newEligibility)
+        }
+    }
+
     /**
      * Carries point-of-use static abilities through ability gains and losses, preserving instances.
      *
@@ -584,6 +712,28 @@ sealed interface Modification {
         val holderEffects: List<ContinuousEffectData> = emptyList()
     ) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val newAbility = ability.applyTextReplacement(replacer)
+            val newEffects = holderEffects.applyTextReplacement(replacer)
+            return if (newAbility === ability && newEffects === holderEffects) this else GrantStaticAbility(newAbility, newEffects)
+        }
+    }
+
+    /**
+     * The affected permanent has [replacement] as an ability of its own — a
+     * [com.wingedsheep.sdk.scripting.GrantReplacementEffect]. Recorded in
+     * [MutableProjectedValues.replacementEffects]; every replacement reader meets it through
+     * [com.wingedsheep.engine.state.GameState.activeReplacementSource].
+     */
+    @Serializable
+    data class GrantReplacementEffect(
+        val replacement: com.wingedsheep.sdk.scripting.ReplacementEffect
+    ) : Modification {
+        override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = replacement.applyTextReplacement(replacer)
+            return if (changed === replacement) this else copy(replacement = changed)
+        }
     }
     /**
      * [prohibitsGain] is "can't have or gain [keyword]": besides removing the keyword where it
@@ -593,6 +743,10 @@ sealed interface Modification {
     @Serializable
     data class RemoveKeyword(val keyword: String, val prohibitsGain: Boolean = false) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = replaceKeywordWords(keyword, replacer)
+            return if (changed == keyword) this else copy(keyword = changed)
+        }
     }
 
     /**
@@ -612,7 +766,7 @@ sealed interface Modification {
      * indestructible until end of turn" that resolved before a Blood Moon entered survives it. The
      * projector realises it by collecting such a removal at [RULES_TEXT_REMOVAL_TIMESTAMP], so it
      * applies first in Layer 6, and the timestamp-aware readers
-     * ([com.wingedsheep.engine.mechanics.layers.ProjectedState.lostAllAbilitiesAfter]) see every
+     * ([com.wingedsheep.engine.mechanics.layers.ProjectedState.abilityGrantLost]) see every
      * grant as gained after it.
      */
     @Serializable
@@ -620,6 +774,19 @@ sealed interface Modification {
         val exceptManaAbilities: Boolean = false,
         val rulesTextOnly: Boolean = false,
     ) : Modification {
+        override val layer get() = Layer.ABILITY
+    }
+
+    /**
+     * "Cards in graveyards lose all abilities" (Yixlid Jailer). A card in a graveyard has no
+     * projection entry to clear, so this marks the effect's own source instead
+     * ([com.wingedsheep.engine.mechanics.layers.ProjectedValues.removesGraveyardAbilitiesAt]), and
+     * [com.wingedsheep.engine.mechanics.layers.ProjectedState.hasLostAbilitiesInGraveyard] answers
+     * for the cards. Kept apart from [RemoveAllAbilities], whose sources are exempt from losing
+     * their own abilities: this one never takes an ability from its source, so Humility ends it.
+     */
+    @Serializable
+    data object RemoveGraveyardAbilities : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -633,13 +800,43 @@ sealed interface Modification {
         override val layer get() = Layer.ABILITY
     }
 
-    /** [spares]: which attachments this protection doesn't remove — see [ProjectedState.protectionRemovesAttachment]. */
+    /**
+     * The affected object has a granted ability the layers don't carry: a triggered or activated
+     * ability that its own subsystem reads off the granting static (`GrantTriggeredAbility`,
+     * `GrantActivatedAbility`, `HasAllActivatedAbilitiesOfCards`). It only records that the ability is
+     * there, for "creatures with no abilities" ([ProjectedValues.hasUnprojectedAbility]).
+     *
+     * [donated] is set when the abilities come from a donor pool; an empty pool gives none. [isManaAbility]
+     * marks a granted mana ability, which "loses all abilities except mana abilities" leaves; a donor
+     * pool's is read off its cards.
+     */
+    @Serializable
+    data class GrantUnprojectedAbility(
+        val donated: com.wingedsheep.sdk.scripting.HasAllActivatedAbilitiesOfCards? = null,
+        val isManaAbility: Boolean = false,
+    ) : Modification {
+        override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = donated?.applyTextReplacement(replacer) as com.wingedsheep.sdk.scripting.HasAllActivatedAbilitiesOfCards?
+            return if (changed === donated) this else copy(donated = changed)
+        }
+    }
+
+    /**
+     * [spares]: which attachments this protection doesn't remove — see [ProjectedState.protectionRemovesAttachment].
+     * [fixedColor]: the ability's text prints no word for [color] ([com.wingedsheep.sdk.scripting.GrantProtection.fixedColor]).
+     */
     @Serializable
     data class GrantProtectionFromColor(
         val color: String,
-        val spares: ProtectionSpares = ProtectionSpares.NONE
+        val spares: ProtectionSpares = ProtectionSpares.NONE,
+        val fixedColor: Boolean = false
     ) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = if (fixedColor) color else setOf(color).replaceColorNames(replacer).single()
+            return if (changed == color) this else copy(color = changed)
+        }
     }
 
     /**
@@ -647,7 +844,10 @@ sealed interface Modification {
      * uppercase card-type name; realized as a `PROTECTION_FROM_CARDTYPE_<TYPE>` keyword.
      */
     @Serializable
-    data class GrantProtectionFromCardType(val cardType: String) : Modification {
+    data class GrantProtectionFromCardType(
+        val cardType: String,
+        val spares: ProtectionSpares = ProtectionSpares.NONE
+    ) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -693,17 +893,28 @@ sealed interface Modification {
     @Serializable
     data class GrantHexproofFrom(val keywords: Set<String>) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = keywords.replaceKeywordTexts { replaceKeywordWords(it, replacer) }
+            return if (changed === keywords) this else copy(keywords = changed)
+        }
     }
 
     /**
      * Grants "protection from <quality>" to each affected entity — adds the projected
      * `PROTECTION_FROM_*` [keywords] a printed protection with that scope projects
      * ([com.wingedsheep.engine.mechanics.targeting.ProtectionKeywords.keywordsFor]). Used for
-     * Lord of the Nazgûl (Ring-bearers).
+     * Lord of the Nazgûl (Ring-bearers). [spares]: as for [GrantProtectionFromColor].
      */
     @Serializable
-    data class GrantProtectionFrom(val keywords: Set<String>) : Modification {
+    data class GrantProtectionFrom(
+        val keywords: Set<String>,
+        val spares: ProtectionSpares = ProtectionSpares.NONE
+    ) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = keywords.replaceKeywordTexts { replaceKeywordWords(it, replacer) }
+            return if (changed === keywords) this else copy(keywords = changed)
+        }
     }
 
     /**
@@ -716,9 +927,14 @@ sealed interface Modification {
      */
     @Serializable
     data class GrantProtectionFromChosen(
-        val scope: com.wingedsheep.sdk.scripting.ProtectionScope
+        val scope: com.wingedsheep.sdk.scripting.ProtectionScope,
+        val spares: ProtectionSpares = ProtectionSpares.NONE
     ) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = scope.applyTextReplacement(replacer)
+            return if (changed === scope) this else copy(scope = changed)
+        }
     }
 
     /**
@@ -730,7 +946,10 @@ sealed interface Modification {
      * [spares]: which attachments this protection doesn't remove.
      */
     @Serializable
-    data class GrantProtectionFromControlledColors(val spares: ProtectionSpares = ProtectionSpares.NONE) : Modification {
+    data class GrantProtectionFromControlledColors(
+        val spares: ProtectionSpares = ProtectionSpares.NONE,
+        val qualities: ProtectionQualities = ProtectionQualities.PERMANENT_COLORS,
+    ) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -758,9 +977,14 @@ sealed interface Modification {
     data class GrantKeywordsOfCards(
         val keywords: Set<String>,
         val families: Set<KeywordFamily>,
-        val cards: KeywordCardPool
+        val cards: KeywordCardPool,
+        val requiredCounter: com.wingedsheep.sdk.core.CounterType? = null,
     ) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = keywords.replaceKeywordTexts { replaceKeywordWords(it, replacer) }
+            return if (changed === keywords) this else copy(keywords = changed)
+        }
     }
 
     @Serializable
@@ -777,6 +1001,14 @@ sealed interface Modification {
      */
     @Serializable
     data object SetCantBeBlocked : Modification {
+        override val layer get() = Layer.ABILITY
+    }
+    /**
+     * "Assigns no combat damage" set by a resolved spell or ability — like [SetCantBeBlocked], a
+     * rules effect applied after Layer 6 settles, not a granted ability (CR 113.12).
+     */
+    @Serializable
+    data object SetAssignsNoCombatDamage : Modification {
         override val layer get() = Layer.ABILITY
     }
     @Serializable
@@ -851,6 +1083,10 @@ sealed interface Modification {
     @Serializable
     data class CanBlockAdditional(val count: Int = 1, val dynamicCount: DynamicAmount? = null) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = dynamicCount?.applyTextReplacement(replacer)
+            return if (changed === dynamicCount) this else copy(dynamicCount = changed)
+        }
     }
 
     /**
@@ -872,6 +1108,10 @@ sealed interface Modification {
     @Serializable
     data class CantBeBlockedExceptBy(val blockerFilter: GameObjectFilter) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = blockerFilter.applyTextReplacement(replacer)
+            return if (changed === blockerFilter) this else copy(blockerFilter = changed)
+        }
     }
 
     /**
@@ -882,6 +1122,10 @@ sealed interface Modification {
     @Serializable
     data class CanOnlyBlockCreaturesWith(val blockerFilter: GameObjectFilter) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = blockerFilter.applyTextReplacement(replacer)
+            return if (changed === blockerFilter) this else copy(blockerFilter = changed)
+        }
     }
 
     // --- Layer 7: Power/toughness ---
@@ -902,9 +1146,13 @@ sealed interface Modification {
         override val sublayer get() = Sublayer.SET_VALUES
     }
     @Serializable
-    data class ModifyPowerToughness(val powerMod: Int, val toughnessMod: Int) : Modification {
+    data class ModifyPowerToughness(val powerMod: Int, val toughnessMod: Int, val crossZone: CrossZoneReach? = null) : Modification {
         override val layer get() = Layer.POWER_TOUGHNESS
         override val sublayer get() = Sublayer.MODIFICATIONS
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = crossZone?.applyTextReplacement(replacer)
+            return if (changed === crossZone) this else copy(crossZone = changed)
+        }
     }
     @Serializable
     data class SwitchPowerToughness(val targetId: EntityId) : Modification {
@@ -943,6 +1191,11 @@ sealed interface Modification {
     ) : Modification {
         override val layer get() = Layer.POWER_TOUGHNESS
         override val sublayer get() = Sublayer.SET_VALUES
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val newPower = power?.applyTextReplacement(replacer)
+            val newToughness = toughness?.applyTextReplacement(replacer)
+            return if (newPower === power && newToughness === toughness) this else SetPowerToughnessDynamic(newPower, newToughness)
+        }
     }
 
     /**
@@ -957,16 +1210,28 @@ sealed interface Modification {
     ) : Modification {
         override val layer get() = Layer.POWER_TOUGHNESS
         override val sublayer get() = Sublayer.MODIFICATIONS
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val newPower = powerBonus.applyTextReplacement(replacer)
+            val newToughness = toughnessBonus.applyTextReplacement(replacer)
+            return if (newPower === powerBonus && newToughness === toughnessBonus) this
+            else ModifyPowerToughnessDynamic(newPower, newToughness)
+        }
     }
 
     @Serializable
     data class PreventEnchantment(val auras: GameObjectFilter, val exceptSource: Boolean) : Modification {
         override val layer get() = Layer.ABILITY
+        override fun applyTextReplacement(replacer: TextReplacer): Modification {
+            val changed = auras.applyTextReplacement(replacer)
+            return if (changed === auras) this else copy(auras = changed)
+        }
     }
 
     /** Rule permission evaluated after characteristics are projected. */
     @Serializable
-    data object CanAttackAsThoughHasty : Modification {
+    data class CanAttackAsThoughHasty(
+        val defendingPlayers: com.wingedsheep.sdk.scripting.references.Player,
+    ) : Modification {
         override val layer get() = Layer.ABILITY
     }
 
@@ -979,6 +1244,14 @@ sealed interface Modification {
     }
 }
 
+/** Each of these with [change] applied: the same set when none changes. */
+private inline fun Set<String>.replaceEach(change: (String) -> String): Set<String> =
+    if (all { change(it) == it }) this else mapTo(linkedSetOf(), change)
+
+/** [replaceKeywordText], for every spelling an ability is lowered to: the engine's own "can't be the target of" ones too. */
+private fun replaceKeywordWords(keyword: String, replacer: TextReplacer): String =
+    UntargetableByRules.replaceWords(keyword, replacer) ?: replaceKeywordText(keyword, replacer)
+
 /**
  * Mutable projected values during calculation.
  */
@@ -989,20 +1262,13 @@ internal data class MutableProjectedValues(
     var basePower: Int? = null,
     var baseToughness: Int? = null,
     var name: String? = null,
-    val keywords: MutableSet<String> = mutableSetOf(),
-    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.grantedKeywordInstances]. */
-    val grantedKeywordInstances: MutableMap<String, Int> = mutableMapOf(),
-    val staticAbilities: MutableList<com.wingedsheep.sdk.scripting.StaticAbility> = mutableListOf(),
-    /** Parallel to [staticAbilities]: the source of the effect that gave each entry. */
-    val staticAbilitySourceIds: MutableList<EntityId> = mutableListOf(),
-    val enchantmentRestrictions: MutableList<ActiveEnchantmentRestriction> = mutableListOf(),
-    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.protectionSpares]. */
-    val protectionSpares: MutableMap<String, MutableList<ProtectionSparing>> = mutableMapOf(),
+    var hasNonlegendaryCreatureNames: Boolean = false,
+    val keywords: CopyOnWriteSet<String> = CopyOnWriteSet(),
     /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.prohibitedKeywords]. */
-    val prohibitedKeywords: MutableSet<String> = mutableSetOf(),
-    val colors: MutableSet<String> = mutableSetOf(),
-    val types: MutableSet<String> = mutableSetOf(),
-    val subtypes: MutableSet<String> = mutableSetOf(),
+    val prohibitedKeywords: CopyOnWriteSet<String> = CopyOnWriteSet(),
+    val colors: CopyOnWriteSet<String> = CopyOnWriteSet(),
+    val types: CopyOnWriteSet<String> = CopyOnWriteSet(),
+    val subtypes: CopyOnWriteSet<String> = CopyOnWriteSet(),
     var controllerId: EntityId? = null,
     var isFaceDown: Boolean = false,
     var isSuspected: Boolean = false,
@@ -1010,15 +1276,12 @@ internal data class MutableProjectedValues(
     var attacksWithoutTapping: Boolean = false,
     var lethalDamageByPower: Boolean = false,
     var canAttackAsThoughHasty: Boolean = false,
+    var hastyAttackDefenders: Set<EntityId> = emptySet(),
     var cantBlock: Boolean = false,
     var cantBeTurnedFaceUp: Boolean = false,
     var mustAttack: Boolean = false,
     var mustAttackPlayer: Boolean = false,
-    val mustAttackOtherThan: MutableList<EntityId> = mutableListOf(),
-    val mustAttackDefenders: MutableList<com.wingedsheep.engine.state.ObjectRef> = mutableListOf(),
     var mustBlock: Boolean = false,
-    val cantBeBlockedExceptByFilters: MutableList<GameObjectFilter> = mutableListOf(),
-    val canOnlyBlockCreaturesWithFilters: MutableList<GameObjectFilter> = mutableListOf(),
     var additionalBlockCount: Int = 0,
     var manaAbilityLifeTax: Int = 0,
     var lostAllAbilities: Boolean = false,
@@ -1026,16 +1289,183 @@ internal data class MutableProjectedValues(
     var keepsManaAbilities: Boolean = false,
     /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.lostAllAbilitiesTimestamp]. */
     var lostAllAbilitiesTimestamp: Long? = null,
+    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.lostManaAbilitiesTimestamp]. */
+    var lostManaAbilitiesTimestamp: Long? = null,
+    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.removesGraveyardAbilitiesAt]. */
+    var removesGraveyardAbilitiesAt: Long? = null,
+    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.offBattlefieldKeywordGrants]. */
+    var offBattlefieldKeywordGrants: List<Modification.GrantKeywordOffBattlefield> = emptyList(),
     var hasExileOnDeathAbility: Boolean = false,
+    /** See [Modification.GrantUnprojectedAbility]. */
+    var hasUnprojectedAbility: Boolean = false,
+    /** [hasUnprojectedAbility] for a mana ability: what is left of it after a removal that spares those. */
+    var hasUnprojectedManaAbility: Boolean = false,
     /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.basicLandTypesSetByEffect]. */
     var basicLandTypesSetByEffect: Boolean = false,
+    /**
+     * Set once a Layer 4 effect makes this a basic land type, which takes away the abilities its
+     * rules text gives it (CR 305.7). Projection-only: [TypeLayerPass] drops a type-changing static
+     * of this permanent that hasn't applied yet. Layer 6 removes the rest of its abilities.
+     */
+    var lostRulesTextToLandType: Boolean = false,
     /**
      * Card types a Layer 4 effect removed this pass ([Modification.RemoveType]). Projection-only
      * bookkeeping for CR 205.1a: once Layer 4 is done, a removed creature type takes its creature
      * subtypes with it unless the object still has a card type those subtypes belong to.
      */
-    val removedCardTypes: MutableSet<String> = mutableSetOf()
-)
+    val removedCardTypes: CopyOnWriteSet<String> = CopyOnWriteSet()
+) {
+    // Most permanents have none of these, so each collection is made when first asked for.
+
+    private var ownGrantedKeywordInstances: MutableMap<String, Int>? = null
+
+    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.grantedKeywordInstances]. */
+    val grantedKeywordInstances: MutableMap<String, Int>
+        get() = ownGrantedKeywordInstances ?: mutableMapOf<String, Int>().also { ownGrantedKeywordInstances = it }
+
+    private var ownStaticAbilities: MutableList<com.wingedsheep.sdk.scripting.StaticAbility>? = null
+
+    val staticAbilities: MutableList<com.wingedsheep.sdk.scripting.StaticAbility>
+        get() = ownStaticAbilities ?: mutableListOf<com.wingedsheep.sdk.scripting.StaticAbility>().also { ownStaticAbilities = it }
+
+    private var ownReplacementEffects: MutableList<com.wingedsheep.sdk.scripting.ReplacementEffect>? = null
+
+    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.replacementEffects]. */
+    val replacementEffects: MutableList<com.wingedsheep.sdk.scripting.ReplacementEffect>
+        get() = ownReplacementEffects ?: mutableListOf<com.wingedsheep.sdk.scripting.ReplacementEffect>().also { ownReplacementEffects = it }
+
+    private var ownStaticAbilitySourceIds: MutableList<EntityId>? = null
+
+    /** Parallel to [staticAbilities]: the source of the effect that gave each entry. */
+    val staticAbilitySourceIds: MutableList<EntityId>
+        get() = ownStaticAbilitySourceIds ?: mutableListOf<EntityId>().also { ownStaticAbilitySourceIds = it }
+
+    private var ownEnchantmentRestrictions: MutableList<ActiveEnchantmentRestriction>? = null
+
+    val enchantmentRestrictions: MutableList<ActiveEnchantmentRestriction>
+        get() = ownEnchantmentRestrictions ?: mutableListOf<ActiveEnchantmentRestriction>().also { ownEnchantmentRestrictions = it }
+
+    private var ownProtectionSpares: MutableMap<String, MutableList<ProtectionSparing>>? = null
+
+    /** See [com.wingedsheep.engine.mechanics.layers.ProjectedValues.protectionSpares]. */
+    val protectionSpares: MutableMap<String, MutableList<ProtectionSparing>>
+        get() = ownProtectionSpares ?: mutableMapOf<String, MutableList<ProtectionSparing>>().also { ownProtectionSpares = it }
+
+    private var ownMustAttackOtherThan: MutableList<EntityId>? = null
+
+    val mustAttackOtherThan: MutableList<EntityId>
+        get() = ownMustAttackOtherThan ?: mutableListOf<EntityId>().also { ownMustAttackOtherThan = it }
+
+    private var ownMustAttackDefenders: MutableList<com.wingedsheep.engine.state.ObjectRef>? = null
+
+    val mustAttackDefenders: MutableList<com.wingedsheep.engine.state.ObjectRef>
+        get() = ownMustAttackDefenders ?: mutableListOf<com.wingedsheep.engine.state.ObjectRef>().also { ownMustAttackDefenders = it }
+
+    private var ownCantBeBlockedExceptByFilters: MutableList<GameObjectFilter>? = null
+
+    val cantBeBlockedExceptByFilters: MutableList<GameObjectFilter>
+        get() = ownCantBeBlockedExceptByFilters ?: mutableListOf<GameObjectFilter>().also { ownCantBeBlockedExceptByFilters = it }
+
+    private var ownCanOnlyBlockCreaturesWithFilters: MutableList<GameObjectFilter>? = null
+
+    val canOnlyBlockCreaturesWithFilters: MutableList<GameObjectFilter>
+        get() = ownCanOnlyBlockCreaturesWithFilters ?: mutableListOf<GameObjectFilter>().also { ownCanOnlyBlockCreaturesWithFilters = it }
+
+    /** These values with type sets of its own, to try a Layer 4 effect on; everything else is shared. */
+    fun withTypesToTry(): MutableProjectedValues = copy(
+        types = CopyOnWriteSet(types.freeze()),
+        subtypes = CopyOnWriteSet(subtypes.freeze()),
+        removedCardTypes = CopyOnWriteSet(removedCardTypes.freeze()),
+    ).also { trial ->
+        trial.ownGrantedKeywordInstances = ownGrantedKeywordInstances
+        trial.ownStaticAbilities = ownStaticAbilities
+        trial.ownReplacementEffects = ownReplacementEffects
+        trial.ownStaticAbilitySourceIds = ownStaticAbilitySourceIds
+        trial.ownEnchantmentRestrictions = ownEnchantmentRestrictions
+        trial.ownProtectionSpares = ownProtectionSpares
+        trial.ownMustAttackOtherThan = ownMustAttackOtherThan
+        trial.ownMustAttackDefenders = ownMustAttackDefenders
+        trial.ownCantBeBlockedExceptByFilters = ownCantBeBlockedExceptByFilters
+        trial.ownCanOnlyBlockCreaturesWithFilters = ownCanOnlyBlockCreaturesWithFilters
+    }
+
+    /** These values as they stand, for reading; later changes don't reach what this returns. */
+    fun snapshot(): ProjectedValues = ProjectedValues(
+        power = power,
+        toughness = toughness,
+        basePower = basePower,
+        baseToughness = baseToughness,
+        name = name,
+        hasNonlegendaryCreatureNames = hasNonlegendaryCreatureNames,
+        keywords = keywords.freeze(),
+        grantedKeywordInstances = ownGrantedKeywordInstances?.toMap().orEmpty(),
+        staticAbilities = ownStaticAbilities?.toList().orEmpty(),
+        staticAbilitySourceIds = ownStaticAbilitySourceIds?.toList().orEmpty(),
+        replacementEffects = ownReplacementEffects?.toList().orEmpty(),
+        enchantmentRestrictions = ownEnchantmentRestrictions?.toList().orEmpty(),
+        protectionSpares = ownProtectionSpares?.mapValues { it.value.toList() }.orEmpty(),
+        prohibitedKeywords = prohibitedKeywords.freeze(),
+        colors = colors.freeze(),
+        types = types.freeze(),
+        subtypes = subtypes.freeze(),
+        controllerId = controllerId,
+        isFaceDown = isFaceDown,
+        isSuspected = isSuspected,
+        cantAttack = cantAttack,
+        attacksWithoutTapping = attacksWithoutTapping,
+        lethalDamageByPower = lethalDamageByPower,
+        canAttackAsThoughHasty = canAttackAsThoughHasty,
+        hastyAttackDefenders = hastyAttackDefenders,
+        cantBlock = cantBlock,
+        cantBeTurnedFaceUp = cantBeTurnedFaceUp,
+        mustAttack = mustAttack,
+        mustAttackPlayer = mustAttackPlayer,
+        mustAttackOtherThan = ownMustAttackOtherThan?.toList().orEmpty(),
+        mustAttackDefenders = ownMustAttackDefenders?.toList().orEmpty(),
+        mustBlock = mustBlock,
+        cantBeBlockedExceptByFilters = ownCantBeBlockedExceptByFilters?.toList().orEmpty(),
+        canOnlyBlockCreaturesWithFilters = ownCanOnlyBlockCreaturesWithFilters?.toList().orEmpty(),
+        additionalBlockCount = additionalBlockCount,
+        manaAbilityLifeTax = manaAbilityLifeTax,
+        lostAllAbilities = lostAllAbilities,
+        lostAllAbilitiesTimestamp = lostAllAbilitiesTimestamp,
+        lostManaAbilitiesTimestamp = lostManaAbilitiesTimestamp,
+        removesGraveyardAbilitiesAt = removesGraveyardAbilitiesAt,
+        offBattlefieldKeywordGrants = offBattlefieldKeywordGrants,
+        keepsManaAbilities = keepsManaAbilities,
+        hasExileOnDeathAbility = hasExileOnDeathAbility,
+        hasUnprojectedAbility = hasUnprojectedAbility,
+        basicLandTypesSetByEffect = basicLandTypesSetByEffect,
+    )
+}
+
+/** Whether this gives the affected object an ability in Layer 6, so it is gone once its source or the object loses them. */
+internal fun Modification.isAbilityGrant(): Boolean = this is Modification.GrantKeyword ||
+    this is Modification.GrantKeywordOffBattlefield ||
+    this is Modification.GrantStaticAbility || this is Modification.GrantUnprojectedAbility ||
+    this is Modification.GrantReplacementEffect || this is Modification.GrantKeywordsOfCards ||
+    this is Modification.GrantProtectionFromColor || this is Modification.GrantProtectionFromCardType ||
+    this is Modification.GrantProtectionFromChosenColor || this is Modification.GrantProtectionFrom ||
+    this is Modification.GrantProtectionFromChosen || this is Modification.GrantProtectionFromControlledColors ||
+    this is Modification.GrantProtectionFromLinkedExiledCardTypes || this is Modification.GrantHexproofFrom ||
+    this is Modification.GrantHexproofFromOwnColors || this is Modification.GrantLandwalkFromChosen ||
+    this is Modification.GrantExileOnDeathAbility || this is Modification.ManaAbilitiesCostLife ||
+    this is Modification.PreventEnchantment
+
+/**
+ * Whether this changes a rule of the game rather than a characteristic: what may, can't or must
+ * attack or block, whether it assigns combat damage, or whether it may be turned face up. Such an
+ * effect applies once every characteristic is settled (CR 613.11), so a static's is gone with the ability whatever the timestamps.
+ */
+internal fun Modification.isRulesEffect(): Boolean = when (this) {
+    is Modification.SetCantAttack, is Modification.SetCantBlock, is Modification.SetCantBeBlocked,
+    is Modification.SetAssignsNoCombatDamage, is Modification.SetLethalDamageByPower,
+    is Modification.SetAttacksWithoutTapping, is Modification.SetCantBeTurnedFaceUp,
+    is Modification.SetMustAttack, is Modification.SetMustAttackPlayer, is Modification.SetMustAttackOtherThan,
+    is Modification.SetMustAttackDefender, is Modification.SetMustBlock, is Modification.CanBlockAdditional,
+    is Modification.CantBeBlockedExceptBy, is Modification.CanOnlyBlockCreaturesWith -> true
+    else -> false
+}
 
 /** Whether this is a "can't have or gain [keyword]" prohibition ([Modification.RemoveKeyword.prohibitsGain]). */
 internal fun Modification.isKeywordProhibition(): Boolean = this is Modification.RemoveKeyword && prohibitsGain

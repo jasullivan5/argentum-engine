@@ -35,17 +35,24 @@ object MayhemGrants {
         controllerId: EntityId? = null,
         cardRegistry: CardRegistry? = null,
         predicateEvaluator: PredicateEvaluator? = null,
+        castAs: CardDefinition? = null,
     ): KeywordAbility.Mayhem? {
-        cardDef?.keywordAbilities
+        // "Cards in graveyards lose all abilities" (Yixlid Jailer) takes the printed one, and any
+        // grant it postdates; a later grant is kept (CR 613.7).
+        val projected = state.projectedState
+        cardDef?.takeUnless { projected.hasLostAbilitiesInGraveyard(cardId) }?.keywordAbilities
             ?.firstOrNull { it is KeywordAbility.Mayhem }
             ?.let { return it as KeywordAbility.Mayhem }
 
         state.grantedKeywordAbilities
-            .lastOrNull { it.entityId == cardId && it.ability is KeywordAbility.Mayhem }
+            .lastOrNull {
+                it.entityId == cardId && it.ability is KeywordAbility.Mayhem &&
+                    !projected.graveyardGrantLost(cardId, it.timestamp)
+            }
             ?.let { return it.ability as KeywordAbility.Mayhem }
 
         if (controllerId != null && cardRegistry != null && predicateEvaluator != null) {
-            groupGrantMayhem(state, cardId, controllerId, cardRegistry, predicateEvaluator)
+            groupGrantMayhem(state, cardId, cardDef, controllerId, cardRegistry, predicateEvaluator, castAs)
                 ?.let { return it }
         }
         return null
@@ -60,14 +67,15 @@ object MayhemGrants {
     private fun groupGrantMayhem(
         state: GameState,
         cardId: EntityId,
+        cardDef: CardDefinition?,
         controllerId: EntityId,
         cardRegistry: CardRegistry,
         predicateEvaluator: PredicateEvaluator,
+        castAs: CardDefinition?,
     ): KeywordAbility.Mayhem? {
-        val cardComponent = state.getEntity(cardId)?.get<CardComponent>() ?: return null
         val (_, grant) = GraveyardCastGrants.castKeyword<GraveyardCastKeyword.Mayhem>(
-            state, cardId, controllerId, cardRegistry, predicateEvaluator
+            state, cardId, controllerId, cardRegistry, predicateEvaluator, castAs
         ).firstOrNull() ?: return null
-        return KeywordAbility.Mayhem(grant.cost ?: cardComponent.manaCost)
+        return (grant.cost ?: state.grantedManaCost(cardId, cardDef, castAs))?.let { KeywordAbility.Mayhem(it) }
     }
 }

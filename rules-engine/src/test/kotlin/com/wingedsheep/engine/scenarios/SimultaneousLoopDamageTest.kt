@@ -33,8 +33,8 @@ class SimultaneousLoopDamageTest : FunSpec({
     val store = card("Loop Counter Store") {
         manaCost = "{0}"
         typeLine = "Enchantment"
-        replacementEffect(ReplaceDamageWithCounters(CounterType.PLUS_ONE_PLUS_ONE,
-            appliesTo = EventPattern.DamageEvent(recipient = Recipient.You)))
+        replacementEffect(ReplaceDamageWith(Effects.AddDynamicCounters(CounterType.PLUS_ONE_PLUS_ONE, DynamicAmounts.wouldBeDamage(), EffectTarget.Self),
+            EventPattern.DamageEvent(recipient = Recipient.You)))
         replacementEffect(ModifyDamageAmount(dynamicModifier = DynamicAmounts.countersOnSelf(CounterType.PLUS_ONE_PLUS_ONE),
             appliesTo = EventPattern.DamageEvent(recipient = Recipient.Opponent)))
     }
@@ -92,7 +92,7 @@ class SimultaneousLoopDamageTest : FunSpec({
             val source = d.putPermanentOnBattlefield(d.player1, store.name)
             val context = EffectContext(source, d.player1)
             d.replaceState(d.state.addFloatingEffect(Layer.ABILITY,
-                SerializableModification.RegenerationShield, setOf(bear), Duration.EndOfTurn,
+                SerializableModification.RegenerationShield(), setOf(bear), Duration.EndOfTurn,
                 EffectContext(bear, d.player2)))
             val result = d.services.effectExecutorRegistry.execute(d.state,
                 Effects.ForEachInGroup(GroupFilter.AllCreatures,
@@ -216,7 +216,7 @@ class SimultaneousLoopDamageTest : FunSpec({
             emptySet(), Duration.EndOfTurn, EffectContext(source, d.player1))
         val result = DamageReplacementChain.deal(d.zones, state, listOf(
             DamageReplacementChain.Instance(source, d.player1, 1, cantBePrevented = true),
-            DamageReplacementChain.Instance(source, d.player2, 1)))
+            DamageReplacementChain.Instance(source, d.player2, 1)), causeControllerId = null)
         result.events.filterIsInstance<DamageDealtEvent>().map { it.targetId } shouldBe listOf(d.player1)
         result.events.filterIsInstance<DamagePreventedEvent>().sumOf { it.amount } shouldBe 1
     }

@@ -25,6 +25,7 @@ class PlayerDamageIntentTest : ScenarioTestBase() {
                 EffectTarget.PlayerRef(Player.You),
                 EffectTarget.ControllerOfTriggeringEntity,
                 EffectTarget.ControllerOfDamageSource,
+                EffectTarget.LastDamageSourceController(com.wingedsheep.sdk.scripting.GameObjectFilter.InstantOrSorcery),
             )) {
                 val intent = CardIntentAnalyzer.analyzeEffect(Effects.DealDamage(3, target))
                 intent.tags shouldBe setOf(IntentTag.DAMAGE_TO_PLAYERS)
@@ -52,6 +53,20 @@ class PlayerDamageIntentTest : ScenarioTestBase() {
                 setOf(IntentTag.DAMAGE_TO_PLAYERS)
             CardIntentAnalyzer.analyzeEffect(Effects.LoseLife(2, EffectTarget.Controller)).tags shouldNotContain
                 IntentTag.DAMAGE_TO_PLAYERS
+        }
+
+        test("each other player losing life drains every opponent") {
+            CardIntentAnalyzer.analyze(cardRegistry.getCard("Bond of Agony")!!).tags shouldBe setOf(IntentTag.DAMAGE_TO_PLAYERS)
+        }
+
+        test("each player losing life in a loop over every player drains the opponents too") {
+            // Stronghold Discipline's "each player loses 1 life for each creature they control".
+            CardIntentAnalyzer.analyze(cardRegistry.getCard("Stronghold Discipline")!!).tags shouldContain
+                IntentTag.DAMAGE_TO_PLAYERS
+            // Over only ourselves, the same loss is a price.
+            CardIntentAnalyzer.analyzeEffect(
+                Effects.ForEachPlayer(Player.You, Effects.LoseLife(2, EffectTarget.Controller))
+            ).tags shouldNotContain IntentTag.DAMAGE_TO_PLAYERS
         }
     }
 }

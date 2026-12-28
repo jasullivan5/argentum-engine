@@ -24,7 +24,11 @@ internal object PrintedKeywordQualities {
         protection.supertypes.forEach { into.add(TypeQualityProtection.SUPERTYPE_PREFIX + it.uppercase()) }
         protection.cardTypes.forEach { into.add("PROTECTION_FROM_CARDTYPE_$it") }
         protection.sourceKinds.forEach { into.add(SourceKindProtection.protectionKeyword(it)) }
+        if (protection.monocolored) into.add(ColorProtection.PROTECTION_FROM_MONOCOLORED)
         if (protection.multicolored) into.add(ColorProtection.PROTECTION_FROM_MULTICOLORED)
+        if (protection.everything) into.add(ColorProtection.PROTECTION_FROM_EVERYTHING)
+        protection.withCounters.forEach { into.add(it.protectionKeyword()) }
+        protection.manaValues.forEach { into.add(SourceKindProtection.manaValueKeyword(it)) }
     }
 
     fun hexproofFroms(container: ComponentContainer, into: MutableCollection<String>) {

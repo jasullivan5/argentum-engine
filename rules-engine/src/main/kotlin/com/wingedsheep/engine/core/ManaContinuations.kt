@@ -138,7 +138,14 @@ data class MayPayManaSelectionContinuation(
      * gate (Waterbending Lesson: "discard a card unless you waterbend {2}"). Null for a plain
      * optional payment where declining simply does nothing.
      */
-    val otherwise: Effect? = null
+    val otherwise: Effect? = null,
+    /**
+     * The colors a payoff counts, preferred wherever the engine picks the mana
+     * ([com.wingedsheep.sdk.scripting.effects.PayDynamicManaCostEffect.rewardedColors]).
+     */
+    val rewardedColors: Set<Color> = emptySet(),
+    /** Whether mana restricted to cumulative upkeep costs may pay this. */
+    val cumulativeUpkeep: Boolean = false
 ) : AnswerContinuation
 
 /**
@@ -167,6 +174,10 @@ data class MayPayXContinuation(
     val otherwise: Effect? = null,
     val maxX: Int? = null,
     val decisionContext: DecisionContext? = null,
+    /** Non-null for a shared offer. No player gets the payoff before the last payment. */
+    val remainingPayers: List<EntityId>? = null,
+    val payments: List<ForEachItem.OfPlayer> = emptyList(),
+    val paymentPrompt: String? = null,
     val effectContext: EffectContext
 ) : AnswerContinuation
 
@@ -333,6 +344,8 @@ data class CounterUnlessSacrificeContinuation(
     val spellEntityId: EntityId,
     val filter: GameObjectFilter,
     val count: Int = 1,
+    /** When present the selected creature pays by receiving these counters instead of being sacrificed. */
+    val blightAmount: Int? = null,
     val exileOnCounter: Boolean = false,
     val controllerId: EntityId? = null,
     /** See [CounterUnlessPaysManaSelectionContinuation.remainingWardParts]. */

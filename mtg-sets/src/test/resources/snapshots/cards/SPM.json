@@ -293,8 +293,7 @@
         ],
         "replacementEffects": [
             {
-                "type": "ReplaceDamageWithCounters",
-                "counterType": "PLUS_ONE_PLUS_ONE",
+                "type": "PreventDamage",
                 "appliesTo": {
                     "type": "DamageEvent",
                     "recipient": {
@@ -305,6 +304,15 @@
                             ]
                         }
                     }
+                },
+                "onPrevented": {
+                    "type": "AddDynamicCounters",
+                    "counterType": "PLUS_ONE_PLUS_ONE",
+                    "amount": {
+                        "type": "ContextProperty",
+                        "key": "WOULD_BE_DAMAGE_AMOUNT"
+                    },
+                    "target": "Self"
                 }
             }
         ]
@@ -349,18 +357,27 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ChooseCardTypeForSource",
-                    "allowedCardTypes": [
-                        "Artifact",
-                        "Battle",
-                        "Enchantment",
-                        "Instant",
-                        "Land",
-                        "Planeswalker",
-                        "Sorcery"
-                    ],
-                    "lookAtOpponentHand": true,
-                    "prompt": "Choose a card type other than creature"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ChooseOpponentForSource",
+                            "prompt": "Choose an opponent whose hand to look at"
+                        },
+                        {
+                            "type": "ChooseCardTypeForSource",
+                            "allowedCardTypes": [
+                                "Artifact",
+                                "Battle",
+                                "Enchantment",
+                                "Instant",
+                                "Land",
+                                "Planeswalker",
+                                "Sorcery"
+                            ],
+                            "lookAtOpponentHand": true,
+                            "prompt": "Choose a card type other than creature"
+                        }
+                    ]
                 },
                 "descriptionOverride": "As Arachne enters, look at an opponent's hand, then choose a card type other than creature."
             }
@@ -1901,7 +1918,7 @@
                 "condition": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -1971,7 +1988,7 @@
                             "amount": 8
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -1980,7 +1997,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -2675,15 +2692,13 @@
                     "effect": {
                         "type": "ModifyStats",
                         "powerModifier": {
-                            "type": "Count",
+                            "type": "AggregateBattlefield",
                             "player": "You",
-                            "zone": "Battlefield",
                             "filter": "creature"
                         },
                         "toughnessModifier": {
-                            "type": "Count",
+                            "type": "AggregateBattlefield",
                             "player": "You",
-                            "zone": "Battlefield",
                             "filter": "creature"
                         },
                         "target": {
@@ -3007,8 +3022,10 @@
                         {
                             "type": "GrantMayPlayFromExile",
                             "from": "gathered0",
-                            "expiry": "Permanent",
-                            "condition": "YouControlSource"
+                            "expiry": {
+                                "type": "WhileYouControlSource",
+                                "sourceDescription": "this creature"
+                            }
                         }
                     ]
                 },
@@ -3193,12 +3210,14 @@
                                 "withoutPayingManaCost": true,
                                 "additionalCost": "PayLifeEqualToManaValueOfSpell"
                             },
-                            "target": "Self"
+                            "target": "Self",
+                            "gainsAbility": false
                         },
                         {
                             "type": "GrantStaticAbility",
                             "ability": "LookAtTopOfLibrary",
-                            "target": "Self"
+                            "target": "Self",
+                            "gainsAbility": false
                         }
                     ]
                 },
@@ -3366,7 +3385,8 @@
                                 "type": "ContextTarget",
                                 "index": 0
                             },
-                            "destination": "Battlefield"
+                            "destination": "Battlefield",
+                            "fromZone": "Exile"
                         }
                     }
                 ]
@@ -5774,9 +5794,8 @@
                 "effect": {
                     "type": "CreateToken",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "creature Villain nontoken ctrl:you"
                     },
                     "power": 3,
@@ -5806,10 +5825,12 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "statePredicates": [
-                                        "CreatedBySource"
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "statePredicates": [
+                                            "CreatedBySource"
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "gathered0"
@@ -7626,8 +7647,9 @@
                     "id": "t0"
                 },
                 "interveningIf": {
-                    "type": "WasCastFromZone",
-                    "zone": "Graveyard"
+                    "type": "WasCast",
+                    "zone": "Graveyard",
+                    "zoneOwner": "You"
                 },
                 "descriptionOverride": "When this Equipment enters, if it was cast from your graveyard, attach it to target creature you control."
             }
@@ -8676,7 +8698,7 @@
                     "from": "Battlefield"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -13513,7 +13535,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -13695,11 +13719,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -13707,32 +13732,6 @@
                         "baseFilter": "nonland permanent ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Web Up:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]

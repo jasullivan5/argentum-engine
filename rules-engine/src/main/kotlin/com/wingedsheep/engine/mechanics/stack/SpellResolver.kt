@@ -6,8 +6,6 @@ import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.handlers.effects.permanent.types.restoreDfcFrontFace
-import com.wingedsheep.engine.mechanics.FlashbackGrants
-import com.wingedsheep.engine.mechanics.HarmonizeGrants
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.beginResolutionControl
@@ -21,6 +19,7 @@ import com.wingedsheep.engine.state.nameVisibleToAll
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.targets.*
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 
 /**
  * Resolves a spell (CR 608.2): re-checks its targets (CR 608.2b), fizzles it when every target has
@@ -69,10 +68,11 @@ internal class SpellResolver(
             val validTargets = targetValidator.validateTargets(
                 state, targetsComponent.targets, sourceColors, sourceSubtypes,
                 spellComponent.casterId,
-                targetsComponent.targetRequirements.map { req -> spellText?.let { req.applyTextReplacement(it) } ?: req },
+                targetsComponent.targetRequirements.applyTextReplacement(spellText),
                 sourceId = spellId,
                 targetingSourceType = TargetingSourceType.SPELL,
                 xValue = spellComponent.xValue,
+                requiredControllers = targetsComponent.requiredControllers,
                 targetEntryStamps = targetsComponent.targetEntryStamps
             )
             if (validTargets.isEmpty()) {
@@ -194,17 +194,8 @@ internal class SpellResolver(
         }
 
         val ownerId = cardComponent?.ownerId ?: spellComponent.casterId
-        val cardDef = cardComponent?.let { cardRegistry.getCard(it.name) }
-        // A graveyard cast paid with flashback or beam me up (the recorded cost — see
-        // StackExitRider), or one with flashback (printed or granted — Archmage's Newt) or Harmonize
-        // (printed or granted — Songcrafter Mage), exiles on resolution instead of returning to the
-        // graveyard.
-        val flashbackExile = StackExitRider.paidGraveyardExileCost(spellComponent) ||
-            spellComponent.castFromZone == Zone.GRAVEYARD &&
-            (FlashbackGrants.effectiveFlashback(
-                state, spellId, cardDef, spellComponent.casterId, cardRegistry, predicateEvaluator
-            ) != null ||
-                HarmonizeGrants.effectiveHarmonize(state, spellId, cardDef) != null)
+        // A spell cast under another permission may have flashback without paying it.
+        val flashbackExile = StackExitRider.paidGraveyardExileCost(spellComponent)
         val exileAfterResolveComp = state.getEntity(spellId)?.get<AfterResolveDestinationComponent>()
         // Goliath Daydreamer-style components only redirect on actual resolution; if the spell
         // fizzles or is countered they go to graveyard normally.
@@ -269,7 +260,7 @@ internal class SpellResolver(
                     destZone,
                     ownerId, oldObject = state.objectRef(spellId), newObject = destinationObject
                 )
-            ) + listOfNotNull(LibraryShuffledEvent(ownerId).takeIf { shuffledIn }) + riderEvents
+            ) + listOfNotNull(LibraryShuffledEvent(ownerId, causeControllerId = fizzleRedirect.effectControllerId).takeIf { shuffledIn }) + riderEvents
         )
     }
 }

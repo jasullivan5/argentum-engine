@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.handlers.actions.ability
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.mechanics.mana.withSpendingColors
 import com.wingedsheep.engine.core.CardPlottedEvent
 import com.wingedsheep.engine.core.ExecutionResult
@@ -17,7 +19,6 @@ import com.wingedsheep.engine.mechanics.mana.ManaSolver
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.PlayWithoutPayingCostComponent
 import com.wingedsheep.engine.state.components.identity.PlottedComponent
@@ -31,7 +32,6 @@ import com.wingedsheep.sdk.scripting.KeywordAbility
 import com.wingedsheep.sdk.scripting.PlotFromTopOfLibrary
 import com.wingedsheep.sdk.scripting.conditions.SourcePlottedOnPriorTurn
 import kotlin.reflect.KClass
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Handler for the [PlotCard] special action (CR 718, Outlaws of Thunder Junction).
@@ -86,9 +86,11 @@ class PlotCardHandler(
         // the literal top card, match the grant's filter, and the plot cost is its mana cost.
         val library = state.getLibrary(action.playerId)
         if (library.firstOrNull() == action.cardId) {
-            val filter = state.getBattlefield(action.playerId).asSequence()
-                .mapNotNull { state.faceUpCardDefinition(it, cardRegistry) }
-                .flatMap { it.script.staticAbilities.asSequence() }
+            val filter = state.controlledBattlefield(action.playerId).asSequence()
+                .flatMap { id ->
+                    state.functioningCardDefinition(id, cardRegistry)?.script?.staticAbilities.orEmpty()
+                        .withTextChangesOf(state, id).asSequence()
+                }
                 .filterIsInstance<PlotFromTopOfLibrary>()
                 .firstOrNull()?.filter
                 ?: return null
@@ -123,8 +125,8 @@ class PlotCardHandler(
             for (sourceId in action.paymentStrategy.manaAbilitiesToActivate) {
                 val sourceContainer = state.getEntity(sourceId)
                     ?: return "Mana source not found: $sourceId"
-                if (sourceContainer.has<TappedComponent>()) {
-                    return "Mana source is already tapped: $sourceId"
+                if (!state.canTapForCost(sourceId, sourceContainer)) {
+                    return state.tapCostError(sourceId, "Mana source is already tapped: $sourceId")
                 }
             }
         } else if (!manaSolver.canPay(state, action.playerId, source.cost)) {
@@ -275,6 +277,7 @@ class PlotCardHandler(
         currentState = currentState.tick()
 
         // Plot is a special action — does not change priority and does not use the stack.
+        currentState = specialActionCostReducer.record(currentState, action.playerId, com.wingedsheep.sdk.scripting.SpecialActionKind.PLOT)
         return ExecutionResult.success(currentState, events)
     }
 

@@ -1,10 +1,11 @@
 package com.wingedsheep.engine.handlers.actions.ability
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.core.AbilityActivatedEvent
 import com.wingedsheep.engine.handlers.effects.mana.ManaProvenanceTracker
 import com.wingedsheep.engine.core.ActivateAbility
 import com.wingedsheep.engine.core.ExecutionResult
-import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.ManaAddedEvent
 import com.wingedsheep.engine.core.ManaAbilityResolvedEvent
 import com.wingedsheep.engine.core.Outcome
@@ -16,12 +17,14 @@ import com.wingedsheep.engine.handlers.effects.EffectExecutorRegistry
 import com.wingedsheep.engine.handlers.effects.mana.ManaAbilityResolutionPipeline
 import com.wingedsheep.engine.handlers.effects.mana.manaAmountAdded
 import com.wingedsheep.engine.handlers.effects.mana.manaColorsAdded
+import com.wingedsheep.engine.handlers.effects.mana.manaColorlessAdded
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.activeManaSpendingScope
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
 import com.wingedsheep.engine.state.components.battlefield.chosenColor
 import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.state.components.identity.functioningPrintedStatics
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.engine.state.components.stack.EntitySnapshot
 import com.wingedsheep.engine.state.nameVisibleToAll
@@ -30,11 +33,19 @@ import com.wingedsheep.sdk.core.ManaSymbol
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.MultiplyManaOnSourceTap
 import com.wingedsheep.sdk.scripting.OverrideEnchantedLandManaColor
-import com.wingedsheep.sdk.scripting.ReplaceLandManaColor
 import com.wingedsheep.sdk.scripting.effects.AddColorlessManaEffect
 import com.wingedsheep.sdk.scripting.effects.AddDynamicManaEffect
 import com.wingedsheep.sdk.scripting.effects.AddManaEffect
 import com.wingedsheep.sdk.scripting.effects.AddManaOfChoiceEffect
+import com.wingedsheep.sdk.scripting.effects.AddNotedManaEffect
+import com.wingedsheep.sdk.scripting.effects.ModalEffect
+import com.wingedsheep.sdk.scripting.effects.Mode
+import com.wingedsheep.sdk.dsl.Effects
+import com.wingedsheep.engine.mechanics.mana.LandManaColorInspector
+import com.wingedsheep.engine.mechanics.mana.LandManaReplacement
+import com.wingedsheep.engine.mechanics.mana.ManaColorSetResolver
+import com.wingedsheep.sdk.scripting.effects.AnyPlayerMayPayEffect
+import com.wingedsheep.sdk.scripting.effects.ChooseColorThenEffect
 import com.wingedsheep.sdk.scripting.effects.CompositeEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.effects.GatedEffect
@@ -43,7 +54,6 @@ import com.wingedsheep.sdk.scripting.effects.AddOneManaOfEachColorAmongEffect
 import com.wingedsheep.engine.mechanics.mana.BorrowedManaAbilities
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.values.ManaColorSet
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Resolves a paid mana ability immediately, off the stack (CR 605.3): applies the mana
@@ -75,26 +85,28 @@ internal class ActivatedManaAbilityResolver(
      * @param stateBeforeActivation the state the activation started from — dampening and the
      *   reported mana amounts are measured against it.
      * @param state the state after the ability's costs were paid and its activation recorded.
-     * @param effect the ability's effect, text changes already applied.
-     * @param events the activation's events so far (its cost side).
-     * @param sacrificedSnapshots last-known information about permanents the cost sacrificed.
+     * @param effect the ability's effect, nothing at all for a modal ability with no mode chosen.
+     * @param payment the cost events and the objects paid, including their last-known information.
      */
     fun resolve(
         stateBeforeActivation: GameState,
         state: GameState,
         activation: Activation,
         effect: Effect,
-        events: List<GameEvent>,
-        sacrificedSnapshots: List<EntitySnapshot>,
-        manaSpent: com.wingedsheep.engine.mechanics.mana.SpentMana,
+        payment: ActivationPayment,
     ): ExecutionResult {
         val action = activation.action
+        val sacrificedSnapshots = payment.snapshots.sacrificed
+        val manaSpent = payment.manaSpent
+        val exiles = activation.effectiveCost.hasExileAtom()
         val ability = activation.ability
         val sourceName = activation.sourceName
         val cardComponent = activation.cardComponent
         val costsTap = activation.effectiveCost.hasTapCost()
         var currentState = state
-        var finalEffect = effect
+        var finalEffect = bindCostLand(
+            effect, stateBeforeActivation, sacrificedSnapshots, state, action.costPayment?.tappedPermanents.orEmpty()
+        )
 
         // A mana ability is still an *activated* ability (CR 605.3), so activating one is an
         // activation event like any other — Elrond, Moon-Reader's "whenever you activate an
@@ -119,14 +131,16 @@ internal class ActivatedManaAbilityResolver(
             costsTap = costsTap,
             isManaAbility = true,
             onceOnlyKind = ability.onceOnlyKind,
+            hasXInCost = ability.cost.extractManaCost()?.hasX == true,
             // A Treasure sacrificed for its own mana is gone (CR 704.5d) before any trigger is
             // matched; "an ability of an artifact" reads it as it last existed (CR 113.7a).
             sourceLastKnown = activationSourceLastKnown(
                 stateBeforeActivation, state, action.sourceId, manaActivatedFrom
             ) { null },
             sourceZone = manaActivatedFrom,
+            spentManaSubtypes = manaSpent.provenance.spentSubtypes,
         )
-        val activationEvents = events + manaAbilityActivatedEvent
+        val activationEvents = payment.events + manaAbilityActivatedEvent
 
         // Check for an attached aura that overrides the produced mana color
         // (e.g., Shimmerwilds Growth: "Enchanted land is the chosen color").
@@ -134,13 +148,27 @@ internal class ActivatedManaAbilityResolver(
         if (overrideColor != null && finalEffect is AddManaEffect) {
             finalEffect = finalEffect.copy(color = overrideColor)
         }
-        // Filter-based mana replacement (Pulse of Llanowar, Deep Water, Quarum Trench Gnomes): a
-        // matched land produces other mana instead of its normal mana. Every replacement the land
-        // is subject to applies in turn, each to the previous one's output — fixed ones in
-        // battlefield order, free-choice ones last (ManaSolver.replacedLandMana folds the same way),
-        // so Pulse of Llanowar over a Gnomes-hit Plains still offers every colour.
-        for (colorReplacement in manaColorReplacementsFor(currentState, action.sourceId).sortedBy { it.produces == null }) {
-            finalEffect = replaceProducedMana(finalEffect, colorReplacement)
+        // Filter-based mana replacement (Pulse of Llanowar, Deep Water, Ritual of Subdual): a matched
+        // land produces other mana instead. Where several outcomes are open, a mana color announced
+        // with the activation picks between them; otherwise the player is asked as it resolves.
+        var manaColorChoice = action.manaColorChoice
+        if (costsTap) {
+            val alternatives = LandManaReplacement.alternatives(
+                finalEffect,
+                LandManaReplacement.rulesFor(stateBeforeActivation, action.sourceId, cardRegistry, predicateEvaluator),
+            ) { colorSet ->
+                ManaColorSetResolver.resolve(
+                    colorSet, currentState, currentState.projectedState, action.sourceId, action.playerId,
+                    cardRegistry, predicateEvaluator,
+                )
+            }
+            if (alternatives != listOf(finalEffect)) {
+                val announced = alternatives.firstOrNull {
+                    manaColorChoice != null && manaColorChoice in LandManaReplacement.announceableColors(it)
+                }
+                if (announced == null) manaColorChoice = null
+                finalEffect = announced ?: LandManaReplacement.oneOf(alternatives)
+            }
         }
         // Multiplicative mana replacement (Virtue of Strength: "If you tap a basic land for
         // mana, it produces three times as much of that mana instead"). Scaling the resolving
@@ -166,7 +194,10 @@ internal class ActivatedManaAbilityResolver(
         val context = EffectContext(
             // A mana ability doesn't use the stack; its effect is a program this resolver starts.
             programOrigin = com.wingedsheep.engine.handlers.effects.composite.EffectProgramInterpreter.startedBy(ActivatedManaAbilityResolver::class),
-            chosenModes = action.chosenModes.orEmpty(),
+            // The land chosen to pay the cost determines the available mana types at resolution.
+            chosenModes = if ((effect as? AddManaOfChoiceEffect)?.colorSet is ManaColorSet.SacrificedLand ||
+                (effect as? AddManaOfChoiceEffect)?.colorSet is ManaColorSet.UntappedLand)
+                emptyList() else action.chosenModes.orEmpty(),
             modeTargetsOrdered = action.modeTargetsOrdered,
             sourceId = action.sourceId,
             objectReferences = activation.activationReferences.authorize(activationEvents),
@@ -183,6 +214,9 @@ internal class ActivatedManaAbilityResolver(
             // permanent is already in the graveyard (CR 113.7a); without the snapshots the
             // amount resolves to 0 and the ability produces nothing.
             sacrificedPermanents = sacrificedSnapshots,
+            // The color picker resumes this same context, after the creature has left play.
+            exiledAsCostCards = if (exiles) payment.exiledAsCost else emptyList(),
+            exiledAsCostSnapshots = if (exiles) payment.exiledAsCostSnapshots else emptyList(),
             manaSpent = manaSpent,
             lastKnownSourceSnapshot = if (state.projectedState.getTypes(action.sourceId).isEmpty())
                 com.wingedsheep.engine.state.components.stack.captureLastKnown(stateBeforeActivation, action.sourceId) else null,
@@ -190,7 +224,7 @@ internal class ActivatedManaAbilityResolver(
             // the activator has no say in it, whatever the client sent.
             // "X mana in any combination of …" is split first, then each unit multiplied.
             manaUnitMultiplier = manaMultiplier,
-            manaColorChoice = action.manaColorChoice.takeUnless {
+            manaColorChoice = manaColorChoice.takeUnless {
                 com.wingedsheep.engine.mechanics.mana.ManaColorChoiceTiming
                     .chosenByAnotherPlayerAtResolution(finalEffect)
             },
@@ -224,7 +258,8 @@ internal class ActivatedManaAbilityResolver(
                 completed, frame, activationEvents + result.events, manaPipeline,
             )
         }
-        if (currentState.activeManaSpendingScope(action.playerId) != null) return runScoped()
+        // A remembered payment can mix restricted colored and colorless mana. Measure the whole production.
+        if (finalEffect is AddNotedManaEffect || currentState.activeManaSpendingScope(action.playerId) != null) return runScoped()
         val stateBeforeEffect = currentState
         val effectResult = effectExecutorRegistry.execute(currentState, finalEffect, context).toExecutionResult()
         // A pause (a color for "add one mana of any color", a split for "add X mana in any
@@ -301,8 +336,47 @@ internal class ActivatedManaAbilityResolver(
         if (!costsTap) return ExecutionResult.success(currentState, eventsWithMana + effectResult.events)
         return manaPipeline.finishTapBonuses(
             currentState, action.sourceId, cardComponent, action.playerId,
-            manaEvent, eventsWithMana + effectResult.events, producedColors
+            manaEvent, eventsWithMana + effectResult.events, producedColors,
+            producedColorless = dampening.dampened || manaColorlessAdded(stateBeforeEffect, dampening.state, action.playerId)
         )
+    }
+
+    /** Inspect the paid land before it changed zones, including temporary and granted abilities. */
+    private fun bindCostLand(
+        effect: Effect,
+        before: GameState,
+        sacrifices: List<EntitySnapshot>,
+        after: GameState,
+        untapped: List<EntityId>,
+    ): Effect {
+        if (effect is CompositeEffect) {
+            return effect.copy(effects = effect.effects.map { bindCostLand(it, before, sacrifices, after, untapped) })
+        }
+        if (effect !is AddManaOfChoiceEffect) return effect
+        val (id, state, includeColorless) = when (val source = effect.colorSet) {
+            is ManaColorSet.SacrificedLand ->
+                Triple(sacrifices.getOrNull(source.index)?.entityId ?: return effect, before, source.includeColorless)
+            is ManaColorSet.UntappedLand ->
+                Triple(untapped.getOrNull(source.index) ?: return effect, after, source.includeColorless)
+            else -> return effect
+        }
+        val colors = LandManaColorInspector.colorsLandCouldProduce(
+            state, state.projectedState, id, cardRegistry, predicateEvaluator
+        )
+        if (!includeColorless || !LandManaColorInspector.landCouldProduceColorless(
+                state, state.projectedState, id, cardRegistry, predicateEvaluator
+            )) {
+            return effect.copy(colorSet = ManaColorSet.Specific(colors))
+        }
+
+        // Colorless is a mana type outside the five-color picker. Offer it alongside the
+        // colored choices using the ordinary resolution-time mode decision.
+        val colorless = AddColorlessManaEffect(effect.amount, effect.restriction, effect.riders)
+        if (colors.isEmpty()) return colorless
+        val choices = colors.map {
+            Mode.noTarget(AddManaEffect(it, effect.amount, effect.restriction, riders = effect.riders))
+        } + Mode.noTarget(colorless)
+        return Effects.Modal(choices, countsAsModalSpell = false)
     }
 
     /** The mana effects whose production is reported as a [ManaAddedEvent]. */
@@ -326,7 +400,8 @@ internal class ActivatedManaAbilityResolver(
     ): ManaAddedEvent? = when (effect) {
         is AddManaEffect -> {
             val amount = dynamicAmountEvaluator.evaluate(oldState, effect.amount, context)
-            coloredManaAddedEvent(action, activation.sourceName, effect.color, amount)
+            val color = oldState.projectedState.coloredManaReplacement(action.playerId) ?: effect.color
+            coloredManaAddedEvent(action, activation.sourceName, color, amount)
         }
         is AddColorlessManaEffect -> {
             val amount = dynamicAmountEvaluator.evaluate(oldState, effect.amount, context)
@@ -405,7 +480,7 @@ internal class ActivatedManaAbilityResolver(
             val container = state.getEntity(entityId) ?: continue
             val attachedTo = container.get<AttachedToComponent>()
             if (attachedTo?.targetId != sourceId) continue
-            val cardDef = container.faceUpCardDefinition(cardRegistry) ?: continue
+            val cardDef = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
             for (staticAbility in cardDef.script.staticAbilities) {
                 val o = staticAbility as? OverrideEnchantedLandManaColor ?: continue
                 override = o.color
@@ -417,79 +492,13 @@ internal class ActivatedManaAbilityResolver(
     }
 
     /**
-     * The [ReplaceLandManaColor] statics the land [landId] is subject to — every permanent on the
-     * battlefield with that static (printed or granted) whose filter matches the tapped land from
-     * the static controller's projected perspective, in battlefield order.
-     */
-    private fun manaColorReplacementsFor(
-        state: GameState,
-        landId: EntityId
-    ): List<ReplaceLandManaColor> {
-        var matched: MutableList<ReplaceLandManaColor>? = null
-        val grantsByEntity = state.grantedStaticAbilities.groupBy { it.entityId }
-        for (entityId in state.getBattlefield()) {
-            val container = state.getEntity(entityId) ?: continue
-            // A face-down permanent has no printed statics (CR 708.2); granted ones still apply.
-            val printed = container.faceUpCardDefinition(cardRegistry)?.script?.staticAbilities.orEmpty()
-            // Granted statics too — a durational "{U}: … until end of turn" mana rule (Deep Water)
-            // or an indefinite one on a targeted land (Quarum Trench Gnomes) lives only in
-            // `grantedStaticAbilities`, since the layer projector doesn't carry them.
-            val granted = grantsByEntity[entityId]?.map { it.ability }.orEmpty()
-            for (staticAbility in if (granted.isEmpty()) printed else printed + granted) {
-                val replacement = staticAbility as? ReplaceLandManaColor ?: continue
-                val staticController = state.projectedState.getController(entityId) ?: continue
-                val filterContext = PredicateContext(controllerId = staticController, sourceId = entityId)
-                if (predicateEvaluator.matches(state, state.projectedState, landId, replacement.filter, filterContext)) {
-                    (matched ?: mutableListOf<ReplaceLandManaColor>().also { matched = it }).add(replacement)
-                }
-            }
-        }
-        return matched ?: emptyList()
-    }
-
-    /**
-     * [effect]'s produced mana after [replacement]: one mana of a color of the controller's choice
-     * when it names no symbol (Pulse of Llanowar — routed through the any-color machinery, so a
-     * manual tap prompts and the solver sees a five-colour source), the fixed colour it names (Deep
-     * Water), or colorless (Quarum Trench Gnomes). A replacement that names a [ReplaceLandManaColor.replaces]
-     * colour leaves every other kind of mana — colorless included — alone.
-     */
-    private fun replaceProducedMana(effect: Effect, replacement: ReplaceLandManaColor): Effect {
-        val replaces = replacement.replaces
-        return when (effect) {
-            is AddManaEffect -> {
-                if (replaces != null && effect.color != replaces) return effect
-                when (val produces = replacement.produces) {
-                    null -> AddManaOfChoiceEffect(ManaColorSet.AnyColor, effect.amount)
-                    is ManaSymbol.Colored -> effect.copy(color = produces.color)
-                    else -> AddColorlessManaEffect(
-                        effect.amount, effect.restriction, riders = effect.riders, expiry = effect.expiry
-                    )
-                }
-            }
-            is AddColorlessManaEffect -> {
-                if (replaces != null) return effect
-                when (val produces = replacement.produces) {
-                    null -> AddManaOfChoiceEffect(ManaColorSet.AnyColor, effect.amount)
-                    is ManaSymbol.Colored -> AddManaEffect(
-                        produces.color, effect.amount, effect.restriction,
-                        expiry = effect.expiry, riders = effect.riders
-                    )
-                    else -> effect
-                }
-            }
-            else -> effect
-        }
-    }
-
-    /**
      * The combined [MultiplyManaOnSourceTap] factor applying to [sourceId] being tapped for mana
      * (Virtue of Strength: 3). Returns 1 when nothing on the battlefield multiplies this source.
      *
      * Instances stack **multiplicatively** — two Virtues of Strength make a basic land produce nine
      * times as much, per the printed ruling — so the factors are folded with `*`.
      *
-     * Mirrors [manaColorReplacementsFor]: each static's filter is evaluated from the
+     * Each static's filter is evaluated from the
      * *static's own* projected controller, so `.youControl()` means "controlled by the player who
      * controls the Virtue", which for a mana ability is necessarily the tapping player.
      */
@@ -500,8 +509,8 @@ internal class ActivatedManaAbilityResolver(
         var multiplier = 1
         for (entityId in state.getBattlefield()) {
             val container = state.getEntity(entityId) ?: continue
-            val cardDef = container.faceUpCardDefinition(cardRegistry) ?: continue
-            for (staticAbility in cardDef.script.staticAbilities) {
+            val cardDef = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
+            for (staticAbility in cardDef.script.staticAbilities.withTextChangesOf(state, entityId)) {
                 val static = staticAbility as? MultiplyManaOnSourceTap ?: continue
                 if (static.multiplier <= 1) continue
                 val staticController = state.projectedState.getController(entityId) ?: continue
@@ -562,13 +571,20 @@ internal class ActivatedManaAbilityResolver(
      * Rewrites every mana-producing leaf of a mana ability's [effect] with [transform]. Recurses
      * into a [CompositeEffect] (a mana ability bundled with a side effect — pain, a counter — has
      * only its mana half rewritten) and into both branches of a [GatedEffect] (a conditional mana
-     * ability, Raucous Audience: whichever branch resolves is the mana the permanent produced).
+     * ability, Raucous Audience: whichever branch resolves is the mana the permanent produced), and
+     * through a color choice or an "unless any player pays" offer to the mana behind it (Rhystic Cave).
      */
     private fun mapManaProduced(effect: Effect, transform: (Effect) -> Effect): Effect = when (effect) {
         is CompositeEffect -> effect.copy(effects = effect.effects.map { mapManaProduced(it, transform) })
         is GatedEffect -> effect.copy(
             then = mapManaProduced(effect.then, transform),
             otherwise = effect.otherwise?.let { mapManaProduced(it, transform) },
+        )
+        is ModalEffect -> effect.copy(modes = effect.modes.map { it.copy(effect = mapManaProduced(it.effect, transform)) })
+        is ChooseColorThenEffect -> effect.copy(then = mapManaProduced(effect.then, transform))
+        is AnyPlayerMayPayEffect -> effect.copy(
+            consequence = effect.consequence?.let { mapManaProduced(it, transform) },
+            consequenceIfNonePaid = effect.consequenceIfNonePaid?.let { mapManaProduced(it, transform) },
         )
         else -> transform(effect)
     }

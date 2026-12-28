@@ -105,7 +105,7 @@ class SpectatorStateBuilder(
             is ChooseColorDecision -> "Choosing a color"
             is ChooseNumberDecision -> "Choosing a number"
             is DistributeDecision -> "Distributing"
-            is OrderObjectsDecision -> decision.orderingTitle ?: "Ordering blockers"
+            is OrderObjectsDecision -> decision.activityText
             is com.wingedsheep.engine.core.OrderTriggersDecision -> "Ordering triggers"
             is SplitPilesDecision -> "Splitting piles"
             is SearchLibraryDecision -> "Searching library"
@@ -224,7 +224,7 @@ class SpectatorStateBuilder(
         val poisonCounters = state.teamPoison(playerId)
         val hand = state.getZone(playerId, Zone.HAND)
         val library = state.getZone(playerId, Zone.LIBRARY)
-        val battlefield = state.getZone(playerId, Zone.BATTLEFIELD)
+        val battlefield = state.controlledBattlefield(playerId)
         val graveyard = state.getZone(playerId, Zone.GRAVEYARD)
 
         // Stack is shared between players - get all stack items

@@ -11,6 +11,7 @@ import com.wingedsheep.sdk.scripting.conditions.IsNotYourTurn
 import com.wingedsheep.sdk.scripting.conditions.IsYourTurn
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -38,7 +39,9 @@ import kotlinx.serialization.Serializable
 data class GrantFlashToSpellType(
     val filter: GameObjectFilter,
     val controllerOnly: Boolean = false,
-    val nthOfTypePerTurn: Int? = null
+    val nthOfTypePerTurn: Int? = null,
+    /** Match the enchant ability itself, not just a creature that happens to be a legal target. */
+    val enchantFilter: GameObjectFilter? = null
 ) : StaticAbility {
     init {
         require(nthOfTypePerTurn == null || nthOfTypePerTurn >= 1) {
@@ -81,7 +84,10 @@ data class GrantFlashToSpellType(
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newEnchantFilter = enchantFilter?.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newEnchantFilter !== enchantFilter) {
+            copy(filter = newFilter, enchantFilter = newEnchantFilter)
+        } else this
     }
 }
 
@@ -149,8 +155,12 @@ data class GrantCantBeCountered(
  *   different alternative cost never drags these in.
  * @property spellFilter Which spells the grant covers, matched against the card being cast
  *   (default every spell).
+ * @property asEvokeFromHand Offer this as a separate evoke cost on spells cast from hand.
+ *   This leaves any printed evoke ability and its own payment available.
  * @property asThoughFlash A spell cast by paying this cost may be cast as though it had flash
  *   (CR 702.8). Only the granted-cost cast gains the timing; other ways of casting the card don't.
+ * @property payManaValue "pay {X} rather than its mana cost, where X is its mana value" (Kentaro, the
+ *   Smiling Cat): X is fixed per spell instead of chosen, so [cost] must be exactly `"{X}"`.
  */
 @SerialName("GrantAlternativeCastingCost")
 @Serializable
@@ -158,20 +168,46 @@ data class GrantAlternativeCastingCost(
     val cost: String,
     val additionalCosts: List<AdditionalCost> = emptyList(),
     val spellFilter: GameObjectFilter = GameObjectFilter.Any,
-    val asThoughFlash: Boolean = false
+    val asThoughFlash: Boolean = false,
+    val controllerOnly: Boolean = true,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val oncePerTurn: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val duringYourTurnOnly: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val asEvokeFromHand: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val payManaValue: Boolean = false,
 ) : StaticAbility {
+    init {
+        require(!payManaValue || cost == "{X}") { "payManaValue fixes the X of a cost that is exactly {X}, not $cost" }
+    }
+
     override val description: String = buildString {
-        if (spellFilter == GameObjectFilter.Any) {
+        if (asEvokeFromHand) {
+            append("${spellFilter.description} spells you cast from your hand gain evoke $cost as you cast them")
+            return@buildString
+        }
+        if (oncePerTurn) append(if (duringYourTurnOnly) "Once during each of your turns: " else "Once each turn: ")
+        else if (duringYourTurnOnly) append("During your turn: ")
+        if (!controllerOnly && cost == "{0}" && additionalCosts.isEmpty()) {
+            append("Any player may cast ${spellFilter.description} spells without paying their mana costs")
+        } else if (spellFilter == GameObjectFilter.Any) {
             append("You may ${describePayment()} rather than pay the mana cost for spells you cast")
         } else {
             append("You may cast ${spellFilter.description} spells by ${describePayment().replaceFirst("pay ", "paying ")} ")
             append("rather than paying their mana costs")
         }
-        if (asThoughFlash) append(". If you cast a spell this way, you may cast it as though it had flash")
+        if (payManaValue) append(", where X is that spell's mana value")
+        if (asThoughFlash) append(if (controllerOnly) ". If you cast a spell this way, you may cast it as though it had flash" else " and as though they had flash")
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
-        val newCosts = additionalCosts.map { it.applyTextReplacement(replacer) }
+        val newCosts = additionalCosts.applyTextReplacement(replacer)
         val newFilter = spellFilter.applyTextReplacement(replacer)
         return if (newCosts == additionalCosts && newFilter == spellFilter) this
         else copy(additionalCosts = newCosts, spellFilter = newFilter)
@@ -269,7 +305,12 @@ data class GrantMayCastFromLinkedExile(
      * to the card wherever it is cast from. Read by the linked-exile cast enumerator (cost display and
      * affordability) and by the cast handler's payment. Null Summoner.
      */
-    val withAnyManaType: Boolean = false
+    val withAnyManaType: Boolean = false,
+    /** Every player can use this grant on their own turn. */
+    val eachActivePlayer: Boolean = false,
+    val withAnyManaColor: Boolean = false,
+    /** "When they do" — the player using the grant is the triggering player. */
+    val onPlayRider: com.wingedsheep.sdk.scripting.effects.Effect? = null,
 ) : StaticAbility {
     override val description: String = buildString {
         // "pay life equal to its mana value rather than pay its mana cost" — Valgavoth, Terror Eater
@@ -288,8 +329,9 @@ data class GrantMayCastFromLinkedExile(
         // `GameObjectFilter.Any.description` is already the noun ("card"), so naming the filter and
         // then appending "card"/"cards" would read "a card card exiled with this permanent".
         val noun = if (admitsLands) "" else "${filter.description} "
-        if (duringYourTurnOnly) append("During your turn, y") else append("Y")
-        append("ou may $verb ")
+        if (eachActivePlayer) append("During each player's turn, that player may $verb ")
+        else if (duringYourTurnOnly) append("During your turn, you may $verb ")
+        else append("You may $verb ")
         if (oncePerTurn) append("a ")
         append(noun)
         if (maxManaValue != null) append("with mana value less than or equal to ${maxManaValue.description} ")
@@ -301,8 +343,10 @@ data class GrantMayCastFromLinkedExile(
         if (withoutPayingManaCost) append(" without paying its mana cost")
         if (additionalCost != null) append(" by ${additionalCost.description.lowercase()} in addition to paying their other costs")
         if (withAnyManaType) append(", and mana of any type can be spent to cast those spells")
+        if (withAnyManaColor) append(", spending mana as though it were mana of any color")
         if (oncePerTurn) append(". This ability may be used only once each turn")
         append(".")
+        onPlayRider?.let { append(" When they do, ${it.description.replaceFirstChar { c -> c.lowercase() }}.") }
         if (entersWithCounter != null) {
             append(" If you cast a spell this way, that permanent enters with a ${entersWithCounter.printed} counter on it.")
         }
@@ -311,8 +355,11 @@ data class GrantMayCastFromLinkedExile(
         val newFilter = filter.applyTextReplacement(replacer)
         val newAdditional = additionalCost?.applyTextReplacement(replacer)
         val newMaxManaValue = maxManaValue?.applyTextReplacement(replacer)
-        if (newFilter === filter && newAdditional === additionalCost && newMaxManaValue === maxManaValue) return this
-        return copy(filter = newFilter, additionalCost = newAdditional, maxManaValue = newMaxManaValue)
+        val newRider = onPlayRider?.applyTextReplacement(replacer)
+        if (newFilter === filter && newAdditional === additionalCost && newMaxManaValue === maxManaValue &&
+            newRider === onPlayRider
+        ) return this
+        return copy(filter = newFilter, additionalCost = newAdditional, maxManaValue = newMaxManaValue, onPlayRider = newRider)
     }
 }
 
@@ -335,6 +382,9 @@ data class GrantMayCastFromLinkedExile(
  * @property fromZone When set, only spells cast **from** this zone gain the keyword — "Spells you
  *   cast from exile have convoke" (Hoarding Broodlord) → `fromZone = Zone.EXILE`. The zone is the
  *   one the spell left when it was cast (CR 601.2a), not where it is now; null means any zone.
+ * @property fromZoneOtherThan When set, only spells cast from any other zone gain the keyword — "The
+ *   first spell you cast from anywhere other than your hand each turn has demonstrate" (The Twelfth
+ *   Doctor) → `fromZoneOtherThan = Zone.HAND`.
  */
 @SerialName("GrantKeywordToOwnSpells")
 @Serializable
@@ -342,17 +392,32 @@ data class GrantKeywordToOwnSpells(
     val keyword: Keyword,
     val spellFilter: GameObjectFilter = GameObjectFilter.Creature,
     val keywordParameter: Int? = null,
-    val fromZone: Zone? = null
+    val fromZone: Zone? = null,
+    /** Only the first spell each turn that this grant covers (filter and zone alike) gets the keyword. */
+    val firstEachTurn: Boolean = false,
+    /** An explicit cost including colored mana, e.g. replicate {2}{U}. */
+    val keywordCost: ManaCost? = null,
+    /** Which players' spells receive the keyword, relative to the source controller. */
+    val player: Player = Player.You,
+    val fromZoneOtherThan: Zone? = null,
 ) : StaticAbility {
+    init {
+        require(fromZone == null || fromZoneOtherThan == null) { "Name one zone the spells are or aren't cast from" }
+        require(player == Player.You || player == Player.Each || player == Player.EachOpponent)
+        require(keyword != Keyword.RIPPLE || keywordParameter != null) { "Granted ripple needs a keywordParameter" }
+    }
     override val description: String = buildString {
-        append(
-            if (spellFilter == GameObjectFilter.Any) "Spells"
-            else "${spellFilter.description.replaceFirstChar { it.uppercase() }} spells"
-        )
-        append(" you cast")
+        val noun = if (firstEachTurn) "spell" else "spells"
+        val covered = if (spellFilter == GameObjectFilter.Any) noun else "${spellFilter.description} $noun"
+        append(if (firstEachTurn) "The first $covered" else covered.replaceFirstChar { it.uppercase() })
+        if (player == Player.You) append(" you cast")
+        if (player == Player.EachOpponent) append(" your opponents cast")
         fromZone?.let { append(" from ${it.displayName.lowercase()}") }
-        append(" have ${keyword.displayName.lowercase()}")
+        fromZoneOtherThan?.let { append(" from anywhere other than ${it.displayName.lowercase()}") }
+        append(if (firstEachTurn) " each turn has " else " have ")
+        append(keyword.displayName.lowercase())
         keywordParameter?.let { append(" $it") }
+        keywordCost?.let { append(" $it") }
     }
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = spellFilter.applyTextReplacement(replacer)
@@ -540,10 +605,17 @@ data class GrantEmergeToOwnSpells(
 @Serializable
 data class GrantMiracleToCardsInHand(
     val filter: GameObjectFilter,
-    val cost: ManaCost
+    val cost: ManaCost? = null,
+    /** Without a fixed cost, derive the miracle cost from the drawn card's mana cost. */
+    val genericReduction: Int = 0
 ) : StaticAbility {
+    init {
+        require(genericReduction >= 0 && (cost == null || genericReduction == 0))
+    }
+
     override val description: String =
-        "${filter.description.replaceFirstChar { it.uppercase() }} in your hand have miracle $cost"
+        "${filter.description.replaceFirstChar { it.uppercase() }} in your hand have miracle " +
+            (cost?.toString() ?: "for their mana cost reduced by {$genericReduction}")
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
         return if (newFilter !== filter) copy(filter = newFilter) else this
@@ -551,29 +623,38 @@ data class GrantMiracleToCardsInHand(
 }
 
 /**
- * Grants cycling (CR 702.29) to cards in the granter's controller's hand that match [filter].
- * Models oracle text like "Each creature card in your hand has cycling {1}{U}." (Rhet-Tomb Mystic).
+ * Grants a cycling ability (CR 702.29) to the cards matching [filter] in the hands of [players].
+ * Models oracle text like "Each creature card in your hand has cycling {1}{U}." (Rhet-Tomb Mystic)
+ * and "Each Sliver card in each player's hand has slivercycling {3}." (Homing Sliver).
  *
- * Read wherever printed plain [KeywordAbility.Cycling] is read — the cycling enumerator and
- * `CycleCardHandler` both go through `CyclingGrants`, so a granted cycling is paid, discarded,
- * counted and triggers exactly like a printed one. A card that already has cycling keeps it and
- * gains this one beside it — two separate activated abilities — so the player picks
- * which cost to pay. Hand-only by construction: cycling functions only from hand (CR 702.29a).
+ * Read wherever printed [KeywordAbility.Cycling] is read — the cycling enumerator, `CycleCardHandler`
+ * and `TypecycleCardHandler` all go through `CyclingGrants`, so a granted cycling is paid, discarded,
+ * counted and triggers exactly like a printed one. The player whose hand holds the card
+ * activates it. A card that already has cycling keeps it and gains this one beside it — two separate
+ * activated abilities — so the player picks which cost to pay. Hand-only by construction: cycling functions only from hand (CR 702.29a).
  *
- * @property filter Which cards in the controller's hand gain cycling (e.g. creature cards).
- * @property cost The cycling cost the granted ability uses.
+ * @property filter Which cards in those hands gain the ability (e.g. creature cards), read relative to
+ *   the granter's controller.
+ * @property cycling The granted ability, as a card would print it: `KeywordAbility.cycling("{1}{U}")` or
+ *   `KeywordAbility.typecycling("Sliver", "{3}")`.
+ * @property players Whose hands the grant reaches, relative to the granter's controller.
  */
 @SerialName("GrantCyclingToCardsInHand")
 @Serializable
 data class GrantCyclingToCardsInHand(
     val filter: GameObjectFilter,
-    val cost: ManaCost
+    val cycling: KeywordAbility.Cycling,
+    val players: Player = Player.You
 ) : StaticAbility {
     override val description: String =
-        "Each ${filter.description} in your hand has cycling $cost"
+        "Each ${filter.description} in ${players.possessive} hand has " +
+            cycling.description.replaceFirstChar { it.lowercase() }
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newSearch = cycling.searchFilter?.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newSearch !== cycling.searchFilter) {
+            copy(filter = newFilter, cycling = cycling.copy(searchFilter = newSearch))
+        } else this
     }
 }
 
@@ -644,6 +725,28 @@ data class GraveyardCardsHaveDredge(
 }
 
 /**
+ * A rule granted to a player for playing lands and casting spells from graveyards.
+ * [Mode.OTHERS_AS_OWN] broadens the reach of existing permissions, including flashback.
+ * [Mode.PROHIBIT_OWN] overrides even an explicit permission to play a particular card.
+ * Neither changes ownership, the cards available to pay costs or who may activate abilities.
+ *
+ * [MayCastFromGraveyard] supplies a permission of its own. [PlayersCantCastSpells] covers
+ * spells alone and cannot distinguish whose graveyard the card is played from.
+ */
+@Serializable
+@SerialName("GraveyardPlayRule")
+data class GraveyardPlayRule(val mode: Mode) : StaticAbility {
+    @Serializable
+    enum class Mode { OTHERS_AS_OWN, PROHIBIT_OWN }
+
+    override val description: String
+        get() = when (mode) {
+            Mode.OTHERS_AS_OWN -> "You may play cards from other players' graveyards as though they were in your graveyard."
+            Mode.PROHIBIT_OWN -> "You can't play lands or cast spells from your graveyard."
+        }
+}
+
+/**
  * You may cast spells matching [filter] from your graveyard, optionally by paying [lifeCost]
  * life in addition to their other costs. Only during your turn if [duringYourTurnOnly] is true.
  *
@@ -675,11 +778,14 @@ data class GraveyardCardsHaveDredge(
  * [exileCastThisWay] is the third member of the cast-this-way rider family, but it applies to
  * the *instant and sorcery* half rather than the permanent half — see [CastThisWayExile]:
  *  - [CastThisWayExile.INSTEAD_OF_GRAVEYARD]: an instant or sorcery cast from the graveyard under
- *    this grant is exiled instead of being put into its owner's graveyard (Bilbo, Thief in the
+ *    this grant is exiled if it would go to the caster's graveyard (Bilbo, Thief in the
  *    Night — "If an instant or sorcery spell cast this way would be put into your graveyard, exile
  *    it instead"). Unlike the "exile it as it resolves" triggers (Lilah, Goliath Daydreamer), this
  *    is a true replacement on the *would be put into your graveyard* event, so it also catches a
  *    spell that is countered or fizzles — per Bilbo's Adventure ruling.
+ *  - [CastThisWayExile.INSTEAD_OF_ANY_GRAVEYARD]: the spell is exiled if it would go to any
+ *    graveyard, including another player's. Bösium Strip and The Great Work both use this
+ *    replacement despite granting access to different graveyards.
  *  - [CastThisWayExile.ON_ANY_STACK_EXIT]: exiled instead of going *anywhere* else whenever it
  *    would leave the stack — bounced to hand or put into a library too. With
  *    `additionalCost = Costs.additional.DiscardCards(1)` this is a granted jump-start (CR 702.133a:
@@ -691,8 +797,8 @@ data class GraveyardCardsHaveDredge(
  * [fromAnyGraveyard] widens *which graveyards* the permission reaches: by default only the holder's
  * own graveyard, and with it every player's (The Great Work, chapter III — "Until end of turn, you
  * may cast instant and sorcery spells from any graveyard"). A card cast from another player's
- * graveyard is still owned by that player, so it returns to (or, under [exileCastThisWay], is
- * exiled instead of going to) *its owner's* graveyard. Narrow it to opponents' graveyards through
+ * graveyard is still owned by that player and would return to *its owner's* graveyard, so a
+ * replacement naming only "your graveyard" does not apply. Narrow it to opponents' graveyards through
  * [filter]'s ownership predicate rather than with another flag.
  *
  * [additionalCost] is a non-mana cost owed *in addition to* the spell's other costs by a cast this
@@ -729,13 +835,13 @@ data class GraveyardCardsHaveDredge(
  * @property entersWithCounter If set, a permanent cast this way enters with one such counter
  * @property addedSubtypeOnEntry If set, a permanent cast this way gains this subtype on entry
  * @property oncePerTurn If true, this grant authorizes at most one graveyard cast per turn
- * @property exileCastThisWay Whether an instant or sorcery cast this way is exiled instead of going
- *   to its owner's graveyard (whether it resolves, is countered, or fizzles), or instead of going
- *   anywhere else as it leaves the stack
+ * @property exileCastThisWay Which destinations are replaced by exile when an instant or sorcery
+ *   leaves the stack, including when countered or fizzled
  * @property fromAnyGraveyard If true, the permission covers every player's graveyard, not just yours
  * @property additionalCost If set, a non-mana cost a cast under this grant owes on top of its other costs
  * @property playsLands If true, land cards matching [filter] may also be played from the graveyard
  * @property grantedAbilityOnEntry If set, a permanent cast or land played this way gains this ability
+ * @property withAnyManaColor Mana may be spent as any color to cast a spell through this grant.
  */
 @SerialName("MayCastFromGraveyard")
 @Serializable
@@ -748,13 +854,22 @@ data class MayCastFromGraveyard(
     val oncePerTurn: Boolean = false,
     val exileCastThisWay: CastThisWayExile = CastThisWayExile.NONE,
     val fromAnyGraveyard: Boolean = false,
+    /** Only the newest card, even if it does not match the spell filter. */
+    val topOnly: Boolean = false,
     val additionalCost: AdditionalCost? = null,
     val playsLands: Boolean = false,
-    val grantedAbilityOnEntry: TriggeredAbility? = null
+    val grantedAbilityOnEntry: TriggeredAbility? = null,
+    val withAnyManaColor: Boolean = false,
+    /** A permanent played under this permission is exiled if it would leave the battlefield. */
+    val exileOnLeave: Boolean = false,
+    /** Once each for land plays and casts, instead of a shared allowance. */
+    val separateLandAllowance: Boolean = false,
+    /** A permanent cast using this grant enters tapped. */
+    val entersTapped: Boolean = false,
 ) : StaticAbility {
     /** True when this grant carries a cast-this-way entry rider (finality counter / added subtype / granted ability). */
     val hasEntryRider: Boolean
-        get() = entersWithCounter != null || addedSubtypeOnEntry != null || grantedAbilityOnEntry != null
+        get() = entersWithCounter != null || addedSubtypeOnEntry != null || grantedAbilityOnEntry != null || exileOnLeave || entersTapped
 
     override val description: String = buildString {
         when {
@@ -765,11 +880,16 @@ data class MayCastFromGraveyard(
         }
         if (playsLands) append("ou may play a land or cast a ${filter.description} spell from ")
         else append("ou may cast ${filter.description} spells from ")
+        if (topOnly) append("the top of ")
         append(if (fromAnyGraveyard) "any graveyard" else "your graveyard")
         if (lifeCost > 0) append(" by paying $lifeCost life in addition to their other costs")
-        if (additionalCost != null) {
+        if (additionalCost is AdditionalCost.PayLifeEqualToManaValueOfSpell) {
+            append(". Pay life equal to the spell's mana value rather than paying its mana cost")
+        } else if (additionalCost != null) {
             append(" by ${additionalCost.description.replaceFirstChar { it.lowercase() }} in addition to paying their other costs")
         }
+        if (entersTapped) append(". Permanents cast this way enter tapped")
+        if (withAnyManaColor) append(". You may spend mana as though it were mana of any color to cast those spells")
         if (entersWithCounter != null || addedSubtypeOnEntry != null) {
             append(". If you do, it enters")
             if (entersWithCounter != null) append(" with a ${entersWithCounter.printed} counter on it")
@@ -781,9 +901,9 @@ data class MayCastFromGraveyard(
         }
         when (exileCastThisWay) {
             CastThisWayExile.NONE -> {}
-            CastThisWayExile.INSTEAD_OF_GRAVEYARD -> {
+            CastThisWayExile.INSTEAD_OF_GRAVEYARD, CastThisWayExile.INSTEAD_OF_ANY_GRAVEYARD -> {
                 append(". If an instant or sorcery spell cast this way would be put into ")
-                append(if (fromAnyGraveyard) "a graveyard" else "your graveyard")
+                append(if (exileCastThisWay == CastThisWayExile.INSTEAD_OF_ANY_GRAVEYARD) "a graveyard" else "your graveyard")
                 append(", exile it instead")
             }
             CastThisWayExile.ON_ANY_STACK_EXIT ->
@@ -793,7 +913,12 @@ data class MayCastFromGraveyard(
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
         val newCost = additionalCost?.applyTextReplacement(replacer)
-        return if (newFilter !== filter || newCost != additionalCost) copy(filter = newFilter, additionalCost = newCost) else this
+        val newAddedSubtypeOnEntry = addedSubtypeOnEntry?.let(replacer::replaceCreatureType)
+        val newGrantedAbilityOnEntry = grantedAbilityOnEntry?.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newCost != additionalCost ||
+            newAddedSubtypeOnEntry != addedSubtypeOnEntry || newGrantedAbilityOnEntry !== grantedAbilityOnEntry)
+            copy(filter = newFilter, additionalCost = newCost, addedSubtypeOnEntry = newAddedSubtypeOnEntry,
+                grantedAbilityOnEntry = newGrantedAbilityOnEntry) else this
     }
 }
 
@@ -815,7 +940,10 @@ enum class CastThisWayExile {
      * graveyard-cast clause of flashback (CR 702.34a), aftermath (CR 702.127a) and jump-start
      * (CR 702.133a), so a bounce to hand or a put-into-library is exiled too.
      */
-    ON_ANY_STACK_EXIT
+    ON_ANY_STACK_EXIT,
+
+    /** "If it would be put into a graveyard, exile it instead" (Bösium Strip, The Great Work). */
+    INSTEAD_OF_ANY_GRAVEYARD
 }
 
 /**
@@ -946,7 +1074,9 @@ data class GraveyardCardsHaveEscape(
     }
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newAdditionalCost !== additionalCost)
+            copy(filter = newFilter, additionalCost = newAdditionalCost) else this
     }
 }
 
@@ -1253,6 +1383,8 @@ data class MayCastWithoutPayingManaCost(
  * @property affected Who is forbidden, relative to the source's controller.
  * @property spellFilter Which spells are forbidden (matched against the card being cast).
  * @property condition Optional timing/state gate, evaluated in the controller's context; null = always.
+ *   [Player.Candidate] in it is the player casting: "each opponent who attacked you this turn can't
+ *   cast spells" is `PlayerAttackedPlayer(attacker = Player.Candidate)` (Sandswirl Wanderglyph).
  * @property conditionFromCaster When true, [condition] is evaluated in the *casting player's*
  *   context instead, so `IsYourTurn` reads "during their own turn".
  * @property fromZones The **where** axis — the zones a forbidden spell is cast *from*, read off
@@ -1282,6 +1414,13 @@ data class MayCastWithoutPayingManaCost(
  *    in any zone, so it reads the same from hand, graveyard or exile). Defaults to every land;
  *    City in a Bottle narrows it to `originallyPrintedInSet("ARN")`.
  *  - **when** — [condition], evaluated in the controller's context; `null` = always.
+ *    [conditionFromCaster] moves it to the seat of the player trying to play the land, as on
+ *    [PlayersCantCastSpells], for a lock whose gate is relative to each restricted player: Ward of
+ *    Bones's "Each opponent who controls more lands than you can't play lands" =
+ *    `PlayersCantPlayLands(Player.EachOpponent, condition = CompareAmounts(battlefield(You, Land).count(),
+ *    GT, battlefield(ControllerOfSource, Land).count()), conditionFromCaster = true)` — "you" is the
+ *    would-be player, `Player.ControllerOfSource` is Ward's controller, and each opponent is
+ *    tested on their own count.
  *
  * A filtered lock (`landFilter != Any`) never suppresses the land drop wholesale — it is applied
  * per candidate card during enumeration, so the unaffected lands in a hand stay playable.
@@ -1380,7 +1519,11 @@ internal fun zonePhrase(zones: Set<Zone>, conjunction: String = "or"): String =
 data class PlayersCantPlayLands(
     val affected: Player = Player.Each,
     val condition: Condition? = null,
-    val landFilter: GameObjectFilter = GameObjectFilter.Any
+    val landFilter: GameObjectFilter = GameObjectFilter.Any,
+    /** When true, [condition] is evaluated in the context of the player playing the land, not the controller's. */
+    val conditionFromCaster: Boolean = false,
+    /** An affected player may sacrifice a permanent to ignore this source's play restrictions for the turn. */
+    val maySacrificeToIgnore: Boolean = false
 ) : StaticAbility {
     override val description: String = buildString {
         val lands = if (landFilter == GameObjectFilter.Any) "lands" else "${landFilter.description} lands"
@@ -1391,6 +1534,7 @@ data class PlayersCantPlayLands(
             else -> append("${affected.description.replaceFirstChar { it.uppercase() }} can't play $lands")
         }
         condition?.let { append(" ${it.description}") }
+        if (maySacrificeToIgnore) append(". An affected player may sacrifice a permanent to ignore this effect until end of turn")
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
@@ -1739,7 +1883,8 @@ data class PlayersCantCastSpells(
  *
  * @property affected Who is forbidden, relative to the source's controller.
  * @property permanentFilter Which permanents' abilities are forbidden (matched against the source).
- * @property condition Optional timing/state gate, evaluated in the controller's context; null = always.
+ * @property condition Optional timing/state gate, evaluated in the controller's context unless
+ *   [conditionFromActivator] is set; null = always.
  * @property abilities Which kinds of activated ability are forbidden.
  * @property anyZone When true, abilities of cards outside the battlefield are forbidden too.
  */
@@ -1750,10 +1895,12 @@ data class PlayersCantActivateAbilities(
     val permanentFilter: GameObjectFilter = GameObjectFilter.Any,
     val condition: Condition? = null,
     val abilities: ActivatedAbilityScope = ActivatedAbilityScope.ALL,
-    val anyZone: Boolean = false
+    val anyZone: Boolean = false,
+    /** Evaluate the condition from the activating player's seat, as on City of Solitude. */
+    val conditionFromActivator: Boolean = false
 ) : StaticAbility {
     override val description: String = buildString {
-        when (condition) {
+        if (!conditionFromActivator) when (condition) {
             is IsYourTurn -> append("During your turn, ")
             is IsNotYourTurn -> append("During your opponents' turns, ")
             else -> {}
@@ -1771,7 +1918,9 @@ data class PlayersCantActivateAbilities(
             }
         )
         when (condition) {
-            is IsYourTurn, is IsNotYourTurn, null -> {}
+            is IsYourTurn -> if (conditionFromActivator) append(" during their own turns")
+            is IsNotYourTurn -> if (conditionFromActivator) append(" except during their own turns")
+            null -> {}
             else -> append(" ${condition.description}")
         }
     }
@@ -1937,5 +2086,26 @@ data class ExtraOnceOnlyActivations(
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newCondition = condition?.applyTextReplacement(replacer)
         return if (newCondition === condition) this else copy(condition = newCondition)
+    }
+}
+
+/** A granted permission to have another player contribute generic mana to a spell. */
+@Serializable
+@SerialName("GrantAssist")
+data class GrantAssist(
+    val firstSpellOnly: Boolean = false,
+    val duringYourTurnOnly: Boolean = false,
+    val whenAssisted: com.wingedsheep.sdk.scripting.effects.Effect? = null,
+) : StaticAbility {
+    override val description: String = buildString {
+        append(if (firstSpellOnly) "The first spell you cast" else "Spells you cast")
+        if (duringYourTurnOnly) append(" during each of your turns")
+        append(if (firstSpellOnly) " has assist" else " have assist")
+        if (whenAssisted != null) append(". When another player helps pay, ${whenAssisted.description}")
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newReward = whenAssisted?.applyTextReplacement(replacer)
+        return if (newReward === whenAssisted) this else copy(whenAssisted = newReward)
     }
 }

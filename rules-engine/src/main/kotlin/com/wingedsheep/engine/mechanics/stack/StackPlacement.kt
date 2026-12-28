@@ -1,10 +1,12 @@
 package com.wingedsheep.engine.mechanics.stack
 
+import com.wingedsheep.engine.handlers.actions.ability.extractManaCost
 import com.wingedsheep.sdk.scripting.AbilityTriggerCause
 import com.wingedsheep.engine.mechanics.ManaValues
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.LinkedTargetPlayers
 import com.wingedsheep.engine.state.components.battlefield.TargetedByControllerThisTurnComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.CopyOfComponent
@@ -19,8 +21,9 @@ import com.wingedsheep.sdk.scripting.OnceOnlyAbilityKind
 /**
  * Puts the non-cast stack objects on the stack — a copy of a spell (CR 707.10), a triggered
  * ability, an activated ability — and owns the "becomes the target" announcement every stack
- * object makes as it goes on the stack (CR 601.2c / 602.2b), including crime detection and the
- * Valiant "first time each turn" tracking.
+ * object makes as it goes on the stack (CR 601.2c / 602.2b) and again for each new target a later
+ * change of targets gives it (`StackRetargeting`), with the Valiant "first time each turn"
+ * tracking. Crimes are detected only as the object goes on the stack.
  */
 internal object StackPlacement {
     /**
@@ -47,12 +50,12 @@ internal object StackPlacement {
         }
 
         var newState = stateWithId.withEntity(abilityId, container)
-        newState = newState.pushToStack(abilityId)
+        newState = LinkedTargetPlayers.record(newState.pushToStack(abilityId), abilityId)
             .copy(priorityPassedBy = emptySet())
 
-        // The only ability a face-down permanent can put on the stack is the ward its face-down
-        // mode grants (CR 702.168a disguise / 701.58a cloak), and reporting `ability.sourceName`
-        // for it announced exactly which card had just refused to be targeted.
+        // A face-down permanent can put the ward its face-down mode grants (CR 702.168a disguise /
+        // 701.58a cloak) or an ability it was given on the stack, and reporting
+        // `ability.sourceName` for it would announce which card it is.
         val sourceDisplayName = nameVisibleToAll(state, ability.sourceId, ability.sourceName)
 
         val events = mutableListOf<GameEvent>(
@@ -114,9 +117,11 @@ internal object StackPlacement {
         copyTotal: Int? = null,
         controllerId: EntityId? = null,
         exceptions: com.wingedsheep.sdk.scripting.effects.CopyExceptions = com.wingedsheep.sdk.scripting.effects.CopyExceptions.None,
-        retainedTargetIndices: Set<Int>? = null
+        retainedTargetIndices: Set<Int>? = null,
+        // A copy trigger can name an earlier cast of a card that has already been cast again.
+        originalSpell: ComponentContainer? = null
     ): ExecutionResult {
-        val sourceContainer = state.spellOrLastKnown(sourceSpellId)
+        val sourceContainer = originalSpell ?: state.spellOrLastKnown(sourceSpellId)
             ?: return ExecutionResult.error(state, "Source spell not found: $sourceSpellId")
         // CR 707.10: a spell that can't be copied yields no copy. Succeed without change.
         if (sourceContainer.has<com.wingedsheep.engine.state.components.identity.CantBeCopiedComponent>()) {
@@ -168,6 +173,7 @@ internal object StackPlacement {
         val copiedSpellComp = sourceSpell.copy(
             casterId = copyController,
             castFromZone = null,
+            originalCasterId = null,
             castOrdinalThisTurn = null,
             // A granted offspring (Zinnia) came from an effect on spells *cast*, not from the
             // copiable values (CR 707.2), so the uncast copy has no offspring to have paid.
@@ -177,6 +183,10 @@ internal object StackPlacement {
             // Counters owed to the original aren't copied either (CR 707.2) — neither a cast
             // trigger's nor Chorus of the Conclave's bought ones: a copy isn't cast (CR 707.10).
             additionalEntryCounters = emptyList(),
+            // "Target spell can't be countered" acted on the original object, not on its copiable
+            // values (CR 707.2): the copy is counterable.
+            grantedCantBeCountered = false,
+            castKeywordGrants = emptySet(),
             // "As you cast this spell" captures (CR 601.2i) describe the cast, and a copy wasn't
             // cast (CR 707.10): the DTK Dragon-bonus ruling — "the copy wasn't cast, so whether you
             // controlled a Dragon won't matter" — so a copy reads them as absent (0). The one
@@ -225,7 +235,7 @@ internal object StackPlacement {
             }
         )
 
-        var container = com.wingedsheep.engine.handlers.effects.copy.CopyExceptionApplier.withNumericKeywords(
+        var container = com.wingedsheep.engine.handlers.effects.copy.CopyExceptionApplier.withKeywordComponents(
             ComponentContainer.of(copiedCardComp, copiedSpellComp), sourceContainer, exceptions
         )
         if (effectiveTargets.isNotEmpty()) {
@@ -243,6 +253,8 @@ internal object StackPlacement {
                 is ChosenTarget.Card -> target.cardId
             } }
             container = container.with(captured.copy(
+                requiredControllers = captured.requiredControllers.filterKeys { it !in ids } +
+                    sourceTargets?.requiredControllers.orEmpty().filterKeys { it in ids },
                 targetEntryStamps = captured.targetEntryStamps.filterKeys { it !in ids } + sourceTargets?.targetEntryStamps.orEmpty().filterKeys { it in ids },
                 targetObjectRefs = captured.targetObjectRefs.filterKeys { it !in ids } + sourceTargets?.targetObjectRefs.orEmpty().filterKeys { it in ids }
             ))
@@ -309,6 +321,7 @@ internal object StackPlacement {
         loyaltyCountersRemoved: Int = 0,
         sourceLastKnown: com.wingedsheep.engine.state.components.stack.EntitySnapshot? = null,
         sourceZone: com.wingedsheep.sdk.core.Zone? = null,
+        selfGrantsAsTargeted: Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>? = null,
     ): ExecutionResult {
         val (abilityId, stateWithId) = state.newEntity()
 
@@ -342,9 +355,12 @@ internal object StackPlacement {
                     costsTap = costsTap,
                     isManaAbility = false,
                     onceOnlyKind = onceOnlyKind,
+                    hasXInCost = ability.activatedAbility?.cost?.extractManaCost()?.hasX == true,
+                    lifePaid = ability.lifePaid,
                     isLoyalty = isLoyalty,
                     loyaltyCountersRemoved = loyaltyCountersRemoved,
                     keyword = ability.activatedAbility?.keyword,
+                    spentManaSubtypes = ability.manaSpent.provenance.spentSubtypes,
                     sourceLastKnown = sourceLastKnown,
                     sourceZone = sourceZone,
                 )
@@ -364,7 +380,8 @@ internal object StackPlacement {
         // Use abilityId (the entity on the stack) as source so ward can counter it
         for (target in targets.distinct()) {
             newState = emitBecomesTarget(
-                newState, target, abilityId, ability.controllerId, events, sourceIsSpell = false
+                newState, target, abilityId, ability.controllerId, events, sourceIsSpell = false,
+                selfGrantsAsTargeted = selfGrantsAsTargeted,
             )
         }
 
@@ -404,6 +421,9 @@ internal object StackPlacement {
      *
      * [sourceIsSpell] is required rather than defaulted so every call site has to state whether a
      * spell or an ability did the targeting — `spellsOnly` / `abilitiesOnly` read nothing else.
+     *
+     * [selfGrantsAsTargeted] is [BecomesTargetEvent.selfGrantsAtEvent], for a spell or ability whose
+     * costs were paid since its targets were chosen.
      */
     fun emitBecomesTarget(
         state: GameState,
@@ -411,7 +431,8 @@ internal object StackPlacement {
         sourceEntityId: EntityId,
         controllerId: EntityId,
         events: MutableList<GameEvent>,
-        sourceIsSpell: Boolean
+        sourceIsSpell: Boolean,
+        selfGrantsAsTargeted: Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>? = null,
     ): GameState {
         val isSpell = target is ChosenTarget.Spell
         val isPlayer = target is ChosenTarget.Player
@@ -439,7 +460,8 @@ internal object StackPlacement {
                 firstTimeThisTurn = firstTimeByAnyone,
                 targetIsSpell = isSpell,
                 sourceIsSpell = sourceIsSpell,
-                targetIsPlayer = isPlayer
+                targetIsPlayer = isPlayer,
+                selfGrantsAtEvent = selfGrantsAsTargeted,
             )
         )
         return if (isSpell) state else markTargetedByController(state, targetEntityId, controllerId)

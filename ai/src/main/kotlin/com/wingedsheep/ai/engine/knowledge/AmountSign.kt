@@ -1,8 +1,16 @@
 package com.wingedsheep.ai.engine.knowledge
 
+import com.wingedsheep.sdk.dsl.DynamicAmounts
+import com.wingedsheep.sdk.scripting.Duration
+import com.wingedsheep.sdk.scripting.effects.CompositeEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
+import com.wingedsheep.sdk.scripting.effects.ForEachEffect
+import com.wingedsheep.sdk.scripting.effects.IterationSpace
+import com.wingedsheep.sdk.scripting.effects.ModifyStatsEffect
 import com.wingedsheep.sdk.scripting.effects.PayCountersEffect
 import com.wingedsheep.sdk.scripting.effects.StoreNumberEffect
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.sdk.scripting.values.Aggregation
 import com.wingedsheep.sdk.scripting.values.ContextPropertyKey
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 
@@ -45,7 +53,8 @@ internal enum class AmountSign {
             is DynamicAmount.Fixed -> ofInt(amount.amount)
 
             is DynamicAmount.Add -> sum(of(amount.left), of(amount.right))
-            is DynamicAmount.Subtract -> sum(of(amount.left), of(amount.right).flipped())
+            is DynamicAmount.Subtract ->
+                if (isCountOfOthers(amount)) GAIN else sum(of(amount.left), of(amount.right).flipped())
             is DynamicAmount.Multiply -> when {
                 amount.multiplier == 0 -> ZERO
                 amount.multiplier > 0 -> of(amount.amount)
@@ -61,10 +70,6 @@ internal enum class AmountSign {
                 }
             }
             is DynamicAmount.Power -> GAIN
-            is DynamicAmount.IfPositive -> when (of(amount.amount)) {
-                ZERO, LOSS -> ZERO
-                GAIN, UNKNOWN -> GAIN
-            }
             // "The difference between its power and toughness" is max(a - b, b - a): whichever
             // operand is larger, one side is never negative (Doran, Besieged by Time).
             is DynamicAmount.Max -> if (isAbsoluteDifference(amount)) GAIN else max(of(amount.left), of(amount.right))
@@ -79,13 +84,15 @@ internal enum class AmountSign {
             // makes it -X/-0), a corner too rare to give up reading every doubler as a pump. Inside a sum the operand is still a raw value, so
             // "X minus its power" stays unknown through [sum].
             // The same floor holds for an aggregate: a total power, a greatest toughness.
-            is DynamicAmount.EntityProperty, is DynamicAmount.AggregateBattlefield,
-            is DynamicAmount.AggregateZone -> GAIN
+            is DynamicAmount.EntityProperty, is DynamicAmount.Aggregate -> GAIN
             // A life total is read as-is, not floored by an effect: it can be at or below zero
             // before state-based actions.
-            is DynamicAmount.YourLifeTotal, is DynamicAmount.LifeTotal -> UNKNOWN
-            // Opaque at analysis time: a pipeline variable could be anything.
-            is DynamicAmount.VariableReference -> UNKNOWN
+            is DynamicAmount.LifeTotal -> UNKNOWN
+            // How many cards a pipeline step picked or moved ("-1/-1 for each black card revealed this
+            // way", Nightshade Assassin) is a count. Any other pipeline variable is opaque at
+            // analysis time: it could be anything.
+            is DynamicAmount.VariableReference ->
+                if (amount.variableName.endsWith(COLLECTION_COUNT_SUFFIX)) GAIN else UNKNOWN
             // A trigger-context value is a magnitude of the event — life gained, damage dealt, a
             // die result, counters placed — so "+X/+X where X is the life you gained" (Hurska
             // Sweet-Tooth) is a pump. See [contextSign].
@@ -96,16 +103,17 @@ internal enum class AmountSign {
             // Counts, mana values, mana spent, X: none of them can go below zero.
             is DynamicAmount.Speed, is DynamicAmount.DungeonsCompleted, is DynamicAmount.PlayerCounterCount, is DynamicAmount.CardsCycledThisGame,
             is DynamicAmount.SpellsCastThisGame, is DynamicAmount.ExtraTurnsBegunThisGame,
-            is DynamicAmount.StartingLifeTotal, is DynamicAmount.UnspentMana, is DynamicAmount.XValue,
+            is DynamicAmount.DraftCount, is DynamicAmount.StartingDeckSize, is DynamicAmount.StartingLifeTotal, is DynamicAmount.UnspentMana, is DynamicAmount.XValue,
             is DynamicAmount.LastKnownSourceCounters, is DynamicAmount.LastKnownDamageDealtToSource,
             is DynamicAmount.CastX, is DynamicAmount.CastChoice, is DynamicAmount.TotalManaSpent,
             is DynamicAmount.ManaSpentOnX, is DynamicAmount.ManaSpentFromSubtype, is DynamicAmount.ManaOfColorSpent,
-            is DynamicAmount.SnowManaSpent, is DynamicAmount.DistinctColorsManaSpent, is DynamicAmount.DevotionTo, is DynamicAmount.CommanderColorIdentityCount,
+            is DynamicAmount.SnowManaSpent, is DynamicAmount.DistinctColorsManaSpent, is DynamicAmount.DevotionTo, is DynamicAmount.CommanderMaxManaValue, is DynamicAmount.CommanderCastCount,
+            is DynamicAmount.CommanderColorIdentityCount,
             is DynamicAmount.StoredCardManaValue, is DynamicAmount.DistinctEntitiesInCollections,
             is DynamicAmount.DistinctCardTypesInCollections, is DynamicAmount.DistinctNamesInCollections,
-            is DynamicAmount.ManaValueSumOfCollection,
+            is DynamicAmount.SumOfCollection, is DynamicAmount.TallyInCollection,
             is DynamicAmount.PlayerCount, is DynamicAmount.CountPlayersWith, is DynamicAmount.GraveyardRelativeCount,
-            is DynamicAmount.Count, is DynamicAmount.UnlockedDoors, is DynamicAmount.StationCharge,
+            is DynamicAmount.UnlockedDoors, is DynamicAmount.StationCharge,
             is DynamicAmount.TurnTracking, is DynamicAmount.DamageSourcesThisTurn,
             is DynamicAmount.PermanentsSacrificedThisTurn,
             is DynamicAmount.SpellsCastThisTurn, is DynamicAmount.SpellsCastLastTurn,
@@ -118,6 +126,18 @@ internal enum class AmountSign {
             is DynamicAmount.LargestSharedCreatureTypeCount -> GAIN
             is DynamicAmount.PartySize -> GAIN
         }
+
+        /** What the pipeline names the size of a collection: `<collection>_count`. */
+        private const val COLLECTION_COUNT_SUFFIX = "_count"
+
+        /**
+         * "For each other attacking creature" (Hit // Run's Run, Goblin Piledriver): a count of permanents
+         * less one is how a card leaves out the creature it is on, which is in that count itself, so it
+         * never goes below zero.
+         */
+        private fun isCountOfOthers(amount: DynamicAmount.Subtract): Boolean =
+            amount.right == DynamicAmount.Fixed(1) &&
+                (amount.left as? DynamicAmount.AggregateBattlefield)?.aggregation == Aggregation.COUNT
 
         private fun isAbsoluteDifference(amount: DynamicAmount.Max): Boolean {
             val left = amount.left as? DynamicAmount.Subtract ?: return false
@@ -132,6 +152,8 @@ internal enum class AmountSign {
          * key that could be negative has to say so here.
          */
         private fun contextSign(key: ContextPropertyKey): AmountSign = when (key) {
+            ContextPropertyKey.TRIGGERING_ATTACKERS_TOTAL_POWER -> UNKNOWN
+            ContextPropertyKey.MAX_NOTED_EXILE_MANA_VALUE,
             ContextPropertyKey.TRIGGER_DIE_RESULT, ContextPropertyKey.TRIGGER_HIGHEST_DIE_RESULT,
             ContextPropertyKey.TRIGGER_DAMAGE_AMOUNT, ContextPropertyKey.TRIGGER_RECIPIENT_TOUGHNESS,
             ContextPropertyKey.PREVENTED_DAMAGE_AMOUNT, ContextPropertyKey.WOULD_BE_DAMAGE_AMOUNT,
@@ -139,6 +161,8 @@ internal enum class AmountSign {
             ContextPropertyKey.TRIGGER_LIFE_LOST, ContextPropertyKey.ADDITIONAL_COST_EXILED_COUNT,
             ContextPropertyKey.TAPPED_AS_COST_COUNT,
             ContextPropertyKey.DISCARDED_AS_COST_TOTAL_MANA_VALUE, ContextPropertyKey.TARGET_COUNT,
+            ContextPropertyKey.TRIGGERING_SPELL_TARGET_COUNT,
+            ContextPropertyKey.TRIGGERING_SPELL_PERMANENT_OR_PLAYER_TARGET_COUNT,
             ContextPropertyKey.TARGETS_TOTAL_MANA_VALUE, ContextPropertyKey.LAST_KNOWN_PLUS_ONE_COUNTER_COUNT,
             ContextPropertyKey.TRIGGER_COUNTERS_PLACED_AMOUNT, ContextPropertyKey.TRIGGER_COUNTERS_REMOVED_AMOUNT,
             ContextPropertyKey.LAST_KNOWN_TOTAL_COUNTER_COUNT, ContextPropertyKey.LINKED_EXILE_CARD_COUNT,
@@ -148,7 +172,9 @@ internal enum class AmountSign {
             ContextPropertyKey.TIMES_TRIGGERING_SPELL_WAS_KICKED,
             ContextPropertyKey.TRIGGER_SCRY_COUNT, ContextPropertyKey.TRIGGER_SCRY_BOTTOM_COUNT,
             ContextPropertyKey.TRIGGER_EXCESS_DAMAGE_AMOUNT, ContextPropertyKey.TRIGGER_DISCOVER_VALUE,
-            ContextPropertyKey.DIED_BATCH_TOTAL_POWER, ContextPropertyKey.TRIGGER_DISCARD_COUNT,
+            ContextPropertyKey.DIED_BATCH_TOTAL_POWER, ContextPropertyKey.LINKED_EXILE_TOTAL_POWER,
+            ContextPropertyKey.TRIGGER_DISCARD_COUNT,
+            ContextPropertyKey.GREATEST_POWER_SACRIFICED_THIS_WAY,
             ContextPropertyKey.TRIGGER_MANA_PRODUCED -> GAIN
         }
 
@@ -168,6 +194,7 @@ internal enum class AmountSign {
         /** max(a, b): one non-negative side is enough to make the whole non-negative. */
         private fun max(a: AmountSign, b: AmountSign): AmountSign = when {
             a == GAIN || b == GAIN -> GAIN
+            a == ZERO && b == UNKNOWN || b == ZERO && a == UNKNOWN -> GAIN
             a == UNKNOWN || b == UNKNOWN -> UNKNOWN
             a == ZERO || b == ZERO -> ZERO
             else -> LOSS
@@ -200,6 +227,24 @@ internal fun statsSign(power: DynamicAmount, toughness: DynamicAmount): AmountSi
 }
 
 /**
+ * A team pump that freezes one bonus before visiting the team (Rabble-Rouser, Tyvar).
+ * Substitute the number for the readers only. Resolution must still measure it just once.
+ */
+internal fun storedGroupPump(effect: Effect): ForEachEffect? {
+    val steps = (effect as? CompositeEffect)?.effects ?: return null
+    if (steps.size != 2 || steps.first() !is StoreNumberEffect) return null
+    val each = steps.last() as? ForEachEffect ?: return null
+    if (each.space !is IterationSpace.Group) return null
+    val boost = each.body as? ModifyStatsEffect ?: return null
+    if (boost.duration != Duration.EndOfTurn || boost.target != EffectTarget.IterationEntity) return null
+    val stored = storedAmounts(effect)
+    val power = resolveStored(boost.powerModifier, stored)
+    val toughness = resolveStored(boost.toughnessModifier, stored)
+    if (statsSign(power, toughness) != AmountSign.GAIN) return null
+    return each.copy(body = boost.copy(powerModifier = power, toughnessModifier = toughness))
+}
+
+/**
  * The numbers [effect]'s pipeline stores for a later step to read back, by variable name: a
  * [StoreNumberEffect]'s own amount, and for "you may pay any amount of {E}" ([PayCountersEffect],
  * Die Young, Galvanic Discharge) the payer's counters of that kind — what was paid lies between
@@ -225,13 +270,12 @@ internal fun resolveStored(amount: DynamicAmount, stored: Map<String, DynamicAmo
     return when (amount) {
         is DynamicAmount.VariableReference -> stored[amount.variableName] ?: amount
         is DynamicAmount.Multiply -> r(amount.amount).let { if (it === amount.amount) amount else amount.copy(amount = it) }
-        is DynamicAmount.IfPositive -> r(amount.amount).let { if (it === amount.amount) amount else amount.copy(amount = it) }
         is DynamicAmount.Add -> pair(amount.left, amount.right, ::r) { l, rt -> amount.copy(left = l, right = rt) } ?: amount
         // A number stored before a step, less the same number read after it, measures what the step
         // took: "for each counter removed this way" (Hex Parasite). Read as how far it
         // fell, which is never below zero: no card prints this shape for a number that can rise.
         is DynamicAmount.Subtract ->
-            if ((amount.left as? DynamicAmount.VariableReference)?.let { stored[it.variableName] } == amount.right) DynamicAmount.IfPositive(amount)
+            if ((amount.left as? DynamicAmount.VariableReference)?.let { stored[it.variableName] } == amount.right) DynamicAmounts.nonNegative(amount)
             else pair(amount.left, amount.right, ::r) { l, rt -> amount.copy(left = l, right = rt) } ?: amount
         is DynamicAmount.Max -> pair(amount.left, amount.right, ::r) { l, rt -> amount.copy(left = l, right = rt) } ?: amount
         is DynamicAmount.Min -> pair(amount.left, amount.right, ::r) { l, rt -> amount.copy(left = l, right = rt) } ?: amount

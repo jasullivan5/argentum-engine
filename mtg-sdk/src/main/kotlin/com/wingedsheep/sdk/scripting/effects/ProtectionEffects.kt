@@ -1,5 +1,6 @@
 package com.wingedsheep.sdk.scripting.effects
 
+import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.ProtectionScope
@@ -34,15 +35,37 @@ data class ChooseColorThenEffect(
      * choice, so at least one color is always picked). The whole set reaches [then] as
      * `EffectContext.chosenColors`; `chosenColor` carries one of them for single-color atoms.
      */
-    val maxColors: Int = 1
+    val maxColors: Int = 1,
+    /**
+     * Who picks the color. [Chooser.Controller] (the default) is the ordinary "of your choice";
+     * [Chooser.ControllerOfTarget] is "of its controller's choice" (Pale Wayfarer: "Target creature
+     * gains protection from the color of its controller's choice") — the target creature's
+     * controller decides, which may be an opponent of the ability's controller. Any [Chooser] works; the engine resolves it the way every
+     * chooser-carrying effect does ([Chooser.Opponent] asks the controller which opponent decides
+     * in multiplayer).
+     */
+    val chooser: Chooser = Chooser.Controller
 ) : Effect {
     init {
         require(maxColors >= 1) { "ChooseColorThenEffect.maxColors must be at least 1" }
     }
 
-    override val description: String =
-        if (maxColors > 1) "Choose one or more colors. ${then.description}"
-        else "Choose a color. ${then.description}"
+    override val description: String = buildString {
+        append(
+            when (chooser) {
+                Chooser.Controller -> "Choose"
+                Chooser.ControllerOfTarget -> "Its controller chooses"
+                Chooser.Opponent -> "An opponent chooses"
+                Chooser.TargetPlayer -> "Target player chooses"
+                Chooser.SourceController -> "Its source's controller chooses"
+                Chooser.DefendingPlayer -> "Defending player chooses"
+                Chooser.TriggeringPlayer -> "That player chooses"
+                else -> "A player chooses"
+            }
+        )
+        append(if (maxColors > 1) " one or more colors. " else " a color. ")
+        append(then.description)
+    }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newThen = then.applyTextReplacement(replacer)
@@ -161,7 +184,10 @@ data class GrantProtectionFromColorlessOrChosenColorEffect(
  * [scope] is any [ProtectionScope] — `Everything` (The One Ring), a single color,
  * `EachOpponent`, etc. Multiple grants stack (each appends to the player's scope list).
  *
- * @property target The player to protect (defaults to the controller).
+ * With [fromPlayer] the quality is a player instead of [scope], and [target] may also be a permanent,
+ * which then gains the protection as an ability (Guardian Archon, Eon Frolicker).
+ *
+ * @property target Who or what to protect (defaults to the controller).
  * @property scope The quality protected from.
  * @property duration How long the protection lasts; `UntilYourNextTurn` for The One Ring.
  */
@@ -170,30 +196,57 @@ data class GrantProtectionFromColorlessOrChosenColorEffect(
 data class GrantPlayerProtectionEffect(
     val target: EffectTarget = EffectTarget.Controller,
     val scope: ProtectionScope = ProtectionScope.Everything,
-    val duration: Duration = Duration.UntilYourNextTurn
+    val duration: Duration = Duration.UntilYourNextTurn,
+    val fromPlayer: EffectTarget? = null,
 ) : Effect {
     init {
+        require(fromPlayer == null || scope == ProtectionScope.Everything)
         // A one-shot grant has no permanent whose entry choice it could read.
         require(scope !is ProtectionScope.ChosenCardType) { "GrantPlayerProtection can't take a chosen card type" }
         require(scope !is ProtectionScope.ChosenSubtype) { "GrantPlayerProtection can't take a chosen subtype" }
         require(scope !is ProtectionScope.ChosenCardName) { "GrantPlayerProtection can't take a chosen card name" }
+        require(scope.protectsPlayers()) { "A player can't have protection from $scope" }
     }
 
     override val description: String = buildString {
-        append("${target.description} gains protection from ")
-        append(scope.protectionDescription())
+        append(target.description)
+        append(if (target == EffectTarget.Controller) " gain protection from " else " gains protection from ")
+        append(fromPlayer?.description ?: scope.protectionDescription())
         if (duration.description.isNotEmpty()) append(" ${duration.description}")
     }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newScope = scope.applyTextReplacement(replacer)
+        return if (newScope !== scope) copy(scope = newScope) else this
+    }
+}
+
+/**
+ * Whether player protection can be from this quality. Protection asks about the *source* object, and
+ * an ability kind isn't a quality of one, so the engine has no reading of it for a player. Nor does
+ * it read "spells of a card type" there: only a permanent's one-shot grant carries that.
+ */
+fun ProtectionScope.protectsPlayers(): Boolean = when (this) {
+    ProtectionScope.ActivatedAbilities, ProtectionScope.TriggeredAbilities -> false
+    is ProtectionScope.CardType -> !spellsOnly
+    is ProtectionScope.Color, is ProtectionScope.Colors, is ProtectionScope.NonColor,
+    ProtectionScope.Multicolored, ProtectionScope.Monocolored,
+    is ProtectionScope.ChosenCardType, is ProtectionScope.ChosenSubtype, is ProtectionScope.ChosenCardName,
+    is ProtectionScope.Subtype, is ProtectionScope.Supertype,
+    ProtectionScope.Everything, ProtectionScope.EachOpponent,
+    ProtectionScope.Spells, ProtectionScope.ColoredSpells,
+    ProtectionScope.PermanentsCastThisTurn, ProtectionScope.RingBearers,
+    is ProtectionScope.WithCounter, is ProtectionScope.ManaValueParity, is ProtectionScope.ManaValue -> true
 }
 
 /** Human-readable "from X" phrase for a [ProtectionScope], reused in effect descriptions. */
 fun ProtectionScope.protectionDescription(): String = when (this) {
     is ProtectionScope.Color -> color.name.lowercase()
-    is ProtectionScope.Colors -> colors.joinToString(" and ") { it.name.lowercase() }
+    is ProtectionScope.Colors -> if (colors.size == Color.entries.size) "each color" else colors.joinToString(" and ") { it.name.lowercase() }
     is ProtectionScope.NonColor -> "non" + color.name.lowercase()
     ProtectionScope.Multicolored -> "multicolored"
     ProtectionScope.Monocolored -> "monocolored"
-    is ProtectionScope.CardType -> cardType.lowercase() + "s" + (controller?.let { " your opponents control" } ?: "")
+    is ProtectionScope.CardType -> cardType.lowercase() + (if (spellsOnly) " spells" else "s") + (controller?.let { " your opponents control" } ?: "")
     is ProtectionScope.ChosenCardType -> "the chosen card type"
     is ProtectionScope.ChosenSubtype -> cardType?.let { it.lowercase() + "s of the chosen type" } ?: "the chosen type"
     is ProtectionScope.ChosenCardName -> "the chosen card name"
@@ -208,7 +261,8 @@ fun ProtectionScope.protectionDescription(): String = when (this) {
     ProtectionScope.ActivatedAbilities -> "activated abilities"
     ProtectionScope.TriggeredAbilities -> "triggered abilities"
     is ProtectionScope.ManaValueParity -> "each ${parity.displayName} mana value"
-    is ProtectionScope.ManaValueOtherThan -> "each mana value other than $value"
+    is ProtectionScope.WithCounter -> describe()
+    is ProtectionScope.ManaValue -> describe()
 }
 
 /**
@@ -221,12 +275,12 @@ fun ProtectionScope.protectionDescription(): String = when (this) {
  *   creature *both*.
  * - [Keyword.HEXPROOF] — the "hexproof from [quality]" variants (CR 702.11d). "… gains hexproof if
  *   you control a creature with hexproof" (Majestic Myriarch, Odric, Lunarch Marshal): per their
- *   rulings, a creature with hexproof from white passes on that specific variant. Plain hexproof is
- *   not a variant — grant it with `GrantKeyword(Keyword.HEXPROOF)` behind
- *   `Conditions.ControlCreatureWithKeyword`.
+ *   rulings, a creature with hexproof from white passes on that specific variant. This effect also
+ *   shares plain hexproof when a group member has it. Checking for any creature with hexproof
+ *   would include qualified variants and incorrectly grant unrestricted hexproof.
  *
  * The executor reads each [group] member's projected keyword strings for the family
- * (`PROTECTION_FROM_…`, `HEXPROOF_FROM_…`) once, at resolution, and grants every distinct one as an
+ * (`PROTECTION_FROM_…`, `HEXPROOF`, `HEXPROOF_FROM_…`) once, at resolution, and grants every distinct one as an
  * ordinary keyword grant for [duration], so the gained variants outlast the creature that supplied
  * them. Fan it over a group with
  * `Effects.ForEachInGroup(group, Effects.GrantKeywordVariantsSharedByGroup(keyword, group, IterationEntity))`.

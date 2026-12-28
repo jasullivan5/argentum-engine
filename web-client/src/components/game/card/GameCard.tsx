@@ -1,3 +1,4 @@
+import { distributeAccent } from '@/utils/divisionUnit.ts'
 import { CounterAllocationControls } from './CounterAllocationControls'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGameStore } from '@/store/gameStore.ts'
@@ -53,6 +54,7 @@ import {
   getGrowthCounters,
   getFeatherCounters,
   getTimeCounters,
+  getFadeCounters,
   getCounterCount,
   PASSIVE_COUNTER_TYPES,
 } from '../board/shared'
@@ -69,7 +71,7 @@ import { SvgGlyph } from '@/assets/icons/SvgGlyph'
 import { RenderProfiler } from '@/utils/renderProfiler'
 import { useCardInteractionState } from './useCardInteractionState'
 import { buildActionOptions, handCostRange } from '@/utils/actionOptions.ts'
-import { getRemainingCostAfterConvoke, parseManaCost, pickConvokeColor, totalManaNeeded } from '@/utils/manaCost.ts'
+import { getRemainingCostAfterConvoke, parseManaCost, pickConvokeColor, priceAgainstPrinted } from '@/utils/manaCost.ts'
 
 /** Shared empty list for cards that can never be played from where they are — see GameCardImpl. */
 const NO_LEGAL_ACTIONS: readonly LegalActionInfo[] = Object.freeze([])
@@ -123,6 +125,8 @@ interface GameCardProps {
   small?: boolean
   battlefield?: boolean
   overrideWidth?: number
+  /** Use the face’s printed orientation for cards beside the battlefield. */
+  inCommandZone?: boolean
   isOpponentCard?: boolean
   inHand?: boolean
   /** Force tapped visual (e.g. for attachments of tapped permanents) */
@@ -247,6 +251,7 @@ function GameCardImpl({
   small = false,
   battlefield = false,
   overrideWidth,
+  inCommandZone = false,
   isOpponentCard = false,
   inHand = false,
   forceTapped = false,
@@ -270,12 +275,12 @@ function GameCardImpl({
   // The interaction in progress (targeting, combat, decisions, payment selections), reduced to what
   // it means for this card — see useCardInteractionState. Hotseat's "which row is ours" is folded in.
   const {
-    isInTargetingMode, isValidTarget, isSelectedTarget, isBeingCast, costIfSacrificed,
+    isInTargetingMode, isValidTarget, isSelectedTarget, isBeingCast, isBeingCycled, costIfSacrificed,
     hasPendingDecision, isChooseTargetsDecision, isValidDecisionTarget, isManaPaymentWindow,
-    isTriggerYesNo, isDecisionSubject,
+    isTriggerYesNo, isDecisionSubject, previouslyChosen,
     hasDecisionSelection, isValidDecisionSelection, isSelectedDecisionOption,
-    isDistributeTarget, distributeAllocated, distributeRemaining, distributeMinPerTarget, distributeMaxForCard,
-    counterCreature, counterDistInner,
+    isDistributeTarget, distributeAllocated, distributePreventsDamage, distributeRemaining, distributeMinPerTarget, distributeMaxForCard,
+    counterCreature, counterDistInner, counterDistFull,
     isInManaSelectionMode, isManaValidSource, isManaSelected,
     isInTapForPowerMode, isValidTapForPowerCreature, isSelectedTapForPowerCreature,
     isInConvokeMode, isValidConvokeCreature, isSelectedConvokeCreature,
@@ -323,8 +328,19 @@ function GameCardImpl({
   // preview would land on top of the menu's buttons — the menu already shows the card full-size.
   const menuOpen = useGameStore((s) => s.selectedCardId !== null)
 
+  // An element that goes away under the pointer gets no leave event: tapping lands to pay regroups
+  // them, and the preview of the land under the cursor stayed up over the next decision.
+  const openedPreview = useRef(false)
+  useEffect(() => () => {
+    if (!openedPreview.current) return
+    openedPreview.current = false
+    const store = useGameStore.getState()
+    if (store.hoveredCardId === card.id) store.hoverCard(null)
+  }, [card.id])
+
   const handleHoverEnter = useCallback((e: React.PointerEvent) => {
     if (e.pointerType === 'touch' || menuOpen) return
+    openedPreview.current = true
     useGameStore.getState().hoverCard(card.id, { x: e.clientX, y: e.clientY })
   }, [card.id, menuOpen])
 
@@ -337,6 +353,7 @@ function GameCardImpl({
   // the preview that long-press just opened.
   const handleHoverLeave = useCallback((e: React.PointerEvent) => {
     if (e.pointerType === 'touch') return
+    openedPreview.current = false
     useGameStore.getState().hoverCard(null)
   }, [])
 
@@ -352,6 +369,7 @@ function GameCardImpl({
     longPressTimer.current = setTimeout(() => {
       setLongPressActive(true)
       const store = useGameStore.getState()
+      openedPreview.current = true
       store.hoverCard(card.id)
       // Cancel any in-progress drag
       store.stopDraggingCard()
@@ -370,6 +388,7 @@ function GameCardImpl({
     }
     if (longPressActive) {
       setLongPressActive(false)
+      openedPreview.current = false
       useGameStore.getState().hoverCard(null)
       // Mark as handled by drag to suppress click
       handledByDrag.current = true
@@ -407,7 +426,7 @@ function GameCardImpl({
   // the standard "tap = +90° from current" semantic. One flag decides it for every such family
   // (server-side `CardDefinition.isLandscapePrint`), and it's per *face*, so a Siege recast as its
   // portrait back face stops being rotated.
-  const isLandscapePrint = !faceDown && !!battlefield && card.isLandscapeFace === true
+  const isLandscapePrint = !faceDown && (!!battlefield || inCommandZone) && card.isLandscapeFace === true
   const totalRotateDeg = (isLandscapePrint ? 90 : 0) + (isTapped ? 90 : 0)
   // Applied wherever a chip counter-rotates by `-totalRotateDeg`: it has to ease alongside the
   // card's own turn instead of snapping to its final angle the instant the permanent taps.
@@ -459,6 +478,7 @@ function GameCardImpl({
       : []
 
   // Inline damage distribution checks
+  const distributeColors = distributeAccent(distributePreventsDamage)
   const distributeAtMax = distributeMaxForCard !== undefined && distributeAllocated >= distributeMaxForCard
 
   // The permanent the pending prompt is currently *about* (`isDecisionSubject`) — Killing Wave asks
@@ -496,7 +516,10 @@ function GameCardImpl({
   // while the window is up. Sources already offered in the decision's own menu are excluded —
   // those get the selection highlight and a click toggles them rather than opening a menu.
   const hasActiveDecision = hasPendingDecision && !(isManaPaymentWindow && !isValidDecisionSelection)
-  const isPlayable = interactive && hasLegalActions && (!isInCombatMode || !isCombatRoleCard) && !hasActiveDecision
+  // While targets are being picked a click never opens an action menu, and this highlight is the same
+  // blue as a legal target's: a card that merely has an action must not look like something to pick.
+  const isPlayable = interactive && hasLegalActions && (!isInCombatMode || !isCombatRoleCard) && !hasActiveDecision &&
+    !isInTargetingMode
 
   const cardImageUrl = faceDown
     ? faceDownImageUrl(card.faceDownMode)
@@ -561,13 +584,10 @@ function GameCardImpl({
     // The tint compares the *cheapest* way to play the card against the printed cost, so it says
     // "cheaper or dearer than the card claims". Judging the dear end instead would paint a kicker red
     // for merely offering a pricier mode, when its base price never moved.
-    const printedMana = totalManaNeeded(parseManaCost(card.manaCost))
-    const lowMana = totalManaNeeded(parseManaCost(range.low))
     return {
       cost: range.high,
       floor: range.isRange ? range.low : null,
-      isReduced: lowMana < printedMana,
-      isIncreased: lowMana > printedMana,
+      ...priceAgainstPrinted(card.manaCost, range.low),
     }
   }, [showCastCostOverlay, faceDown, playableActions, card])
 
@@ -896,6 +916,9 @@ function GameCardImpl({
           for (const sel of convokeSelectionState.selectedCreatures) convoked[sel.entityId] = { color: sel.payingColor }
           const remaining = getRemainingCostAfterConvoke(parseManaCost(convokeSelectionState.manaCost), convoked)
           const payingColor = pickConvokeColor(remaining, creatureInfo?.colors ?? [])
+          // Nothing left for this creature to pay: the server refuses a tap that pays for nothing. A cost
+          // that grows with the number of targets is shown at its cheapest, so it can't be judged here.
+          if (!payingColor && !remaining.some((s) => /^\d+$/.test(s)) && !convokeSelectionState.actionInfo.manaCostByTargetCount) return
           store.toggleConvokeCreature(card.id, card.name, payingColor)
         }
       }
@@ -916,6 +939,9 @@ function GameCardImpl({
 
     // Block all other interactions during crew mode
     if (isInTapForPowerMode) return
+
+    // While counters are being picked only the +/- buttons act: a card must not open its action menu over them.
+    if (store.counterDistributionState) return
 
     // Handle inline distribute mode - click to add damage
     if (isDistributeTarget && distributeRemaining > 0 && !distributeAtMax) {
@@ -1050,7 +1076,7 @@ function GameCardImpl({
     // Green highlight for selected targets (already chosen in targeting mode)
     borderStyle = `3px solid ${SELECTED_COLOR}`
     boxShadow = `0 0 20px ${SELECTED_GLOW}, 0 0 40px ${SELECTED_SHADOW}`
-  } else if (isSelectedDecisionOption) {
+  } else if (isSelectedDecisionOption || (previouslyChosen && !isValidDecisionSelection)) {
     // Green highlight for selected decision options
     borderStyle = `3px solid ${SELECTED_COLOR}`
     boxShadow = `0 0 20px ${SELECTED_GLOW}, 0 0 40px ${SELECTED_SHADOW}`
@@ -1064,13 +1090,13 @@ function GameCardImpl({
     borderStyle = '3px solid var(--color-decision-subject)'
     boxShadow = '0 0 16px var(--color-decision-subject-glow), 0 0 32px var(--color-decision-subject-shadow)'
   } else if (isDistributeTarget && distributeAllocated > 0) {
-    // Orange for distribute targets with damage allocated
-    borderStyle = '3px solid #ff6b35'
-    boxShadow = '0 0 16px rgba(255, 107, 53, 0.7), 0 0 32px rgba(255, 107, 53, 0.4)'
+    // Orange for distribute targets with damage allocated, blue when the shares prevent damage
+    borderStyle = `3px solid ${distributeColors.border}`
+    boxShadow = distributeColors.glow
   } else if (isDistributeTarget) {
-    // Dim orange for unallocated distribute targets
-    borderStyle = '2px solid #ff8c42'
-    boxShadow = '0 0 12px rgba(255, 140, 66, 0.5), 0 0 24px rgba(255, 140, 66, 0.3)'
+    // Dimmer for unallocated distribute targets
+    borderStyle = `2px solid ${distributeColors.idleBorder}`
+    boxShadow = distributeColors.idleGlow
   } else if (isManaSelected) {
     // Green highlight for selected mana sources
     borderStyle = `3px solid ${SELECTED_COLOR}`
@@ -1227,7 +1253,7 @@ function GameCardImpl({
 
   // Container dimensions - expand width when the card sits sideways (tapped permanents
   // and Rooms always-landscape) to prevent overlap with neighbours.
-  const containerWidth = needsLandscapeContainer && battlefield ? height + 8 : width
+  const containerWidth = needsLandscapeContainer && (battlefield || inCommandZone) ? height + 8 : width
   const containerHeight = height
 
   // A sideways card rotates about its center, so its visible band is only `width` tall and
@@ -1235,7 +1261,7 @@ function GameCardImpl({
   // permanent shares no edge with its upright neighbours in a bottom-aligned row. Drop it so
   // the band's lower edge rests on the container bottom — the line upright cards sit on — and
   // tapping reads as the card lying down in place rather than shrinking toward its middle.
-  const landscapeDrop = needsLandscapeContainer && battlefield ? (height - width) / 2 : 0
+  const landscapeDrop = needsLandscapeContainer && (battlefield || inCommandZone) ? (height - width) / 2 : 0
   // Top edge of the visible band relative to the container, after the drop. The commander
   // crown and non-legendary chip hang off this rather than the box, so they keep hugging the
   // card instead of drifting above it when it turns sideways.
@@ -2012,6 +2038,20 @@ function GameCardImpl({
         </div>
       )}
 
+      {/* Fade counter badge: counts down to its sacrifice, CR 702.32a */}
+      {battlefield && getFadeCounters(card) > 0 && (
+        <div style={{
+          ...styles.timeCounterBadge,
+          fontSize: responsive.badges.counterTextFontSize,
+          padding: responsive.badges.badgePadding,
+        }}>
+          <i className={`ms ms-${counterManaClass.FADE}`} style={{ fontSize: responsive.badges.counterIconFontSize }} />
+          <span style={{ fontWeight: 700 }}>
+            {getFadeCounters(card)}
+          </span>
+        </div>
+      )}
+
       {/* Feather counter badge (Soulcatchers' Aerie) */}
       {battlefield && getFeatherCounters(card) > 0 && (
         <div style={{
@@ -2500,8 +2540,9 @@ function GameCardImpl({
         </div>
       )}
 
-      {/* Chosen creature type / color / mode / card name / card type / number badge (e.g., Doom Cannon, Riptide Replicator, Outpost Siege, Petrified Hamlet, Arachne, Haktos) */}
-      {!faceDown && (card.chosenCreatureType ?? card.chosenColor ?? card.chosenMode ?? card.chosenCardName ?? card.chosenCardType ?? card.chosenNumber) != null && (
+      {/* Chosen creature type / color / mode / card name / card type / number badge (e.g., Doom Cannon, Riptide Replicator, Outpost Siege, Petrified Hamlet, Arachne, Haktos).
+          A conspiracy's choice is captioned under the card by CommandZone instead. */}
+      {!faceDown && card.typeLine !== 'Conspiracy' && (card.chosenCreatureType ?? card.chosenColor ?? card.chosenMode ?? card.chosenCardName ?? card.chosenCardType ?? card.chosenNumber) != null && (
         <div style={{
           position: 'absolute',
           bottom: card.power != null ? 22 : 4,
@@ -2587,8 +2628,8 @@ function GameCardImpl({
             sizing={{
               fontSize: effFont,
               padding: `1px ${Math.max(2, Math.round(effFont / 2))}px`,
-              // Tie the column's lift to the (also-scaled) P/T overlay so it stays just above it.
-              bottom: Math.round(responsive.badges.ptFontSize * 2.2),
+              // Just above the P/T box, whose 16px line keeps it 30px off the card's edge at any font size.
+              bottom: 32,
               gap: 1,
               borderRadius: Math.max(2, Math.round(effFont / 2.5)),
             }}
@@ -2641,9 +2682,27 @@ function GameCardImpl({
             {handCostInfo.floor && (
               <span aria-hidden style={{ color: '#9aa4b8', fontSize: responsive.badges.manaCostFontSize - 2, lineHeight: 1 }}>–</span>
             )}
-            <ManaCost cost={handCostInfo.cost} size={responsive.badges.manaCostFontSize} gap={1} />
+            {/* A split card's printed cost stacks its halves, for the same reason a range does. */}
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+              {handCostInfo.cost.split(' // ').map((half, index) => (
+                <ManaCost key={index} cost={half} size={responsive.badges.manaCostFontSize} gap={1} />
+              ))}
+            </div>
           </div>
         </div>
+      )}
+
+      {previouslyChosen && (
+        <span style={{
+          position: 'absolute', top: '50%', left: '50%',
+          transform: `translate(-50%, -50%) rotate(${-totalRotateDeg}deg)`,
+          transition: counterRotateTransition,
+          background: '#123c2f', color: '#e1fff0', border: `1px solid ${SELECTED_COLOR}`,
+          borderRadius: 4, padding: responsive.badges.badgePaddingTight,
+          fontSize: responsive.badges.manaCostFontSize, fontWeight: 700, pointerEvents: 'none', zIndex: 15,
+        }}>
+          Chosen
+        </span>
       )}
 
       {/* Count badge for grouped cards */}
@@ -2676,7 +2735,7 @@ function GameCardImpl({
           position: 'absolute',
           top: responsive.badges.badgeInset,
           right: responsive.badges.badgeInset,
-          backgroundColor: '#dc2626',
+          backgroundColor: distributeColors.badge,
           color: 'white',
           width: responsive.badges.distributeBadgeSize,
           height: responsive.badges.distributeBadgeSize,
@@ -2686,7 +2745,7 @@ function GameCardImpl({
           justifyContent: 'center',
           fontWeight: 'bold',
           fontSize: responsive.badges.distributeBadgeFontSize,
-          boxShadow: '0 2px 8px rgba(220, 38, 38, 0.6)',
+          boxShadow: distributeColors.badgeShadow,
           zIndex: 15,
         }}>
           {distributeAllocated}
@@ -2764,7 +2823,7 @@ function GameCardImpl({
             gap: 2,
             padding: responsive.isMobile ? '2px 1px' : '3px 2px',
             backgroundColor: 'rgba(0, 0, 0, 0.85)',
-            borderTop: '1px solid rgba(255, 140, 66, 0.5)',
+            borderTop: `1px solid ${distributeColors.idleBorder}80`,
             zIndex: 15,
           }}
         >
@@ -2822,7 +2881,7 @@ function GameCardImpl({
         </div>
       )}
 
-      {/* "Casting" badge for the spell being cast during cost selection */}
+      {/* "Casting" / "Cycling" badge for the card being cast or cycled during cost selection */}
       {isBeingCast && (
         <div style={{
           position: 'absolute',
@@ -2848,7 +2907,7 @@ function GameCardImpl({
             textTransform: 'uppercase',
             letterSpacing: 1,
           }}>
-            Casting
+            {isBeingCycled ? 'Cycling' : 'Casting'}
           </span>
         </div>
       )}
@@ -2876,7 +2935,7 @@ function GameCardImpl({
           }}
         >
           {counterRows.map((row) => {
-            const atMax = row.allocated >= row.available
+            const atMax = row.allocated >= row.available || counterDistFull
             const showLabel = counterRows.length > 1
             return (
               <div
@@ -2886,6 +2945,8 @@ function GameCardImpl({
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: 2,
+                  // The kind goes on its own line: names like "charge" don't fit beside the buttons.
+                  flexWrap: 'wrap',
                 }}
               >
                 {showLabel && (
@@ -2896,9 +2957,9 @@ function GameCardImpl({
                       fontWeight: 700,
                       textTransform: 'uppercase',
                       letterSpacing: '0.04em',
-                      marginRight: 2,
-                      minWidth: responsive.isMobile ? 22 : 28,
-                      textAlign: 'right',
+                      flexBasis: '100%',
+                      lineHeight: 1.1,
+                      textAlign: 'center',
                       whiteSpace: 'nowrap',
                     }}
                   >
@@ -3079,7 +3140,7 @@ function GameCardImpl({
   // paints already rotated, so the `transform` transition below has nothing to animate from and
   // the card snaps. With the wrapper always present the card's DOM node survives the tap and
   // eases through the 90deg turn; the wrapper's own width transition slides the neighbours over.
-  if (battlefield) {
+  if (battlefield || (inCommandZone && isLandscapePrint)) {
     return (
       <RenderProfiler id={profilerId}>
       <div style={{

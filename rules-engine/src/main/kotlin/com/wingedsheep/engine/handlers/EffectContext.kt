@@ -60,15 +60,6 @@ data class EffectContext(
      */
     val abilityIdentity: com.wingedsheep.sdk.scripting.AbilityIdentity? = null,
     /**
-     * The damage this leaf deals continues the damage instruction the previous leaf began: set by
-     * the effect program on a damage effect whose preceding sibling in the same sequence is a
-     * damage effect from the same source — "deals 4 damage to target creature and 2 damage to
-     * that creature's controller" authored as two steps is one "deals". Stamped onto the
-     * resulting [com.wingedsheep.engine.core.DamageDealtEvent.continuesInstruction]; read only by
-     * per-instruction damage triggers.
-     */
-    val continuesDamageInstruction: Boolean = false,
-    /**
      * The concrete ability captured at activation. Resolution must not rediscover it from a
      * source or grant that can change before resolving (including "retain this ability" copies).
      * Null for spells, triggers, and synthesized activations without an ActivatedAbility.
@@ -203,11 +194,21 @@ data class EffectContext(
      */
     val discardedAsCostCards: List<EntityId> = emptyList(),
     /**
+     * Mana costs of the cards milled to pay this activation's cost, captured as it was paid so a
+     * later move of the card changes nothing (Charmed Pendant). Read by `ManaColorSource.MilledSymbols`.
+     */
+    val milledAsCostManaCosts: List<com.wingedsheep.sdk.core.ManaCost> = emptyList(),
+    /**
      * Cards revealed from hand to pay this spell's additional reveal cost, captured as the cost was
      * paid. [EffectTarget.RevealedAsCost] resolves to the card's id; a value read uses the captured
      * in-hand characteristics (the card's last-known information once it has left the hand).
      */
     val revealedAsCostSnapshots: List<EntitySnapshot> = emptyList(),
+    /**
+     * Cards put from exile into a graveyard to pay this spell's or ability's cost, captured once
+     * the cost had moved them — what [EffectTarget.PutIntoGraveyardAsCost] reads.
+     */
+    val putIntoGraveyardAsCostSnapshots: List<EntitySnapshot> = emptyList(),
     /**
      * How many counters the resolving activated ability's costs removed — read by
      * [com.wingedsheep.sdk.scripting.values.DynamicAmount.CountersRemovedAsCost] ("the number of
@@ -400,9 +401,17 @@ data class EffectContext(
     /** Zone the spell was cast from (e.g., HAND, GRAVEYARD for flashback) */
     val castFromZone: Zone? = null,
     /**
+     * Who cast the resolving spell, when that isn't the player controlling it now (a "gain control of
+     * target spell" effect): [com.wingedsheep.engine.state.components.stack.SpellOnStackComponent.originalCasterId].
+     * Read it through [spellCastBy].
+     */
+    val originalCasterId: EntityId? = null,
+    /**
      * Each iterated permanent's look-back grants (conditional self-grants, Aura/Equipment-granted
      * triggered abilities), frozen by a group loop ("destroy all creatures" as `ForEachInGroup`) before its first iteration moved
-     * anything. The loop is one simultaneous event, and leaves-the-battlefield abilities look back
+     * anything, or by the adjacent moves of one sentence ("destroy target creature and target land",
+     * [com.wingedsheep.engine.handlers.effects.composite.MoveInstructions]) before the first of them.
+     * Either is one simultaneous event, and leaves-the-battlefield abilities look back
      * to before it (CR 603.10a); a single-entity move reads its entry here into
      * `ZoneEntryOptions.lookBackGrants`. See [com.wingedsheep.engine.event.LookBackGrants].
      */
@@ -481,6 +490,23 @@ data class EffectContext(
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val deferGraveyardOrdering: Boolean = false,
     /**
+     * The effect running is part of one event — what a replacement adds to a permanent's entry
+     * ([com.wingedsheep.sdk.scripting.OnEnterRun]) or to another event
+     * ([com.wingedsheep.engine.replacement.ReplacementRiders]). The states between its
+     * instructions are steps of that event, not game states, so no state trigger sees them
+     * (CR 603.8); the state after the event is polled as usual.
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val withinReplacedEvent: Boolean = false,
+    /**
+     * While a permanent's "as this enters" effect runs, the other permanents that entered in the
+     * same event. They are already in place for the engine but not for that effect, which happens
+     * before any of them is on the battlefield (CR 614.12a) and can't choose them (CR 614.13a), so
+     * no filter matches them ([PredicateEvaluator.matches]).
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val simultaneousEntrants: Set<EntityId> = emptySet(),
+    /**
      * Where the effect tree now running came from — the label an
      * [com.wingedsheep.engine.core.EffectProgram] started under this context records as its
      * `origin`. A stack resolver sets [com.wingedsheep.engine.core.ProgramOrigin.Resolving] for
@@ -490,9 +516,38 @@ data class EffectContext(
      */
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val programOrigin: com.wingedsheep.engine.core.ProgramOrigin? = null,
+    /** The battlefield before an atomic move over a group, retained across iteration pauses. */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val beforeDepartures: com.wingedsheep.engine.handlers.effects.token.BoardBeforeTokens? = null,
+    /**
+     * What runs is an event the rules or a cost caused rather than any spell or ability — lifelink on
+     * combat damage, whose gain a replacement deferred — so [causeControllerId] is null.
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val causedByRules: Boolean = false,
 ) {
+    /**
+     * Who cast the resolving spell: its first controller, unless another player took it on the stack.
+     * Stable while a per-player iteration rebinds [controllerId]. Meaningless unless [castFromZone] is set.
+     */
+    val spellCastBy: EntityId get() = originalCasterId ?: effectControllerId ?: controllerId
+
+    /**
+     * The controller of the spell or ability whose doing this is, whoever [controllerId] is rebound to
+     * by a per-player iteration. Null when no spell or ability does it ([causedByRules]).
+     */
+    val causeControllerId: EntityId? get() = if (causedByRules) null else effectControllerId ?: controllerId
+
+    /** This context with "you" meaning [playerId], one player of an iteration; [effectControllerId] keeps the real one. */
+    fun forIteratedPlayer(playerId: EntityId): EffectContext =
+        copy(controllerId = playerId, effectControllerId = effectControllerId ?: controllerId)
+
     val activatedAbilityId: com.wingedsheep.sdk.scripting.AbilityId?
         get() = activatedAbility?.id
+
+    /** The cycled card, while a cycling ability resolves ("if a cycling ability would cause you to draw"). */
+    val cycledCardId: EntityId?
+        get() = sourceId.takeIf { activatedAbility?.keyword == com.wingedsheep.sdk.core.Keyword.CYCLING }
 
     /**
      * The object an enclosing `ForEach` loop over a group or a collection is visiting —
@@ -566,6 +621,22 @@ data class EffectContext(
     fun authorizeObjectMoves(events: List<com.wingedsheep.engine.core.GameEvent>): EffectContext =
         copy(objectReferences = objectReferences.authorize(events))
 
+    /**
+     * This context with [frozen], taken from [state], among its [lookBackGrants]. A permanent that
+     * already leaves as part of a larger event keeps what was remembered of it before that one.
+     */
+    fun remembering(state: GameState, frozen: Map<EntityId, com.wingedsheep.engine.event.LookBackGrants>): EffectContext {
+        val larger = lookBackGrants.filterKeys { remembered(state, it) != null }
+        return copy(lookBackGrants = lookBackGrants + frozen + larger)
+    }
+
+    /**
+     * The permanent [id] as it was before the event it leaves in began, or null when nothing larger
+     * than its own move takes it: then what it is now is what it was.
+     */
+    fun remembered(state: GameState, id: EntityId): com.wingedsheep.engine.state.components.stack.EntitySnapshot? =
+        lookBackGrants[id]?.permanent?.takeIf { it.objectRef != null && it.objectRef == state.objectRef(id) }
+
     fun chosenOpponent(state: GameState): EntityId? =
         pipeline.storedCollections[RESOLUTION_CHOSEN_OPPONENT]?.firstOrNull()
             ?: sourceId?.takeIf { objectReferences.isCurrent(objectReferences.source, state) }
@@ -583,7 +654,7 @@ data class EffectContext(
      */
     fun isUnavailableBattlefieldSource(target: EffectTarget, state: GameState): Boolean = when (target) {
         EffectTarget.Self -> sourceReferenceLost ||
-            (sourceBattlefieldTimestamp != null && sourceId !in state.getBattlefield())
+            (sourceBattlefieldTimestamp != null && sourceId !in state.abilitySources())
         EffectTarget.IterationEntity -> objectReferences.iteration != null &&
             (iterationReferenceLost || iterationEntityId !in state.getBattlefield())
         else -> false
@@ -768,6 +839,7 @@ data class EffectContext(
             sacrificedPermanents = spell.sacrificedPermanents,
             discardedAsCostCards = spell.discardedAsCostCards,
             revealedAsCostSnapshots = spell.revealedAsCostSnapshots,
+            putIntoGraveyardAsCostSnapshots = spell.putIntoGraveyardAsCostSnapshots,
             exiledAsCostCards = spell.exiledAsCostCards,
             exiledAsCostSnapshots = spell.exiledAsCostSnapshots,
             tappedPermanents = spell.tappedPermanents,
@@ -780,6 +852,7 @@ data class EffectContext(
             exiledCardCount = spell.exiledCardCount,
             additionalCostBlightAmount = spell.additionalCostBlightAmount,
             castFromZone = spell.castFromZone,
+            originalCasterId = spell.originalCasterId,
         )
 
         /**

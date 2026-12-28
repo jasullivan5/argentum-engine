@@ -14,7 +14,30 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 enum class AbilityFlag(val displayName: String) {
+    /**
+     * On a player: that player, not the attacking player, divides the combat damage of each blocked
+     * creature attacking them among its blockers (Defensive Formation). Unlike a banding blocker
+     * (CR 702.22j) it needs no particular blocker and covers every creature attacking that player. A
+     * creature attacking a planeswalker they control or a battle they protect isn't attacking them,
+     * so its controller still assigns.
+     */
+    DEFENDER_ASSIGNS_ATTACKER_DAMAGE("You assign the combat damage of creatures attacking you"),
+    ADDITIONAL_VILLAINOUS_CHOICE("Opponents face each villainous choice an additional time"),
+    ADDITIONAL_VOTE("While voting, you get an additional vote"),
+    /**
+     * Read only from a player: grant it to one with `Effects.GrantStaticAbility` (Illusion of Choice).
+     * It does nothing on a permanent, unlike the other two voting flags.
+     */
+    CONTROL_VOTES("You choose how each player votes"),
+    MAY_VOTE_AGAIN("While voting, you may vote an additional time"),
+    ATTACKER_CHOOSES_BLOCKERS("The attacking player chooses how each creature blocks"),
+    FULL_TEXT_OF_TOP_CREATURE("Has the full text of the top card of your graveyard if it is a creature card"),
+
+    /** Intrinsic, removable prevention. Check the projected flag for each incoming damage event. */
+    PREVENT_ALL_DAMAGE_TO_SELF("Prevent all damage that would be dealt to this permanent"),
+
     // ── Evasion flags ───────────────────────────────────────────
+    MUST_ATTACK_WITH_OTHERS("If a creature you control attacks, this creature also attacks if able"),
     CANT_BE_BLOCKED("Can't be blocked"),
     CANT_BE_BLOCKED_BY_MORE_THAN_ONE("Can't be blocked by more than one creature"),
 
@@ -31,6 +54,7 @@ enum class AbilityFlag(val displayName: String) {
      * untap path routes through.
      */
     CANT_BECOME_UNTAPPED("Can't become untapped"),
+    CANT_TAP_EXCEPT_TO_ATTACK("Can't become tapped except while being declared as an attacker"),
 
     /**
      * "Can't be the target of spells" — spells only, so abilities may still target this permanent.
@@ -47,6 +71,10 @@ enum class AbilityFlag(val displayName: String) {
 
     MAY_NOT_UNTAP("You may choose not to untap"),
 
+    DRAW_FROM_BOTTOM("You draw cards from the bottom of your library"),
+    CANT_BE_SACRIFICED_BY_OWN_TRIGGERS("Your triggered abilities can't cause you to sacrifice this"),
+    CANT_BE_EXILED_BY_OWN_TRIGGERS("Your triggered abilities can't cause you to exile this"),
+
     /**
      * "If this would untap during its controller's untap step, remove a +1/+1
      * counter from it instead. If you do, untap it." (CR 614 replacement applied
@@ -60,6 +88,10 @@ enum class AbilityFlag(val displayName: String) {
 
     // ── Counter restriction flags ───────────────────────────────
     CANT_RECEIVE_COUNTERS("Can't have counters put on it"),
+    CANT_REMOVE_STUN_COUNTERS("Stun counters can't be removed from it"),
+
+    /** Read in the departing zone. Retained counters are never placed again on the new object. */
+    RETAIN_COUNTERS_EXCEPT_HAND_AND_LIBRARY("Counters remain on it as it moves to any zone other than a hand or library"),
 
     // ── Sacrifice restriction flags ─────────────────────────────
     CANT_BE_SACRIFICED("Can't be sacrificed"),
@@ -90,12 +122,24 @@ enum class AbilityFlag(val displayName: String) {
      */
     SURVIVES_ZERO_LOYALTY("Isn't put into its owner's graveyard for having 0 loyalty"),
 
+    /** Changes lethal-damage destruction only. Deathtouch and zero toughness have separate checks. */
+    LETHAL_DAMAGE_FROM_SINGLE_SOURCE("Can't be destroyed by lethal damage unless a single source dealt it"),
+
     // ── Aura / control restriction flags ────────────────────────
     /**
      * Auras can't be put onto this permanent (CR 303.4). Enforced at Aura-cast target legality
      * in TargetValidator. Granted by effects like Guardian Beast.
      */
     CANT_BE_ENCHANTED("Can't be enchanted"),
+
+    /** Equipment can't attach or stay attached. This doesn't restrict targeting by equip abilities. */
+    CANT_BE_EQUIPPED("Can't be equipped"),
+
+    /** A hand-zone permission to discard the card as a special action, even under activation locks. */
+    MAY_DISCARD_SELF("You may discard this card any time you could cast an instant."),
+
+    /** Prevents both direct and indirect phasing out (Spatial Binding). */
+    CANT_PHASE_OUT("Can't phase out"),
 
     /**
      * Other players can't gain control of this permanent. Enforced in the control-change executors
@@ -184,5 +228,7 @@ enum class AbilityFlag(val displayName: String) {
      * `SummoningSicknessRules` (the shared `{T}`/`{Q}` gate); `AttackRestrictionRules` keeps its own
      * plain haste check, so the attack half is structurally unaffected.
      */
-    MAY_ACTIVATE_ABILITIES_AS_THOUGH_HASTY("You may activate its abilities as though it had haste")
+    MAY_ACTIVATE_ABILITIES_AS_THOUGH_HASTY("You may activate its abilities as though it had haste"),
+    /** An additional opening-hand option, independent of the number of mulligans already taken. */
+    EXILE_HAND_BEFORE_MULLIGAN("You may exile your hand and draw that many cards before choosing whether to mulligan")
 }

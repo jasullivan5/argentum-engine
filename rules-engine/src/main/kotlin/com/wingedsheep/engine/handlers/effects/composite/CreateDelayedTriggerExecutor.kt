@@ -16,6 +16,7 @@ import com.wingedsheep.sdk.scripting.ChoiceSlot
 import com.wingedsheep.sdk.scripting.effects.AddColorlessManaEffect
 import com.wingedsheep.sdk.scripting.effects.AddDynamicManaEffect
 import com.wingedsheep.sdk.scripting.effects.AddCountersEffect
+import com.wingedsheep.sdk.scripting.effects.RemoveAllCountersOfTypeEffect
 import com.wingedsheep.sdk.scripting.effects.AddDynamicCountersEffect
 import com.wingedsheep.sdk.scripting.effects.AddManaEffect
 import com.wingedsheep.sdk.scripting.effects.CantBeRegeneratedEffect
@@ -37,10 +38,12 @@ import com.wingedsheep.sdk.scripting.effects.Gate
 import com.wingedsheep.sdk.scripting.effects.GatedEffect
 import com.wingedsheep.sdk.scripting.effects.GainControlEffect
 import com.wingedsheep.sdk.scripting.effects.GrantKeywordEffect
+import com.wingedsheep.sdk.scripting.effects.PhaseOutEffect
 import com.wingedsheep.sdk.scripting.effects.TapUntapEffect
 import com.wingedsheep.sdk.scripting.effects.SacrificeTargetEffect
 import com.wingedsheep.sdk.scripting.effects.WarpExileEffect
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.sdk.scripting.effects.ModifyStatsEffect
 import com.wingedsheep.sdk.scripting.effects.MoveToZoneEffect
 import com.wingedsheep.sdk.scripting.effects.MoveTrackedBattlefieldObjectEffect
 import com.wingedsheep.sdk.core.Step
@@ -54,6 +57,7 @@ import com.wingedsheep.sdk.scripting.predicates.CardPredicate
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent
 import com.wingedsheep.engine.state.components.stack.EntitySnapshot
+import com.wingedsheep.sdk.scripting.effects.GatherUntilMatchEffect
 import kotlin.reflect.KClass
 
 /**
@@ -263,6 +267,9 @@ class CreateDelayedTriggerExecutor(
             watchedRecipientId = watchedRecipientId,
             watchedRecipientObject = watchedRecipientObject,
             expiry = expiry,
+            sourceUntapCount = if (expiry == DelayedTriggerExpiry.WhileSourceTapped)
+                context.sourceUntapCount ?: com.wingedsheep.engine.core.untapCount(state.getEntity(sourceId))
+            else null,
             expiryPlayerId = expiryPlayerId,
             expiresAfterTurn = expiryPlayerId?.let { state.turnNumber + 1 },
             fireOnce = effect.trigger != null && effect.fireOnce,
@@ -275,6 +282,7 @@ class CreateDelayedTriggerExecutor(
             stopCost = stopPayerId?.let { effect.stopCost?.cost },
             stopPayerId = stopPayerId,
             stopPayerObject = stopPayerObject,
+            interveningIf = effect.interveningIf,
             carriedCollections = effect.carryCollections.associateWith { name ->
                 (context.pipeline.storedCollections[name] ?: emptyList()).map { id ->
                     CapturedObjectBinding(id, state.objectRef(id))
@@ -304,6 +312,8 @@ class CreateDelayedTriggerExecutor(
                 val baked = event.events.map { bakeChosenValuesIntoTrigger(trigger.copy(event = it), context, state).event }
                 if (baked == event.events) trigger else trigger.copy(event = EventPattern.AnyOf(baked))
             }
+            is EventPattern.BecomesBlockedEvent ->
+                event.filter?.let(bake)?.let { trigger.copy(event = event.copy(filter = it)) } ?: trigger
             is EventPattern.SpellCastEvent ->
                 bake(event.spellFilter)?.let { trigger.copy(event = event.copy(spellFilter = it)) } ?: trigger
             // Medomai's Prophecy III: "when you cast a spell with the chosen name for the first
@@ -341,6 +351,7 @@ class CreateDelayedTriggerExecutor(
         val chosen = context.pipeline.chosenValues
         val newPredicates = filter.cardPredicates.map { predicate ->
             when (predicate) {
+                CardPredicate.HasChosenColor -> context.chosenColor?.let { CardPredicate.HasColor(it) } ?: predicate
                 is CardPredicate.HasSubtypeFromVariable -> {
                     val value = chosen[predicate.variableName] ?: return@map predicate
                     CardPredicate.HasSubtype(Subtype(value))
@@ -419,7 +430,8 @@ class CreateDelayedTriggerExecutor(
         is DynamicAmount.DistinctEntitiesInCollections -> amount.collections.any { it in stored }
         is DynamicAmount.DistinctCardTypesInCollections -> amount.collections.any { it in stored }
         is DynamicAmount.DistinctNamesInCollections -> amount.collections.any { it in stored }
-        is DynamicAmount.ManaValueSumOfCollection -> amount.collectionName in stored
+        is DynamicAmount.SumOfCollection -> amount.collectionName in stored
+        is DynamicAmount.TallyInCollection -> amount.collectionName in stored
         // "<collection>_count" is a collection read like the ones above; a plain name is a stored number.
         is DynamicAmount.VariableReference ->
             !amount.variableName.endsWith("_count") || amount.variableName.removeSuffix("_count") in stored
@@ -432,7 +444,6 @@ class CreateDelayedTriggerExecutor(
         is DynamicAmount.Max -> readsPipeline(amount.left, stored) || readsPipeline(amount.right, stored)
         is DynamicAmount.Min -> readsPipeline(amount.left, stored) || readsPipeline(amount.right, stored)
         is DynamicAmount.Multiply -> readsPipeline(amount.amount, stored)
-        is DynamicAmount.IfPositive -> readsPipeline(amount.amount, stored)
         is DynamicAmount.Power -> readsPipeline(amount.exponent, stored)
         is DynamicAmount.Divide -> readsPipeline(amount.numerator, stored) || readsPipeline(amount.denominator, stored)
         is DynamicAmount.Conditional -> readsPipeline(amount.ifTrue, stored) || readsPipeline(amount.ifFalse, stored)
@@ -441,18 +452,18 @@ class CreateDelayedTriggerExecutor(
 
         // Leaves that read game state or the resolution context, never a pipeline slot. A new
         // leaf that reads a stored collection or number belongs in the `true` group above.
-        is DynamicAmount.AggregateBattlefield,
-        is DynamicAmount.AggregateZone,
+        is DynamicAmount.Aggregate,
         is DynamicAmount.CastChoice,
         DynamicAmount.CastX,
         is DynamicAmount.ContextProperty,
         is DynamicAmount.GraveyardRelativeCount,
-        is DynamicAmount.Count,
         is DynamicAmount.CountPlayersWith,
         DynamicAmount.CraftedMaterialsColorCount,
         DynamicAmount.CraftedMaterialsTotalManaValue,
         DynamicAmount.CraftedMaterialsTotalPower,
         DynamicAmount.CreaturesThatCrewedOrSaddledThisTurn,
+        is DynamicAmount.CommanderMaxManaValue,
+        is DynamicAmount.CommanderCastCount,
         is DynamicAmount.CommanderColorIdentityCount,
         is DynamicAmount.DevotionTo,
         is DynamicAmount.DistinctColorsManaSpent,
@@ -480,7 +491,7 @@ class CreateDelayedTriggerExecutor(
         is DynamicAmount.DamageSourcesThisTurn,
         is DynamicAmount.PermanentsSacrificedThisTurn,
         is DynamicAmount.SpellsCastThisTurn,
-        is DynamicAmount.StartingLifeTotal,
+        is DynamicAmount.DraftCount, is DynamicAmount.StartingDeckSize, is DynamicAmount.StartingLifeTotal,
         DynamicAmount.StationCharge,
         is DynamicAmount.SubtypeEnteredUnderControlThisTurn,
         is DynamicAmount.PermanentsEnteredUnderControlThisTurn,
@@ -491,8 +502,7 @@ class CreateDelayedTriggerExecutor(
         is DynamicAmount.TurnTracking,
         is DynamicAmount.UnlockedDoors,
         is DynamicAmount.UnspentMana,
-        DynamicAmount.XValue,
-        DynamicAmount.YourLifeTotal -> false
+        DynamicAmount.XValue -> false
     }
 
     /**
@@ -603,9 +613,11 @@ class CreateDelayedTriggerExecutor(
                 val resolvedController = effect.controllerOverride?.let { co ->
                     context.resolveTarget(co)?.let { EffectTarget.SpecificEntity(it) }
                 }
-                // A move *to* the battlefield returns a card from elsewhere; only a move off the
-                // battlefield acts on the permanent it was bound to.
-                if (resolvedId != null && effect.destination != Zone.BATTLEFIELD) bind(resolvedId, state, bound)
+                // Bind a delayed return from exile to that exiled object. The same card can leave
+                // and be exiled anew before the next end step.
+                if (resolvedId != null && effect.destination == Zone.BATTLEFIELD && effect.fromZone == Zone.EXILE) {
+                    bound += CapturedObjectBinding(resolvedId, state.objectRef(resolvedId))
+                } else if (resolvedId != null && effect.destination != Zone.BATTLEFIELD) bind(resolvedId, state, bound)
                 effect.copy(
                     target = if (resolvedId != null) EffectTarget.SpecificEntity(resolvedId) else effect.target,
                     controllerOverride = resolvedController ?: effect.controllerOverride
@@ -660,6 +672,11 @@ class CreateDelayedTriggerExecutor(
                 val resolvedId = boundObjectId(effect.target, context, state, bound, lateBoundTriggering)
                 if (resolvedId != null) effect.copy(target = EffectTarget.SpecificEntity(resolvedId)) else effect
             }
+            // Teferi's Veil refers to the attacking creature even after the attack trigger resolves.
+            is PhaseOutEffect -> {
+                val resolvedId = boundObjectId(effect.target, context, state, bound, lateBoundTriggering)
+                if (resolvedId != null) effect.copy(target = EffectTarget.SpecificEntity(resolvedId)) else effect
+            }
             is TapUntapEffect -> {
                 val resolvedId = boundObjectId(effect.target, context, state, bound, lateBoundTriggering)
                 if (resolvedId != null) effect.copy(target = EffectTarget.SpecificEntity(resolvedId)) else effect
@@ -672,6 +689,10 @@ class CreateDelayedTriggerExecutor(
             // Regent): bound like the effects above, so a creature that left the battlefield (died,
             // flickered) by the time the trigger fires gets nothing (CR 400.7).
             is AddCountersEffect -> {
+                val resolvedId = boundObjectId(effect.target, context, state, bound, lateBoundTriggering)
+                if (resolvedId != null) effect.copy(target = EffectTarget.SpecificEntity(resolvedId)) else effect
+            }
+            is RemoveAllCountersOfTypeEffect -> {
                 val resolvedId = boundObjectId(effect.target, context, state, bound, lateBoundTriggering)
                 if (resolvedId != null) effect.copy(target = EffectTarget.SpecificEntity(resolvedId)) else effect
             }
@@ -728,6 +749,14 @@ class CreateDelayedTriggerExecutor(
                 val snapshot = snapshotAmount(effect.amountSource, context, state)
                 if (snapshot !== effect.amountSource) effect.copy(amountSource = snapshot) else effect
             }
+            is ModifyStatsEffect -> {
+                // The attacker's identity comes from the later event, but an amount based on
+                // cards milled this way belongs to the instruction creating the trigger.
+                val power = snapshotPipelineAmount(effect.powerModifier, context, state)
+                val toughness = snapshotPipelineAmount(effect.toughnessModifier, context, state)
+                if (power === effect.powerModifier && toughness === effect.toughnessModifier) effect
+                else effect.copy(powerModifier = power, toughnessModifier = toughness)
+            }
             // "At the beginning of the next upkeep, create a 4/4 … token **for each creature
             // returned to your hand this way**" (The Eagles Are Coming!). The count reads the
             // pipeline collection that ran this effect, and that pipeline is gone by the time the
@@ -736,6 +765,12 @@ class CreateDelayedTriggerExecutor(
             // stays lazy so "at the beginning of your end step, create a token for each …" keeps
             // counting when the card says to count.
             is CreateTokenEffect -> {
+                val count = snapshotPipelineAmount(effect.count, context, state)
+                if (count !== effect.count) effect.copy(count = count) else effect
+            }
+            // "Reveal … until you reveal that many creature cards" (Synthetic Destiny): the exiled
+            // tokens and commanders have left the pile by then, and still count.
+            is GatherUntilMatchEffect -> {
                 val count = snapshotPipelineAmount(effect.count, context, state)
                 if (count !== effect.count) effect.copy(count = count) else effect
             }
@@ -762,11 +797,12 @@ class CreateDelayedTriggerExecutor(
             is DealDamageEffect -> {
                 val chosen = !ownTargets && (effect.target is EffectTarget.ContextTarget ||
                     effect.target is EffectTarget.BoundVariable || effect.target is EffectTarget.PipelineTarget)
-                val resolvedId = if (chosen) bakedId(effect.target, context) else null
-                if (resolvedId != null) {
-                    bind(resolvedId, state, bound)
-                    effect.copy(target = EffectTarget.SpecificEntity(resolvedId))
-                } else effect
+                // A step trigger can also name the creature from the creating event (Sawtooth
+                // Ogre). An event-based delayed trigger still resolves its own triggering entity.
+                val resolvedId = if (chosen || effect.target == EffectTarget.TriggeringEntity) {
+                    boundObjectId(effect.target, context, state, bound, lateBoundTriggering)
+                } else null
+                if (resolvedId != null) effect.copy(target = EffectTarget.SpecificEntity(resolvedId)) else effect
             }
             is DrawCardsEffect -> {
                 val target = bakedPlayer(effect.target, context, state)
@@ -776,6 +812,9 @@ class CreateDelayedTriggerExecutor(
                 val target = bakedPlayer(effect.target, context, state)
                 if (target !== effect.target) effect.copy(target = target) else effect
             }
+            // "Copy it X times" (Storm King's Thunder): X belongs to the spell that set this up.
+            is com.wingedsheep.sdk.scripting.effects.CopyTargetSpellOrAbilityEffect ->
+                effect.copy(copies = snapshotAmount(effect.copies, context, state))
             is CompositeEffect -> effect.copy(
                 effects = effect.effects.map { resolveContextTargets(it, context, state, bound, snapshots, lateBoundTriggering, ownTargets) }
             )

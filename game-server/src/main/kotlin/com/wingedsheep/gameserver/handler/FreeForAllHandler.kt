@@ -93,12 +93,7 @@ class FreeForAllHandler(
         // damage arrives from three opponents ended pods before they started. Where the *deck* came
         // from still decides which shape applies: a brought deck is paper Commander (the engine's
         // 100/40/21 defaults), a generated pool is the lobby's 60-card limited configuration.
-        val commanderFormat = when {
-            !usesCommanders -> null
-            lobby.format == com.wingedsheep.gameserver.lobby.TournamentFormat.PREMADE_DECKS ->
-                com.wingedsheep.sdk.core.Format.Commander()
-            else -> lobby.effectiveCommanderPreset.toFormat().copy(deckSize = lobby.deckSizeMin)
-        }
+        val commanderFormat = if (usesCommanders) lobby.commanderGameFormat() else null
         // CR 802 / 803 — the lobby's chosen attack rule applies to this multiplayer game.
         gameSession.attackMode = lobby.attackMode
         // CR 407 — play the game for ante when the host turned it on.
@@ -121,6 +116,7 @@ class FreeForAllHandler(
                     commanderDamageThreshold = commanderFormat.commanderDamageThreshold,
                     deckSize = commanderFormat.deckSize,
                     alwaysDivertToCommand = commanderFormat.alwaysDivertToCommand,
+                    freeMulligans = commanderFormat.freeMulligans,
                 )
             } else {
                 com.wingedsheep.sdk.core.Format.TeamVsTeam()
@@ -139,8 +135,9 @@ class FreeForAllHandler(
             // A brought deck's own printings win over the lobby's land art.
             val pins = playerState.printings
             val landArt = lobby.basicLands - pins.keys
+            val submitted = lobby.getSubmittedDeck(identity.playerId) ?: return false
             val baseDeck = BoosterGenerator.withBasicLandArt(
-                lobby.getSubmittedDeck(identity.playerId) ?: return false,
+                submitted,
                 landArt
             )
             val deckWithEgg = EasterEggDeckInjector.maybeInjectEasterEggs(
@@ -157,8 +154,9 @@ class FreeForAllHandler(
             gameSession.addPlayer(
                 playerSession, deck, commanderCardNames = commanders, commanderPrintings = pins,
                 sideboard = DeckPrintings.apply(
-                    BoosterGenerator.withCardArt(lobby.getSubmittedSideboard(identity.playerId), poolPrintings), pins,
+                    BoosterGenerator.withCardArt(lobby.sideboardFor(identity.playerId, submitted), poolPrintings), pins,
                 ),
+                draftSetup = lobby.draftSetupFor(identity.playerId, submitted),
                 companion = lobby.getSubmittedCompanion(identity.playerId),
             )
             gameSession.setPlayerPersistenceInfo(
@@ -391,9 +389,7 @@ class FreeForAllHandler(
             gameSession.associatePlayer(playerSession)
             when {
                 gameSession.isAwaitingBottomCards(identity.playerId) -> {
-                    val hand = gameSession.getHand(identity.playerId)
-                    val cardsToBottom = gameSession.getCardsToBottom(identity.playerId)
-                    ctx.sender.send(session, ServerMessage.ChooseBottomCards(hand, cardsToBottom))
+                    gameSession.getChooseBottomCardsMessage(identity.playerId)?.let { ctx.sender.send(session, it) }
                 }
                 gameSession.isMulliganPhase && !gameSession.hasMulliganComplete(identity.playerId) -> {
                     ctx.sender.send(session, gameSession.getMulliganDecision(identity.playerId))

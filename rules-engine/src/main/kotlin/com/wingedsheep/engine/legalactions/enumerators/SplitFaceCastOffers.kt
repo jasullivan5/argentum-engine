@@ -1,6 +1,9 @@
 package com.wingedsheep.engine.legalactions.enumerators
 
+import com.wingedsheep.engine.mechanics.cost.ManaSymbolCosts
 import com.wingedsheep.engine.core.CastSpell
+import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.effects.AnnouncedDivision
 import com.wingedsheep.engine.legalactions.EnumerationContext
 import com.wingedsheep.engine.legalactions.LegalAction
 import com.wingedsheep.engine.legalactions.surfacedRequirements
@@ -48,18 +51,18 @@ internal object SplitFaceCastOffers {
         val playerId = context.playerId
         val description = "Cast ${face.name}$descriptionSuffix"
 
-        // Per-face timing: the chosen half's own type line governs sorcery-speed restriction.
-        if (!face.typeLine.isInstant && !context.canPlaySorcerySpeed) return
+        // Per-face timing: only the chosen half is judged (CR 709.3a).
+        val faceDef = context.costCalculator.faceCharacteristics(cardDef, face)
+        if (!context.castTimingAllows(cardId, faceDef)) return
 
         // The half's own additional costs: an unpayable one makes the half uncastable.
-        val faceCosts = face.script.additionalCosts
+        val faceCosts = face.script.additionalCosts + ManaSymbolCosts.spell(state, faceDef.manaCost)
         val (costsPayable, costInfo) = if (faceCosts.isEmpty()) true to null
             else additionalCostPresentation(SpellCostEnumeration(context, cardId), faceCosts)
         if (!costsPayable) return
 
         val cachedSources = context.availableManaSources
         val free = useWithoutPayingManaCost || state.getEntity(cardId)?.has<com.wingedsheep.engine.state.components.identity.PlayWithoutPayingCostComponent>() == true
-        val faceDef = context.costCalculator.faceCharacteristics(cardDef, face)
         // A paid half is priced by its own target count; a free cast pays no mana cost to price.
         val pricing = if (free) null else context.costCalculator.priceByTargets(
             state, faceDef, playerId, cardId, withTable = !context.skipAutoTapPreview,
@@ -68,11 +71,17 @@ internal object SplitFaceCastOffers {
         val effectiveCost = pricing?.min ?: context.costCalculator.calculateFreeCastCost(state,
             faceDef, playerId, fromZone = com.wingedsheep.sdk.core.Zone.HAND, card = cardDef, spellId = cardId)
         val costByTargetCount = pricing?.byCountStrings()
-        if (!context.manaSolver.canPay(state, playerId, effectiveCost, precomputedSources = cachedSources)) return
+        val proposed = CastSpell(playerId, cardId, faceIndex = faceIndex, castFused = castFused, useWithoutPayingManaCost = useWithoutPayingManaCost)
+        // Relaxed for payment only: the offer keeps showing the printed cost.
+        val payableCost = if (free) effectiveCost else
+            context.castPermissionUtils.relaxSpellCostColorsIfAny(state, playerId, cardId, effectiveCost, proposed)
+        val payment = context.paymentForFace(cardId, faceDef)
+        if (!context.canPayForSpell(state, effectiveCost, payment) &&
+            (payableCost == effectiveCost || !context.canPayForSpell(state, payableCost, payment))) return
 
         val autoTapPreview = if (context.skipAutoTapPreview) null else {
             context.manaSolver
-                .solve(state, playerId, effectiveCost, precomputedSources = cachedSources)
+                .solve(state, playerId, payableCost, spellContext = payment, precomputedSources = cachedSources)
                 ?.sources?.map { it.entityId }
         }
         val manaCostString = effectiveCost.toString()
@@ -92,7 +101,7 @@ internal object SplitFaceCastOffers {
                 LegalAction(
                     actionType = "CastSpell",
                     description = description,
-                    action = CastSpell(playerId, cardId, faceIndex = faceIndex, castFused = castFused, useWithoutPayingManaCost = useWithoutPayingManaCost),
+                    action = proposed,
                     manaCostString = manaCostString,
                     manaCostByTargetCount = costByTargetCount,
                     autoTapPreview = autoTapPreview,
@@ -120,7 +129,7 @@ internal object SplitFaceCastOffers {
                 LegalAction(
                     actionType = "CastSpell",
                     description = description,
-                    action = CastSpell(playerId, cardId, faceIndex = faceIndex, targets = listOf(autoTarget), castFused = castFused, useWithoutPayingManaCost = useWithoutPayingManaCost),
+                    action = proposed.copy(targets = listOf(autoTarget)),
                     manaCostString = manaCostString,
                     manaCostByTargetCount = costByTargetCount,
                     autoTapPreview = autoTapPreview,
@@ -133,12 +142,28 @@ internal object SplitFaceCastOffers {
             return
         }
 
+        // The chosen half alone announces its division alongside its targets (CR 709.3a, 601.2d).
+        val division = AnnouncedDivision.ofSpell(face.script.spellEffect)
+        val total = division?.let {
+            AnnouncedDivision.total(
+                state, it, EffectContext(sourceId = cardId, controllerId = playerId),
+                context.predicateEvaluator.amounts, face.script.castTimeCaptures
+            )
+        }
+        val announced = division?.takeIf {
+            AnnouncedDivision.mustBeAnnouncedAtCast(it) || (!face.manaCost.hasX && (total ?: 0) > 0)
+        }
         result.add(
             LegalAction(
                 actionType = "CastSpell",
                 description = description,
-                action = CastSpell(playerId, cardId, faceIndex = faceIndex, castFused = castFused, useWithoutPayingManaCost = useWithoutPayingManaCost),
+                action = proposed,
                 validTargets = firstInfo.validTargets,
+                requiresDamageDistribution = announced != null,
+                totalDamageToDistribute = total,
+                minDamagePerTarget = announced?.let(AnnouncedDivision::minPerTarget),
+                distributionUnit = announced?.let(AnnouncedDivision::unit),
+                distributionTargetGroup = announced?.let { AnnouncedDivision.groupIndex(it, targetReqs) },
                 requiresTargets = true,
                 targetCount = firstInfo.maxTargets,
                 minTargets = firstInfo.minTargets,

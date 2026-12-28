@@ -10,6 +10,7 @@ import com.wingedsheep.engine.handlers.DecisionHandler
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PipelineState
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
+import com.wingedsheep.engine.handlers.effects.ZoneEntryOptions
 import com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.state.GameState
@@ -65,7 +66,8 @@ class DiscoverExecutor(
         context: EffectContext
     ): EffectResult {
         val controllerId = context.controllerId
-        val threshold = amountEvaluator.evaluate(state, effect.amount, context)
+        // A negative N (the toughness of a creature that died to -X/-X) counts as 0 (CR 107.1b).
+        val threshold = amountEvaluator.evaluate(state, effect.amount, context).coerceAtLeast(0)
 
         var currentState = state
         val allEvents = mutableListOf<EngineGameEvent>()
@@ -115,7 +117,7 @@ class DiscoverExecutor(
         )
 
         for (cardId in exiledCards) {
-            val result = ZoneMovementUtils.moveCardToZone(zones, currentState, cardId, Zone.EXILE)
+            val result = ZoneMovementUtils.moveCardToZone(zones, currentState, cardId, Zone.EXILE, ZoneEntryOptions(exiledBy = context.controllerId))
             if (result.outcome is Outcome.Done) {
                 currentState = result.state
                 allEvents.addAll(result.events)
@@ -199,6 +201,7 @@ class DiscoverExecutor(
             objectReferences = context.objectReferences,
             exiledCards = exiledCards.toList(),
             discoveredCardId = discoveredCard,
+            maxManaValue = threshold,
             storeDiscoveredAs = effect.storeDiscoveredAs,
             programOrigin = context.programOrigin,
             // The card's own follow-up (if any) runs first, then the DiscoveredEvent tail fires so

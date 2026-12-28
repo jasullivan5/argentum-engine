@@ -1,11 +1,13 @@
 package com.wingedsheep.engine.state.components.identity
 
+import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.Component
 import com.wingedsheep.engine.state.components.battlefield.ManaSpendingGrant
 import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.Keyword
+import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.TypeLine
 import com.wingedsheep.sdk.model.CreatureStats
@@ -54,8 +56,7 @@ data class CardComponent(
     /**
      * Precomputed from the card definition: does this card have at least one intrinsic activated
      * ability of any kind (mana, loyalty, or otherwise) activatable from the battlefield? Used by
-     * `CardPredicate.HasActivatedAbility` for the craft material clause on The Enigma Jewel ("four
-     * or more nonlands with activated abilities"). Unlike [hasNonManaActivatedAbility] this counts
+     * `CardPredicate.HasActivatedAbility`. Unlike [hasNonManaActivatedAbility] this counts
      * mana abilities. Printed abilities only — granted abilities are not counted.
      */
     val hasActivatedAbility: Boolean = false,
@@ -69,6 +70,7 @@ data class CardComponent(
      * multikicker)? Read by `CardPredicate.HasKicker` (Murasa Sproutling). Printed abilities only.
      */
     val hasKicker: Boolean = false,
+    val hasDoctorsCompanion: Boolean = false,
     /**
      * The set this card was *originally printed* in (the canonical [CardDefinition.setCode], not the
      * specific printing the player owns). Read by `CardPredicate.OriginallyPrintedInSet` to model
@@ -139,7 +141,19 @@ data class CardComponent(
      * the permanent enters (`ZoneMovementUtils.applyIntrinsicEntryCountersIfNeeded`).
      */
     val startingLoyaltyOverride: Int? = null,
+    val creatureOutsideBattlefield: com.wingedsheep.sdk.model.CreatureOutsideBattlefield? = null,
 ) : Component {
+    @kotlinx.serialization.Transient
+    private var cachedPrintedNames: PrintedNames? = null
+
+    /**
+     * This card's printed characteristics spelled the way projection spells them. Kept with the
+     * card because it is the starting point of every projection of every state the card is in; the
+     * race between two threads computing it first is harmless, both get equal immutable sets.
+     */
+    internal val printedNames: PrintedNames
+        get() = cachedPrintedNames ?: PrintedNames(this).also { cachedPrintedNames = it }
+
     // Convenience accessors
     val isCreature: Boolean get() = typeLine.isCreature
     val isLand: Boolean get() = typeLine.isLand
@@ -204,6 +218,11 @@ data class CopyOfComponent(
     val originalCardComponent: CardComponent? = null
 ) : Component
 
+/** Whether this is a copy of a spell or card rather than a card (CR 707.10a, 707.12), on the stack or waiting to be cast. */
+fun ComponentContainer.isCopyOfSpell(): Boolean =
+    get<CopyOfComponent>()?.let { it.originalCardComponent == null } == true ||
+        has<com.wingedsheep.engine.state.components.battlefield.PreparedSpellCopyComponent>()
+
 /**
  * Marks a permanent whose current copy identity is temporary and must revert to its
  * pre-copy [CardComponent] at the next end-of-turn cleanup.
@@ -231,6 +250,15 @@ data object RevertCopyAtEndOfTurnComponent : Component
  */
 @Serializable
 data object RevertCopyAtNextEndStepComponent : Component
+
+/**
+ * Marks a permanent whose current copy identity lasts "until this creature is turned face down"
+ * (`Duration.UntilTurnedFaceDown` — Vesuvan Shapeshifter). `TurnFaceDownExecutor` expires that
+ * copy layer as the permanent turns face down, before it reads the turn-up data, and drops the
+ * marker.
+ */
+@Serializable
+data object RevertCopyWhenTurnedFaceDownComponent : Component
 
 /**
  * Marks a permanent whose current copy identity lasts "until your next turn" — reverted to its
@@ -299,6 +327,10 @@ data object CantBeCopiedComponent : Component
 @Serializable
 data class DrawnThisTurnComponent(val generation: Long) : Component
 
+/** An actual change of status, including changes made by a resolving spell. */
+@Serializable
+data object TurnedFaceUpThisTurnComponent : Component
+
 /**
  * Marker: this card entered a graveyard during the current turn, recording whether it came
  * from the battlefield.
@@ -328,11 +360,13 @@ data class DrawnThisTurnComponent(val generation: Long) : Component
 @Serializable
 data class PutIntoGraveyardThisTurnComponent(
     val fromBattlefield: Boolean,
+    val fromLibrary: Boolean = false,
     /**
      * True when this arrival was a mill (CR 701.17) — set after the move by
      * `ZoneTransitionService.trackMill`. Backs `StatePredicate.MilledThisTurn`.
      */
     val milled: Boolean = false,
+    val surveilledBy: EntityId? = null,
     /**
      * True when the arrival happened during the combat phase that is still in progress (CR 506.1)
      * — set by `ZoneTransitionService.recordGraveyardArrival`, cleared by `CombatManager.endCombat`
@@ -340,3 +374,24 @@ data class PutIntoGraveyardThisTurnComponent(
      */
     val duringCombat: Boolean = false
 ) : Component
+
+/** See [CardComponent.printedNames]. The sets are shared between projections: never cast and change them. */
+internal class PrintedNames(card: CardComponent) {
+    val keywords: Set<String> = LinkedHashSet<String>().apply {
+        card.baseKeywords.forEach { add(it.name) }
+        card.baseFlags.forEach { add(it.name) }
+    }
+    val colors: Set<String> = card.colors.mapTo(LinkedHashSet()) { it.name }
+    val subtypes: Set<String> = card.typeLine.subtypes.mapTo(LinkedHashSet()) { it.value }
+
+    /** [subtypes], and every creature type if the card has changeling (CR 702.73a). */
+    val subtypesWithChangeling: Set<String> =
+        if (Keyword.CHANGELING in card.baseKeywords) subtypes + Subtype.ALL_CREATURE_TYPES else subtypes
+
+    /** Supertypes, card types and subtypes together. */
+    val types: Set<String> = LinkedHashSet<String>().apply {
+        card.typeLine.supertypes.forEach { add(it.name) }
+        card.typeLine.cardTypes.forEach { add(it.name) }
+        addAll(subtypes)
+    }
+}

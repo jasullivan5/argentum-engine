@@ -1,5 +1,6 @@
 import { useShallow } from 'zustand/react/shallow'
 import { useGameStore, type GameStore } from '@/store/gameStore.ts'
+import { counterSourceLocked, totalAllocated } from '@/store/slices/ui/distributionSlice.ts'
 import type { EntityId } from '@/types'
 import { bandIsLegal, mergedBand } from '@/utils/combatBands'
 import type { CounterRemovalCreatureInfo } from '@/types/messages.ts'
@@ -28,6 +29,8 @@ export interface CardInteractionState {
   readonly isValidTarget: boolean
   readonly isSelectedTarget: boolean
   readonly isBeingCast: boolean
+  /** [isBeingCast], but the card is being cycled: its badge must not say "Casting". */
+  readonly isBeingCycled: boolean
   readonly costIfSacrificed: string | undefined
   // Pending decision
   readonly hasPendingDecision: boolean
@@ -36,6 +39,7 @@ export interface CardInteractionState {
   readonly isManaPaymentWindow: boolean
   readonly isTriggerYesNo: boolean
   readonly isDecisionSubject: boolean
+  readonly previouslyChosen: boolean
   // Decision selection (SelectCardsDecision with useTargetingUI)
   readonly hasDecisionSelection: boolean
   readonly isValidDecisionSelection: boolean
@@ -43,6 +47,7 @@ export interface CardInteractionState {
   // Inline damage distribution — the remaining/min figures are only filled in for a target.
   readonly isDistributeTarget: boolean
   readonly distributeAllocated: number
+  readonly distributePreventsDamage: boolean
   readonly distributeRemaining: number
   readonly distributeMinPerTarget: number
   readonly distributeMaxForCard: number | undefined
@@ -50,6 +55,8 @@ export interface CardInteractionState {
   // references into the store that stay put while other creatures' allocations change.
   readonly counterCreature: CounterRemovalCreatureInfo | undefined
   readonly counterDistInner: Readonly<Record<string, number>> | undefined
+  /** This card is in a fixed-total counter removal whose total is already allocated. */
+  readonly counterDistFull: boolean
   // Selection-based payments
   readonly isInManaSelectionMode: boolean
   readonly isManaValidSource: boolean
@@ -187,6 +194,7 @@ export function selectCardInteraction(state: GameStore, input: CardInteractionIn
   const isSelectedTarget = listHas(targeting?.selectedTargets, cardId)
   const isBeingCast = isInTargetingMode && targeting.action != null &&
     'cardId' in targeting.action && targeting.action.cardId === cardId
+  const isBeingCycled = isBeingCast && targeting.action?.type === 'CycleCard'
   // Emerge (CR 702.119a): the server prices every sacrifice candidate; see GameCard for the badge.
   const costIfSacrificed = targeting?.costAfterSacrifice?.[cardId]
 
@@ -224,6 +232,10 @@ export function selectCardInteraction(state: GameStore, input: CardInteractionIn
   const counterDist = state.counterDistributionState
   const counterCreature = counterDist?.creatures.find((c) => c.entityId === cardId)
   const counterDistInner = counterCreature != null ? counterDist?.distribution[cardId] : undefined
+  const counterDistFull = counterCreature != null && counterDist != null && (
+    counterSourceLocked(counterDist, cardId) ||
+    (counterDist.requiredTotal != null && totalAllocated(counterDist.distribution) >= counterDist.requiredTotal)
+  )
 
   // Selection-based payments
   const mana = state.manaSelectionState
@@ -292,6 +304,7 @@ export function selectCardInteraction(state: GameStore, input: CardInteractionIn
     isValidTarget,
     isSelectedTarget,
     isBeingCast,
+    isBeingCycled,
     costIfSacrificed,
     hasPendingDecision: decision !== null,
     isChooseTargetsDecision,
@@ -299,16 +312,19 @@ export function selectCardInteraction(state: GameStore, input: CardInteractionIn
     isManaPaymentWindow: decision?.type === 'SelectManaSourcesDecision',
     isTriggerYesNo,
     isDecisionSubject,
+    previouslyChosen: decision?.type === 'SelectCardsDecision' && listHas(decision.previouslyChosenPermanents, cardId),
     hasDecisionSelection: decisionSelection !== null,
     isValidDecisionSelection,
     isSelectedDecisionOption,
     isDistributeTarget,
     distributeAllocated,
+    distributePreventsDamage: isDistributeTarget && distribute?.preventsDamage === true,
     distributeRemaining,
     distributeMinPerTarget,
     distributeMaxForCard,
     counterCreature,
     counterDistInner,
+    counterDistFull,
     isInManaSelectionMode: mana !== null,
     isManaValidSource: listHas(mana?.validSources, cardId),
     isManaSelected: listHas(mana?.selectedSources, cardId),

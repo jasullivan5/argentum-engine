@@ -66,6 +66,10 @@ data class MayPlayPermission(
     val entersTapped: com.wingedsheep.sdk.scripting.GameObjectFilter? = null,
     val permanent: Boolean = false,
     val expiresAfterTurn: Int? = null,
+    /** The qualifying turn is also when permission first becomes available. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val onlyOnClosingTurn: Boolean = false,
     /**
      * When set together with [expiresAfterTurn], the window closes as this step *begins* on the
      * first qualifying turn — the same floor plus active-player guard cleanup uses — rather than
@@ -150,6 +154,18 @@ data class MayPlayPermission(
      */
     val endsWhenSourceLeavesBattlefield: Boolean = false,
     /**
+     * The granting permanent as the object it was when a source-keyed window
+     * ([endsWhenSourceUncontrolled] / [endsWhenSourceLeavesBattlefield]) opened. A source that left
+     * and came back is a new object (CR 400.7), so the window closes even when both moves happened
+     * within one resolution and no state-based check ever saw the battlefield without it. Recorded
+     * for a [condition] gate too, whose source-keyed tests ask about this object (Uba Mask, Goblin
+     * Researcher). Null for
+     * permissions that read neither, and for those saved before this was recorded, which fall back
+     * to [sourceId].
+     */
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val sourceObject: com.wingedsheep.engine.state.ObjectRef? = null,
+    /**
      * When true, this permission authorizes casting spells only — a land among [cardIds] can
      * never be played through it. Mirrors
      * [com.wingedsheep.sdk.scripting.effects.GrantMayPlayFromExileEffect.nonLandOnly]: "cast"
@@ -205,6 +221,13 @@ data class MayPlayPermission(
      * ("you may cast it if it's a creature spell" — Vivien, Champion of the Wilds).
      */
     val castSpellTypes: Set<com.wingedsheep.sdk.core.CardType>? = null,
+    /** Extra affinity on a spell cast via this permission, in addition to any printed instances. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val affinityFor: com.wingedsheep.sdk.core.CardType? = null,
+    val genericCostReduction: Int = 0,
+    /** Durnan grants undaunted until the card leaves exile. Count opponents when casting. */
+    val grantsUndaunted: Boolean = false,
     /**
      * When true, a cast authorized by this permission puts the card on the stack **transformed** —
      * back face up (CR 712.8c), so the back face supplies the spell's characteristics, targets, and
@@ -244,6 +267,14 @@ data class MayPlayPermission(
      * that card, as for an ordinary grant.
      */
     val playsRemaining: Int? = null,
+    /** Only a free-cast action may use or consume this permission. */
+    val withoutPayingManaCost: Boolean = false,
+    /**
+     * Nonland types each spell already cast could occupy. Null for ordinary permissions.
+     * Keep all choices available until a later spell forces the assignment, so an artifact
+     * creature never locks out a second creature if the artifact slot was also available.
+     */
+    val castTypeHistory: List<Set<String>>? = null,
     /**
      * When true, this permission is a derived `MayPlayCardsFromExile(oncePerTurn = true)` grant
      * (Evelyn, the Covetous): a play through it spends [sourceId]'s once-per-turn allowance, marked
@@ -251,7 +282,11 @@ data class MayPlayPermission(
      * for the rest of the turn. See [oncePerTurnGranterToSpend].
      */
     val oncePerTurn: Boolean = false,
-    val timestamp: Long
+    val timestamp: Long,
+    /** Additional cards covered while the grant remains live, sharing its play budget. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val includeMatchingExiledCards: com.wingedsheep.sdk.scripting.GameObjectFilter? = null,
 ) {
     /**
      * Whether this permission's spell riders ([castColorRestriction], [castColorCount],
@@ -265,7 +300,12 @@ data class MayPlayPermission(
     ): Boolean =
         (castColorRestriction == null || castColorRestriction in castColors) &&
             (castColorCount == null || castColors.size == castColorCount) &&
-            (castSpellTypes == null || castSpellTypes.any { it in castTypes })
+            (castSpellTypes == null || castSpellTypes.any { it in castTypes }) &&
+            (castTypeHistory == null || com.wingedsheep.engine.mechanics.targeting.OnePerCardType
+                .canAssignDistinct(castTypeHistory + listOf(nonlandTypes(castTypes))))
+
+    internal fun nonlandTypes(types: Set<com.wingedsheep.sdk.core.CardType>): Set<String> =
+        types.filterNot { it == com.wingedsheep.sdk.core.CardType.LAND }.mapTo(mutableSetOf()) { it.name }
 
     /**
      * Whether this permission lets its holder cast [cardDef] as `cardFaces[faceIndex]` (null: the

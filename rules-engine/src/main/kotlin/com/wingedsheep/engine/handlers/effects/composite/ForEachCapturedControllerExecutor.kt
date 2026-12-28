@@ -35,11 +35,10 @@ import com.wingedsheep.engine.core.Outcome
  * resumed pass binds exactly what an unpaused one does.
  */
 class ForEachCapturedControllerExecutor(
-    /** The registry's plain entry point, for the effect program each controller's sub-effects run as. */
-    plainExecutor: (GameState, Effect, EffectContext) -> EffectResult
+    /** Runs each controller's sub-effects as an effect program. */
+    private val interpreter: EffectProgramInterpreter,
+    private val forEach: ForEachExecutor,
 ) : EffectExecutor<ForEachCapturedControllerEffect> {
-
-    private val interpreter = EffectProgramInterpreter(plainExecutor)
 
     override val effectType: KClass<ForEachCapturedControllerEffect> =
         ForEachCapturedControllerEffect::class
@@ -51,7 +50,7 @@ class ForEachCapturedControllerExecutor(
     ): EffectResult {
         val deadCards = context.pipeline.storedCollections[effect.collection]
             ?: return EffectResult.error(state, "No collection named '${effect.collection}' in storedCollections")
-        if (deadCards.isEmpty()) return EffectResult.success(state)
+        if (deadCards.isEmpty() && !effect.includeEmpty && effect.collectCollections.isEmpty()) return EffectResult.success(state)
 
         val original = context.pipeline.storedCollections[effect.originalCollection]
             ?: return EffectResult.error(state, "No collection named '${effect.originalCollection}' in storedCollections")
@@ -67,11 +66,13 @@ class ForEachCapturedControllerExecutor(
 
         val originalIndex: Map<EntityId, Int> = original.withIndex().associate { (i, id) -> id to i }
         val tallies = linkedMapOf<EntityId, Int>()
+        if (effect.includeEmpty) state.activePlayers.forEach { tallies[it] = 0 }
         for (deadId in deadCards) {
             val idx = originalIndex[deadId] ?: continue
-            tallies.merge(controllers[idx], 1, Int::plus)
+            val weight = context.pipeline.storedNumbers["${effect.controllerSnapshot}_power_$idx"] ?: 1
+            tallies.merge(controllers[idx], weight, Int::plus)
         }
-        if (tallies.isEmpty()) return EffectResult.success(state)
+        if (tallies.isEmpty() && effect.collectCollections.isEmpty()) return EffectResult.success(state)
 
         // Sort controllers by turn order, starting from the active player, for deterministic
         // ordering of any state-mutating sub-effects (damage, life loss, etc.).
@@ -81,6 +82,19 @@ class ForEachCapturedControllerExecutor(
             .filter { tallies.containsKey(it) }
             .map { it to tallies.getValue(it) }
 
+        if (effect.collectCollections.isNotEmpty()) {
+            // Reuse the standard collector, including its decision continuation. An empty
+            // tally also goes through it so the following move reads an empty collection.
+            val loop = ForEachEffect(
+                space = IterationSpace.Players(Player.Each),
+                body = effect.effects.singleOrNull() ?: CompositeEffect(effect.effects),
+                collectCollections = effect.collectCollections,
+            )
+            val items = ordered.map { (player, count) ->
+                ForEachItem.OfPlayer(player, boundNumbers = mapOf(effect.countVariable to count), keptCollections = null)
+            }
+            return forEach.processItems(state, loop, items, context)
+        }
         return processControllers(state, effect, ordered, context)
     }
 
@@ -114,7 +128,7 @@ class ForEachCapturedControllerExecutor(
             val stateForExecution = if (remaining.isNotEmpty()) {
                 val continuation = ForEachContinuation(
                     remainingItems = remaining.map { (id, n) ->
-                        ForEachItem.OfPlayer(id, boundNumbers = mapOf(effect.countVariable to n), keepCollections = true)
+                        ForEachItem.OfPlayer(id, boundNumbers = mapOf(effect.countVariable to n), keptCollections = null)
                     },
                     effect = ForEachEffect(
                         // Resume-only carrier: the items are already enumerated, so the
@@ -154,6 +168,7 @@ class ForEachCapturedControllerExecutor(
                 updatedSacrificedPermanents = stored.updatedSacrificedPermanents + result.updatedSacrificedPermanents,
                 updatedDepartedPermanents = stored.updatedDepartedPermanents + result.updatedDepartedPermanents,
                 updatedPermittedMoves = stored.updatedPermittedMoves + result.updatedPermittedMoves,
+                updatedManaPaid = result.updatedManaPaid ?: stored.updatedManaPaid,
             )
         }
 

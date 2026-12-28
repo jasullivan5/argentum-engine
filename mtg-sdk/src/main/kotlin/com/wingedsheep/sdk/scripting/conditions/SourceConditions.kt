@@ -3,8 +3,10 @@ package com.wingedsheep.sdk.scripting.conditions
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.events.DamageType
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -18,19 +20,7 @@ import kotlinx.serialization.Serializable
 // =============================================================================
 
 /**
- * Condition: "If you control this permanent"
- * Checks whether the effect's controllerId matches the source's controller.
- * Used in contexts where controllerId is overridden (e.g., per-player iteration)
- * to gate effects that should only apply to the source's actual controller.
- */
-@SerialName("YouControlSource")
-@Serializable
-data object YouControlSource : Condition {
-    override val description: String = "if you control this permanent"
-}
-
-/**
- * Condition: the effect's source dealt damage of [damageType] to [player] this turn —
+ * Condition: the effect's source dealt damage of [damageType] to [player], this turn or (with [thisTurnOnly] false) ever —
  * [DamageType.Any] (the default) for combat or noncombat alike, [DamageType.Combat] /
  * [DamageType.NonCombat] for one kind. Reads the source's per-recipient damage memory, so it
  * answers for the source *as the current object*: a permanent that left the battlefield and
@@ -42,14 +32,24 @@ data object YouControlSource : Condition {
  * this creature this turn" (Wicked Akuba) and, with [DamageType.Combat], "target player who was
  * dealt combat damage by this creature this turn" (Hope of Ghirapur).
  */
+// The wire name predates [SourceDealtDamageToPlayer.thisTurnOnly]; saved games and goldens carry it.
 @SerialName("SourceDealtDamageToPlayerThisTurn")
 @Serializable
-data class SourceDealtDamageToPlayerThisTurn(
+data class SourceDealtDamageToPlayer(
     val player: Player,
-    val damageType: DamageType = DamageType.Any
+    val damageType: DamageType = DamageType.Any,
+    /** False tests the current object's entire damage history (Diseased Vermin). */
+    val thisTurnOnly: Boolean = true,
+    val creatureName: String? = null
 ) : Condition {
-    override val description: String =
-        "if this dealt ${damageType.description.let { if (it.isEmpty()) "" else "$it " }}damage to ${player.description} this turn"
+    init {
+        require(creatureName == null || (!thisTurnOnly && damageType == DamageType.Combat))
+    }
+    override val description: String = if (creatureName != null)
+        "if a creature named $creatureName dealt combat damage to ${player.description} this game"
+    else
+        "if this dealt ${damageType.description.let { if (it.isEmpty()) "" else "$it " }}damage to ${player.description}" +
+            if (thisTurnOnly) " this turn" else " this game"
 }
 
 /**
@@ -59,16 +59,20 @@ data class SourceDealtDamageToPlayerThisTurn(
  * current object and survives it leaving combat; a returned creature has attacked nobody
  * (CR 400.7), while an ability that outlives the creature reads its last known record (CR 608.2h).
  *
- * Inside `ForEachPlayer(Player.Each)`, `SourceAttackedPlayerThisTurn(Player.You)` asks the
+ * Inside `ForEachPlayer(Player.Each)`, `SourceAttackedPlayer(Player.You)` asks the
  * question of each player in turn — "each player this creature attacked this turn loses the
  * game" (Angel of Destiny).
  */
-@SerialName("SourceAttackedPlayerThisTurn")
+@SerialName("SourceAttackedPlayer")
 @Serializable
-data class SourceAttackedPlayerThisTurn(
-    val player: Player
+data class SourceAttackedPlayer(
+    val player: Player,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val lastCombatOf: Player? = null,
 ) : Condition {
-    override val description: String = "if this attacked ${player.description} this turn"
+    override val description: String = "if this attacked ${player.description} " +
+        if (lastCombatOf == null) "this turn" else "during ${lastCombatOf.possessive} last combat"
 }
 
 /**
@@ -162,29 +166,59 @@ data object SourceIsModified : Condition {
 }
 
 /**
- * Condition: "If you cast this spell from your hand"
- * Used for Phage the Untouchable's ETB trigger condition.
- * Checks whether the source permanent was cast from the hand (as opposed to
- * being put onto the battlefield by another effect).
- */
-@SerialName("WasCastFromHand")
-@Serializable
-data object WasCastFromHand : Condition {
-    override val description: String = "you cast it from your hand"
-}
-
-/**
- * Condition: "If you cast this spell" (from any zone).
- * Used as an intervening-if condition on ETB triggers like Sunderflock's
- * ("if you cast it"). True iff the source permanent entered the battlefield via
- * stack resolution of a cast — i.e., it has a CastFromHand or CastFromGraveyard
- * marker. False if the permanent was put onto the battlefield by another effect
- * (e.g., reanimation, Show and Tell, token creation).
+ * Condition: the source was cast — "if it was cast", "if you cast it from your hand", "if this spell
+ * was cast from a graveyard". False for a permanent put onto the battlefield by another effect
+ * (reanimation, a token) and for a copy of a spell (CR 707.10).
+ *
+ * The three axes are independent, because printed text combines them freely:
+ *  - [zone] is where it was cast from; null accepts anywhere.
+ *  - [caster] is who cast it. [Player.You] is the printed "if **you** cast it" (Phage the
+ *    Untouchable, Sunderflock): "you" is the source's controller (CR 109.5), so a player who took the
+ *    spell on the stack didn't cast it. Null accepts anyone's cast (The Tarrasque's "as long as it
+ *    was cast").
+ *  - [zoneOwner] is whose [zone] it was. [Player.You] is the printed "from **your** hand" (Approach
+ *    of the Second Sun), which a card cast from an opponent's hand (Sen Triplets) doesn't satisfy.
+ *    Null is "from **a** graveyard". A hand, graveyard or library is its cards' owner's; exile has no
+ *    owner, so leave it null there.
+ *
+ * It reads a resolving spell, a permanent that came from one (also under projection, so it can gate a
+ * static ability), and a permanent that has left since through last-known information. A permanent
+ * records the zones hand, graveyard, library and exile; any other [zone] never matches one.
+ * [TriggeringEntityWasCast] asks the same of a triggering permanent.
  */
 @SerialName("WasCast")
 @Serializable
-data object WasCast : Condition {
-    override val description: String = "you cast it"
+data class WasCast(
+    val zone: Zone? = null,
+    val caster: Player? = null,
+    val zoneOwner: Player? = null
+) : Condition {
+    init {
+        require(zoneOwner == null || zone?.hasOwner == true) { "zoneOwner needs a zone each player has their own of" }
+    }
+
+    override val description: String = describeCast(
+        if (zone == null) "it" else "this spell", zone, caster, zoneOwner
+    )
+}
+
+/** Whether each player has their own of this zone, so "your hand" names one. */
+internal val Zone.hasOwner: Boolean
+    get() = this == Zone.HAND || this == Zone.GRAVEYARD || this == Zone.LIBRARY
+
+/** "you cast it from your hand", "this spell was cast from a graveyard", "it was cast". */
+internal fun describeCast(subject: String, zone: Zone?, caster: Player?, zoneOwner: Player?): String = buildString {
+    append(if (caster == null) "$subject was cast" else "${caster.description} cast it")
+    if (zone != null) {
+        append(" from ")
+        append(
+            when (zoneOwner) {
+                null -> zone.displayName
+                Player.You -> "your ${zone.noun}"
+                else -> "their ${zone.noun}"
+            }
+        )
+    }
 }
 
 /**
@@ -283,7 +317,7 @@ internal fun provenanceZoneText(zone: Zone): String = when (zone) {
 /**
  * Condition: "if this is in [zones]" — where the ability's source object sits *right now*.
  *
- * Distinct from [WasCastFromZone], which asks where a spell came *from* at cast time and is frozen
+ * Distinct from [WasCast]'s zone, which asks where a spell came *from* at cast time and is frozen
  * for the rest of the spell's life. This one is a live lookup, so it answers differently before and
  * after the source moves.
  *
@@ -295,29 +329,31 @@ internal fun provenanceZoneText(zone: Zone): String = when (zone) {
  * [com.wingedsheep.sdk.scripting.TriggeredAbility.activeZones]; gating the effect on this condition
  * is what supplies the resolution-time half.
  *
- * Evaluates identically at resolution and during projection — it reads only zone membership.
+ * During projection it reads zone membership alone. At resolution the source must also still be the
+ * **same object** (CR 400.7): one that left and came back, or went from one listed zone to another,
+ * answers no, unless this same resolution moved it.
  */
 @SerialName("SourceInZone")
 @Serializable
-data class SourceInZone(val zones: Set<Zone>) : Condition {
+data class SourceInZone(
+    val zones: Set<Zone>,
+    /** In an ordered graveyard, the card put there immediately after this one must match. */
+    val directlyAbove: GameObjectFilter? = null
+) : Condition {
     init {
+        require(directlyAbove == null || zones == setOf(Zone.GRAVEYARD))
         require(zones.isNotEmpty()) { "SourceInZone needs at least one zone" }
     }
 
     override val description: String =
         "this is " + zones.sortedBy { it.ordinal }
-            .joinToString(" or ") { if (it == Zone.BATTLEFIELD) "on the battlefield" else "in ${it.displayName}" }
-}
+            .joinToString(" or ") { if (it == Zone.BATTLEFIELD) "on the battlefield" else "in ${it.displayName}" } +
+            (directlyAbove?.let { " with a ${it.description} card directly above it" } ?: "")
 
-/**
- * Condition: "If this spell was cast from [zone]"
- * Used for flashback spells and other zone-dependent effects.
- * Checks whether the spell was cast from the specified zone.
- */
-@SerialName("WasCastFromZone")
-@Serializable
-data class WasCastFromZone(val zone: Zone) : Condition {
-    override val description: String = "this spell was cast from ${zone.displayName}"
+    override fun applyTextReplacement(replacer: TextReplacer): Condition {
+        val changed = directlyAbove?.applyTextReplacement(replacer)
+        return if (changed === directlyAbove) this else copy(directlyAbove = changed)
+    }
 }
 
 /**
@@ -507,8 +543,13 @@ data object SourceReturnedAsEnchantment : Condition {
  */
 @SerialName("SourceChosenModeIs")
 @Serializable
-data class SourceChosenModeIs(val modeId: String) : Condition {
-    override val description: String = "if the chosen mode is \"$modeId\""
+data class SourceChosenModeIs(
+    val modeId: String,
+    /** For a mode each player chose separately, whose answer to read. */
+    val player: Player? = null,
+) : Condition {
+    override val description: String = if (player == null) "if the chosen mode is \"$modeId\""
+        else "if ${player.description} chose \"$modeId\""
 }
 
 /**
@@ -520,31 +561,38 @@ data class SourceChosenModeIs(val modeId: String) : Condition {
  * effect on "a color was chosen", `CastChoiceMade(ChoiceSlot.KICKED)` is "this spell was kicked".
  *
  * @property slot Which cast-choice slot must hold a value.
+ * @property spell Read the named spell's cost declarations at resolution instead of the source's.
  */
 @SerialName("CastChoiceMade")
 @Serializable
-data class CastChoiceMade(val slot: com.wingedsheep.sdk.scripting.ChoiceSlot) : Condition {
+data class CastChoiceMade(
+    val slot: com.wingedsheep.sdk.scripting.ChoiceSlot,
+    val spell: EffectTarget.SingleEntity? = null
+) : Condition {
+    private val subject: String get() = if (spell == null) "this spell" else "that spell"
+
     // Flag-shaped slots record "this cost was paid / this thing was declared" rather than a chosen
     // value, so "if a bargained was chosen" would read as nonsense — phrase those the way the cards
     // do. Value slots keep the generic wording.
     override val description: String = when (slot) {
-        com.wingedsheep.sdk.scripting.ChoiceSlot.KICKED -> "if this spell was kicked"
+        com.wingedsheep.sdk.scripting.ChoiceSlot.KICKED -> "if $subject was kicked"
         // "Kicker [A] and/or [B]" (CR 702.33f) — the engine has no cost text here, so name the
         // kicker by its printed position; a card prints its own wording in `description`.
         com.wingedsheep.sdk.scripting.ChoiceSlot.FIRST_KICKER -> "if it was kicked with its first kicker"
         com.wingedsheep.sdk.scripting.ChoiceSlot.SECOND_KICKER -> "if it was kicked with its second kicker"
         com.wingedsheep.sdk.scripting.ChoiceSlot.BARGAINED -> "if it was bargained"
-        com.wingedsheep.sdk.scripting.ChoiceSlot.ENTWINED -> "if this spell was entwined"
+        com.wingedsheep.sdk.scripting.ChoiceSlot.ENTWINED -> "if $subject was entwined"
         com.wingedsheep.sdk.scripting.ChoiceSlot.EVIDENCE_COLLECTED -> "if evidence was collected"
-        com.wingedsheep.sdk.scripting.ChoiceSlot.ADDITIONAL_COST_PAID -> "if this spell's additional cost was paid"
+        com.wingedsheep.sdk.scripting.ChoiceSlot.ADDITIONAL_COST_PAID -> "if $subject's additional cost was paid"
         com.wingedsheep.sdk.scripting.ChoiceSlot.SNEAK -> "if its sneak cost was paid"
         com.wingedsheep.sdk.scripting.ChoiceSlot.WEB_SLUNG -> "if it was cast using web-slinging"
-        com.wingedsheep.sdk.scripting.ChoiceSlot.MAYHEM_CAST -> "if this spell's mayhem cost was paid"
+        com.wingedsheep.sdk.scripting.ChoiceSlot.MAYHEM_CAST -> "if $subject's mayhem cost was paid"
         com.wingedsheep.sdk.scripting.ChoiceSlot.WATERBEND_PAID -> "if its waterbend cost was paid"
         com.wingedsheep.sdk.scripting.ChoiceSlot.GIFT_PROMISED -> "if the gift was promised"
-        com.wingedsheep.sdk.scripting.ChoiceSlot.FORETOLD -> "if this spell was foretold"
-        com.wingedsheep.sdk.scripting.ChoiceSlot.MADNESS_CAST -> "if this spell's madness cost was paid"
+        com.wingedsheep.sdk.scripting.ChoiceSlot.FORETOLD -> "if $subject was foretold"
+        com.wingedsheep.sdk.scripting.ChoiceSlot.MADNESS_CAST -> "if $subject's madness cost was paid"
         com.wingedsheep.sdk.scripting.ChoiceSlot.SURGE_CAST -> "if its surge cost was paid"
+        com.wingedsheep.sdk.scripting.ChoiceSlot.PROWL_CAST -> "if its prowl cost was paid"
         com.wingedsheep.sdk.scripting.ChoiceSlot.SELF_ZONE_COST_PAID -> "if it was cast this way"
         else -> "if a ${slot.name.lowercase().replace('_', ' ')} was chosen"
     }
@@ -568,23 +616,6 @@ data class CastChoiceIs(
     val value: String
 ) : Condition {
     override val description: String = "if the chosen ${slot.name.lowercase().replace('_', ' ')} is \"$value\""
-}
-
-/**
- * Condition: "If a [subtype] was sacrificed this way"
- * Checks whether any permanent sacrificed as part of the cost had the given subtype
- * (using projected subtypes snapshotted at time of sacrifice).
- *
- * Used for cards like Thallid Omnivore: "If a Saproling was sacrificed this way, you gain 2 life."
- */
-@SerialName("SacrificedPermanentHadSubtype")
-@Serializable
-data class SacrificedPermanentHadSubtype(val subtype: String) : Condition {
-    override val description: String = "if a $subtype was sacrificed this way"
-    override fun applyTextReplacement(replacer: TextReplacer): Condition {
-        val newSubtype = replacer.replaceSubtype(Subtype(subtype))
-        return if (newSubtype.value == subtype) this else SacrificedPermanentHadSubtype(newSubtype.value)
-    }
 }
 
 /**
@@ -626,46 +657,6 @@ data class ExiledAsCostHadSubtype(val subtype: String) : Condition {
         val newSubtype = replacer.replaceSubtype(Subtype(subtype))
         return if (newSubtype.value == subtype) this else ExiledAsCostHadSubtype(newSubtype.value)
     }
-}
-
-/**
- * Condition: "If the sacrificed permanent was legendary."
- *
- * Reads `EffectContext.sacrificedPermanents` (snapshots captured at cost-payment time
- * or by a same-spell sacrifice effect like a symmetric edict) and matches when at
- * least one snapshot's projected supertypes contain `LEGENDARY`. Snapshotting the
- * supertype set at sacrifice time means a "became legendary" continuous effect that
- * wore off between sacrifice and resolution still counts — the legendary fact is
- * frozen at the moment of payment.
- *
- * Used by LTR's sacrifice-rider cards:
- *  - Nasty End ("If the sacrificed creature was legendary, draw three cards instead.")
- *  - Gríma Wormtongue ("If the sacrificed creature was legendary, amass Orcs 2.")
- */
-@SerialName("SacrificedPermanentWasLegendary")
-@Serializable
-data object SacrificedPermanentWasLegendary : Condition {
-    override val description: String = "if the sacrificed creature was legendary"
-}
-
-/**
- * Condition: "If the sacrificed creature was suspected." (CR 701.60a)
- *
- * The suspect sibling of [SacrificedPermanentWasLegendary], reading the same
- * `EffectContext.sacrificedPermanents` snapshots — here the `wasSuspected` flag, frozen at
- * cost-payment time. It has to be last-known information (CR 608.2h): the suspected designation is
- * a floating effect keyed on the entity, and by the time the ability resolves the sacrificed
- * creature and its floating effects are both gone.
- *
- * Asks specifically "was it *suspected*", not "did it have menace" — the menace and can't-block
- * halves of `Effects.Suspect` are separate sub-effects that any number of other cards also grant.
- *
- * Used by MKM's Agency Coroner ("If the sacrificed creature was suspected, draw two cards instead").
- */
-@SerialName("SacrificedPermanentWasSuspected")
-@Serializable
-data object SacrificedPermanentWasSuspected : Condition {
-    override val description: String = "if the sacrificed creature was suspected"
 }
 
 /**

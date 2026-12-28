@@ -70,7 +70,9 @@ data class DealDamageEffect(
      * "each player dealt damage this way" (Chandra, Roaring Flame's −7: each such player gets an
      * emblem). A recipient whose damage was wholly prevented is not in it.
      */
-    val storeDamagedAs: String? = null
+    val storeDamagedAs: String? = null,
+    /** Only for damage this instruction deals to a creature. Other recipients remain unrestricted. */
+    val creatureDamageCantBePreventedOrRedirected: Boolean = false
 ) : Effect {
     /** Convenience constructor for fixed amounts */
     constructor(amount: Int, target: EffectTarget, cantBePrevented: Boolean = false, damageSource: EffectTarget? = null)
@@ -98,7 +100,9 @@ data class DealDamageEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newAmount = amount.applyTextReplacement(replacer)
-        return if (newAmount !== amount) copy(amount = newAmount) else this
+        val newTarget = target.applyTextReplacement(replacer)
+        return if (newAmount !== amount || newTarget !== target)
+            copy(amount = newAmount, target = newTarget) else this
     }
 }
 
@@ -137,11 +141,20 @@ data class AmplifyDamageThisTurnEffect(
     val bonus: DynamicAmount,
     val appliesTo: EventPattern.DamageEvent,
     val multiplier: Int = 1,
+    /** When set, consume this replacement on that object's next matching damage event. */
+    val nextInstanceOf: EffectTarget? = null,
+    /** Restrict every matching event to this object, captured as the effect resolves. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val onlyFromSource: EffectTarget? = null,
 ) : Effect {
     init {
         require(multiplier >= 1) { "AmplifyDamageThisTurnEffect.multiplier must be at least 1" }
         require(multiplier == 1 || bonus == DynamicAmount.Fixed(0)) {
             "AmplifyDamageThisTurnEffect multiplies or adds, never both"
+        }
+        require(nextInstanceOf == null || onlyFromSource == null) {
+            "AmplifyDamageThisTurnEffect follows one source, for its next instance or for the whole turn"
         }
     }
 
@@ -158,12 +171,21 @@ data class AmplifyDamageThisTurnEffect(
             else -> "$multiplier times that damage"
         }
         val plus = if (multiplier > 1) "" else " plus $amount"
+        if (nextInstanceOf != null) {
+            val kind = appliesTo.damageType.description.let { if (it.isEmpty()) "" else "$it " }
+            return "The next time that source would deal ${kind}damage this turn, it deals $scaled$plus instead"
+        }
+        if (onlyFromSource != null) {
+            return "Each time ${onlyFromSource.description} would deal damage this turn, it deals $scaled$plus instead"
+        }
         return "Until end of turn, if ${appliesTo.description}, it's $scaled$plus instead"
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newBonus = bonus.applyTextReplacement(replacer)
-        return if (newBonus !== bonus) copy(bonus = newBonus) else this
+        val newAppliesTo = (appliesTo.applyTextReplacement(replacer) as EventPattern.DamageEvent)
+        return if (newBonus === bonus && newAppliesTo === appliesTo) this
+        else copy(bonus = newBonus, appliesTo = newAppliesTo)
     }
 }
 
@@ -184,7 +206,7 @@ data class AmplifyDamageThisTurnEffect(
  * replacement because it (a) is created by a resolving ability and outlives its source, (b) is
  * duration-bounded, and (c) is scoped to a *specific* player captured at resolution — not "you" / "an
  * opponent" relative to a battlefield host. Read directly during damage resolution by
- * `DamageUtils.applyStaticDamageAmplification`, which runs for both combat (per already-assigned
+ * `DamageReplacementChain`, which runs for both combat (per already-assigned
  * recipient, so trample/assignment happens before doubling) and noncombat damage.
  */
 @SerialName("DoubleDamageToPlayer")
@@ -246,9 +268,9 @@ data class DamageToTargetCantBePreventedThisTurnEffect(
  * Deal damage to multiple targets, dividing the total as you choose.
  * Used for cards like Forked Lightning ("4 damage divided among 1-3 targets").
  *
- * [totalDamage] is the fixed total. [dynamicTotal], when non-null, is evaluated at resolution and
- * overrides [totalDamage] — used by effects whose total is computed when they resolve (Ureni, the
- * Song Unending: "X damage divided as you choose ..., where X is the number of lands you control").
+ * [totalDamage] is the fixed total. [dynamicTotal], when non-null, is evaluated as the spell or
+ * ability goes on the stack (CR 601.2d) and overrides [totalDamage] (Ureni, the Song Unending:
+ * "X damage divided as you choose ..., where X is the number of lands you control").
  * The set of targets among which the total is divided comes from the ability's target requirement
  * (e.g. `TargetObject(unlimited = true, filter = CreatureOrPlaneswalker opponent controls)`), so
  * "any number of target" forms divide the total only among the targets actually chosen.
@@ -279,6 +301,12 @@ data class DividedDamageEffect(
             "Deal damage equal to ${dynamicTotal.description} divided as you choose among the targets"
         else
             "Deal $totalDamage damage divided as you choose among $minTargets to $maxTargets target creatures"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newDynamicTotal = dynamicTotal?.applyTextReplacement(replacer)
+        return if (newDynamicTotal === dynamicTotal) this
+        else copy(dynamicTotal = newDynamicTotal)
+    }
 }
 
 /**
@@ -307,6 +335,11 @@ data class DistributeDamageAmongCollectionEffect(
 ) : Effect {
     override val description: String =
         "${damageSource.description} deals damage equal to ${amount.description} divided among those permanents"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAmount = amount.applyTextReplacement(replacer)
+        return if (newAmount === amount) this else copy(amount = newAmount)
+    }
 }
 
 /**
@@ -330,9 +363,15 @@ data class FightEffect(
      * ordinary fight card leaves it unset. Built for The Last Agni Kai: "If the creature the
      * opponent controls is dealt excess damage this way, add that much {R}."
      */
-    val excessDamageVariable: String? = null
+    val excessDamageVariable: String? = null,
+    /** Pair corresponding members of two stored collections. Unpaired members do not fight. */
+    val pairCollections: Boolean = false,
 ) : Effect {
-    override val description: String = "${target1.description} fights ${target2.description}"
+    init {
+        require(!pairCollections || (target1 is EffectTarget.PipelineTarget && target2 is EffectTarget.PipelineTarget))
+    }
+    override val description: String = if (pairCollections) "Each creature fights a different one of those creatures"
+        else "${target1.description} fights ${target2.description}"
 }
 
 /**

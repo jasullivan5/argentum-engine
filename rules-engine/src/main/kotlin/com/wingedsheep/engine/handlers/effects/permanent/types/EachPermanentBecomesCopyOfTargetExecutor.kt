@@ -7,7 +7,6 @@ import com.wingedsheep.engine.handlers.effects.copy.withCopyIdentity
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.core.EffectResult
-import com.wingedsheep.engine.event.GrantedActivatedAbility
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.BattlefieldFilterUtils
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
@@ -50,12 +49,8 @@ import kotlin.reflect.KClass
  * [EachPermanentBecomesCopyOfTargetEffect.exceptions] carries every characteristic modification
  * (name, added/removed types, keywords, base P/T, colors) and is applied by the shared
  * [CopyExceptionApplier], the same helper the token-copy path uses.
- * [EachPermanentBecomesCopyOfTargetEffect.retainActivatingAbility]
- * re-grants the activated ability that created the copy: replacing the card component drops every
- * printed ability of the original card, so the ability has to come back through the durable
- * granted-activated-ability record, which is keyed by entity and so rides along through further
- * copies. Likeness Looter's "{X}: … becomes a copy of target creature card in your graveyard with
- * mana value X, except it has flying and this ability" is both riders at once.
+ * [EachPermanentBecomesCopyOfTargetEffect.retainActivatingAbility] adds the resolving ability
+ * to those same copiable characteristics, so a later copy inherits it.
  */
 class EachPermanentBecomesCopyOfTargetExecutor(
     private val predicateEvaluator: PredicateEvaluator,
@@ -95,13 +90,7 @@ class EachPermanentBecomesCopyOfTargetExecutor(
                 listOf(affectedId)
             }
         } else {
-            BattlefieldFilterUtils.findMatchingOnBattlefield(
-                state,
-                effect.filter.baseFilter,
-                context,
-                excludeSelfId = if (effect.filter.excludeSelf) context.sourceId else null,
-                predicateEvaluator = predicateEvaluator
-            )
+            BattlefieldFilterUtils.resolveGroup(state, effect.filter, context, predicateEvaluator)
                 // "each OTHER … becomes a copy of that …" — the copy source keeps its own identity
                 // (and any counter just placed on it), so exclude the target from the affected set.
                 .filterNot { effect.excludeTarget && it == targetId }
@@ -119,6 +108,14 @@ class EachPermanentBecomesCopyOfTargetExecutor(
             affected = affected.filter { it == hostId }
         }
 
+        // Here the duration refers to the source of the copied characteristics.
+        val copyAnchor = if (effect.duration is Duration.WhileSourceTapped) {
+            if (targetId !in state.getBattlefield() ||
+                state.getEntity(targetId)?.has<com.wingedsheep.engine.state.components.battlefield.TappedComponent>() != true
+            ) return EffectResult.success(state)
+            targetId
+        } else attachedSourceId
+
         if (affected.isEmpty()) {
             return EffectResult.success(state)
         }
@@ -134,29 +131,49 @@ class EachPermanentBecomesCopyOfTargetExecutor(
         // Anything else degrades to permanent.
         var newState = state
         val events = mutableListOf<com.wingedsheep.engine.core.GameEvent>()
+        // For "except it has this ability" on a reflexive trigger, the copiable text
+        // includes the enclosing trigger and its payment, not just the "when you do" part.
+        val retainedTrigger = if (effect.exceptions.retainResolvingTriggeredAbility) {
+            val source = context.sourceId?.let { state.getEntity(it)?.get<CardComponent>() }
+            val abilities = source?.let {
+                cardRegistry.getCard(it.cardDefinitionId)?.triggeredAbilities.orEmpty() + it.copyTriggeredAbilities
+            }.orEmpty()
+            abilities.firstOrNull {
+                (it.effect as? com.wingedsheep.sdk.scripting.effects.ReflexiveTriggerEffect)?.reflexiveEffect == effect
+            } ?: context.resolvingTriggeredAbility?.let { resolving ->
+                // In the source's own words when it still has it, as for the activated ability below.
+                abilities.firstOrNull { it.id == resolving.id } ?: resolving
+            }
+        } else null
+        // The activation snapshot survives changes to the source and to its granting effect. A text
+        // change isn't copiable (CR 707.2) and reads the ability again on the copy, so keep the
+        // words the source has it in, not the changed ones it was activated with.
+        // Store it in this copy layer so a later temporary copy can hide it and then restore it.
+        val retainedAbility = context.activatedAbility?.takeIf { effect.retainActivatingAbility }?.let { activated ->
+            val source = context.sourceId
+            val container = source?.let(state::getEntity)
+            val own = container?.get<CardComponent>()?.let {
+                com.wingedsheep.engine.state.components.identity.ownActivatedAbilitiesAsPrinted(
+                    it, cardRegistry.getCard(it.cardDefinitionId),
+                    container.get<com.wingedsheep.engine.state.components.battlefield.ClassLevelComponent>()?.currentLevel,
+                )
+            }.orEmpty()
+            own.firstOrNull { it.id == activated.id }
+                ?: state.grantedActivatedAbilities.firstOrNull { it.entityId == source && it.ability.id == activated.id }?.ability
+                ?: activated
+        }
+        val model = if (retainedAbility == null) targetCard
+            else CopyExceptionApplier.withRetainedAbility(targetCard, retainedAbility, cardRegistry)
         for (entityId in affected) {
             newState = becomeCopyInPlace(
-                newState, entityId, targetCard, effect.exceptions, effect.duration, context.controllerId,
-                cardRegistry, context.resolvingTriggeredAbility, attachedSourceId,
+                newState, entityId, model, effect.exceptions, effect.duration, context.controllerId,
+                cardRegistry, retainedTrigger, copyAnchor,
             ) ?: continue
 
             events.add(com.wingedsheep.engine.core.CopiableCharacteristicsChangedEvent(entityId))
 
-            if (effect.exceptions.retainResolvingTriggeredAbility && context.resolvingTriggeredAbility != null) {
+            if (retainedTrigger != null) {
                 events.add(com.wingedsheep.engine.core.CopiableTriggeredAbilityAddedEvent(entityId))
-            }
-
-            // The activation snapshot survives changes to the source and to its granting effect.
-            val retainedAbility = context.activatedAbility
-            if (effect.retainActivatingAbility && retainedAbility != null &&
-                newState.grantedActivatedAbilities.none {
-                    it.entityId == entityId && it.ability.id == retainedAbility.id
-                }
-            ) {
-                newState = newState.copy(
-                    grantedActivatedAbilities = newState.grantedActivatedAbilities +
-                        GrantedActivatedAbility(entityId, retainedAbility, Duration.Permanent)
-                )
             }
         }
 
@@ -270,6 +287,9 @@ internal fun becomeCopyInPlace(
         when (duration) {
             Duration.EndOfTurn -> updated = updated.with(RevertCopyAtEndOfTurnComponent)
             Duration.UntilNextEndStep -> updated = updated.with(RevertCopyAtNextEndStepComponent)
+            Duration.UntilTurnedFaceDown -> updated = updated.with(
+                com.wingedsheep.engine.state.components.identity.RevertCopyWhenTurnedFaceDownComponent
+            )
             Duration.UntilYourNextTurn -> updated = updated.with(
                 RevertCopyAtYourNextTurnComponent(controllerId)
             )

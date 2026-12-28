@@ -8,7 +8,6 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.activeManaSpendingScope
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
 import com.wingedsheep.engine.state.components.identity.TextChanges
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.Zone
@@ -226,14 +225,12 @@ class ScopedManaActivationPlanner(private val services: EngineServices, private 
                         }
                         (candidate.minX..maximum).asSequence()
                     } else sequenceOf(null)
-                    val tapCost = TextChanges.of(current, base.sourceId)
-                        ?.let { ability.cost.applyTextReplacement(it) } ?: ability.cost
-                    val tap = fixedTapCost(tapCost)
+                    val tap = fixedTapCost(ability.cost)
                     val taps = if (tap == null) sequenceOf(emptyList()) else {
                         val options = services.costHandler.findMatchingCardsUnified(
                             current, current.controlledBattlefield(player), tap.filter, player, sourceId = base.sourceId)
                             .filter { (!tap.excludeSelf || it != base.sourceId) &&
-                                current.getEntity(it)?.has<TappedComponent>() != true }
+                                current.canTapForCost(it) }
                         if (options.size < tap.count) continue
                         scopedManaSelections(options, tap.count, tap.count)
                     }
@@ -302,6 +299,8 @@ class ScopedManaActivationPlanner(private val services: EngineServices, private 
         if (question.playerId != player) return null
         return when (suspension.answer) {
             is ChooseManaColorContinuation, is AddManaPipsContinuation, is ChooseAnyColorTapBonusContinuation -> {
+                if (question is ChooseOptionDecision && suspension.answer is ChooseAnyColorTapBonusContinuation)
+                    return question.options.indices.asSequence().map { OptionChosenResponse(question.id, it) }
                 val colors = question as? ChooseColorDecision ?: return null
                 if (colors.maxColors != 1) return null
                 colors.availableColors.asSequence().map { ColorChosenResponse(question.id, it) }

@@ -1,6 +1,7 @@
 package com.wingedsheep.engine.mechanics
 
-import com.wingedsheep.engine.handlers.PredicateContext
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.effects.EntryCharacteristics
 import com.wingedsheep.engine.registry.CardRegistry
@@ -13,7 +14,7 @@ import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.ChoiceType
 import com.wingedsheep.sdk.scripting.EntersWithChoice
 import com.wingedsheep.sdk.scripting.GrantKeyword
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
+import com.wingedsheep.sdk.scripting.KeywordGrantReach
 
 /**
  * Granted-Riot synthesis. Riot (CR 702.136) is composed at authoring time into an
@@ -54,7 +55,18 @@ object RiotSynthesis {
         cardRegistry: CardRegistry,
         predicateEvaluator: PredicateEvaluator,
     ): Int = grantedKeywordInstanceCount(state, entityId, Keyword.RIOT, cardRegistry, predicateEvaluator) +
-        spellGrantedRiotCount(state, entityId)
+        spellGrantedRiotCount(state, entityId) +
+        grantedKeywordInstanceCount(state, entityId, Keyword.UNLEASH, cardRegistry, predicateEvaluator)
+
+    /** Unleash and riot share the per-instance entry prompt. Ask all riot choices first. */
+    fun grantedChoice(
+        state: GameState, entityId: EntityId, registry: CardRegistry, predicates: PredicateEvaluator, remaining: Int
+    ): EntersWithChoice {
+        val unleash = grantedKeywordInstanceCount(state, entityId, Keyword.UNLEASH, registry, predicates)
+        return if (remaining <= unleash) EntersWithChoice(
+            choiceType = ChoiceType.MODE, modeOptions = com.wingedsheep.sdk.dsl.UNLEASH_MODE_OPTIONS,
+        ) else RIOT_CHOICE
+    }
 
     /** Riot instances frozen onto [entityId] while it was a spell on the stack (zero for a permanent). */
     private fun spellGrantedRiotCount(state: GameState, entityId: EntityId): Int =
@@ -86,16 +98,11 @@ object RiotSynthesis {
             ) ?: state.projectedState
         }
         for (sourceId in state.getBattlefield()) {
-            val def = state.getEntity(sourceId)?.faceUpCardDefinition(cardRegistry) ?: continue
+            val def = state.functioningCardDefinition(sourceId, cardRegistry) ?: continue
             val srcController = state.projectedState.getController(sourceId) ?: continue
-            for (ability in def.staticAbilities) {
-                if (ability !is GrantKeyword || ability.keyword != keyword.name) continue
-                if (ability.filter.excludeSelf && sourceId == entityId) continue
-                val context = PredicateContext(sourceId = sourceId, controllerId = srcController)
-                if (predicateEvaluator.matches(
-                        state, projected, entityId, ability.filter.baseFilter, context
-                    )
-                ) {
+            for (ability in def.staticAbilities.withTextChangesOf(state, sourceId)) {
+                if (ability !is GrantKeyword || ability.reach != KeywordGrantReach.PERMANENTS || ability.keyword != keyword.name) continue
+                if (predicateEvaluator.matchesStaticGroup(state, projected, sourceId, entityId, ability.filter, srcController)) {
                     count++
                 }
             }

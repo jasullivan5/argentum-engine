@@ -1,15 +1,14 @@
 package com.wingedsheep.engine.state.permissions
 
+import com.wingedsheep.engine.mechanics.GraveyardPlay
+import com.wingedsheep.engine.state.components.identity.functioningPrintedStatics
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.components.battlefield.ClassLevelComponent
 import com.wingedsheep.engine.state.components.battlefield.MayCastFromLinkedExileUsedThisTurnComponent
-import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.engine.state.components.identity.FaceDownComponent
 import com.wingedsheep.engine.state.components.identity.emblemStaticAbilitiesOf
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.sdk.core.Zone
@@ -57,10 +56,10 @@ internal object StaticMayPlayGrants {
     ): List<MayPlayPermission> {
         // The grant covers only cards still in a zone it reaches — a stash-countered card that has
         // since been played or moved on is no longer playable this way. Exile is any player's; a
-        // graveyard or sideboard grant ("a card you own") reaches only the granted player's own.
+        // graveyard grant respects "as though" for play, with ownership checked by the filter.
         val zone = when {
             state.turnOrder.any { ownerId -> cardId in state.getExile(ownerId) } -> Zone.EXILE
-            cardId in state.getGraveyard(playerId) -> Zone.GRAVEYARD
+            GraveyardPlay.contains(state, playerId, cardId) -> Zone.GRAVEYARD
             cardId in state.getZone(ZoneKey(playerId, Zone.SIDEBOARD)) -> Zone.SIDEBOARD
             else -> return emptyList()
         }
@@ -140,14 +139,8 @@ internal object StaticMayPlayGrants {
         val grants = mutableListOf<Pair<EntityId, MayPlayCardsFromExile>>()
         val projected = state.projectedState
         for (granterId in state.getBattlefield()) {
-            val granter = state.getEntity(granterId) ?: continue
-            // A face-down permanent has no text, so it grants nothing (CR 708.2a).
-            if (granter.has<FaceDownComponent>()) continue
             if (projected.getController(granterId) != playerId) continue
-            val card = granter.get<CardComponent>() ?: continue
-            val cardDef = cardRegistry.getCard(card.cardDefinitionId) ?: continue
-            val classLevel = granter.get<ClassLevelComponent>()?.currentLevel
-            for (ability in cardDef.script.effectiveStaticAbilities(classLevel)) {
+            for (ability in state.functioningPrintedStatics(granterId, cardRegistry)) {
                 if (ability !is MayPlayCardsFromExile) continue
                 grants.add(granterId to ability)
             }

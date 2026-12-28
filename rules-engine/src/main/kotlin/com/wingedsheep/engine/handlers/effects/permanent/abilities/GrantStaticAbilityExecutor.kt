@@ -9,11 +9,21 @@ import com.wingedsheep.engine.handlers.effects.ResolutionFilterBaker
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.core.Keyword
+import com.wingedsheep.sdk.core.Subtype
+import com.wingedsheep.sdk.scripting.AttackTax
+import com.wingedsheep.sdk.scripting.BlockTax
+import com.wingedsheep.sdk.scripting.values.DynamicAmount
+import com.wingedsheep.sdk.scripting.CantBeBlockedIfDefenderControls
+import com.wingedsheep.sdk.scripting.GrantKeyword
+import com.wingedsheep.sdk.scripting.predicates.CardPredicate
 import com.wingedsheep.sdk.scripting.CantBeBlockedBy
 import com.wingedsheep.sdk.scripting.CardsInZonesCantBeTargeted
 import com.wingedsheep.sdk.scripting.LookAtTopOfLibrary
+import com.wingedsheep.sdk.scripting.MayCastFromGraveyard
 import com.wingedsheep.sdk.scripting.PlayFromTopWithAlternativeCost
 import com.wingedsheep.sdk.scripting.StaticAbility
+import com.wingedsheep.sdk.scripting.SuppressTargetingKeywordForGroup
 import com.wingedsheep.sdk.scripting.effects.GrantStaticAbilityEffect
 import kotlin.reflect.KClass
 
@@ -36,7 +46,7 @@ class GrantStaticAbilityExecutor : EffectExecutor<GrantStaticAbilityEffect> {
         effect: GrantStaticAbilityEffect,
         context: EffectContext
     ): EffectResult {
-        val targetId = context.resolveTarget(effect.target)
+        val targetId = context.resolveTarget(effect.target, state)
             ?: return EffectResult.error(state, "No valid target for static ability grant")
 
         state.getEntity(targetId)
@@ -50,14 +60,32 @@ class GrantStaticAbilityExecutor : EffectExecutor<GrantStaticAbilityEffect> {
         // one to. The holder then only supplies the "you" of any controller predicate in the
         // static's own filters; it is not the thing the static acts on.
         if (state.turnOrder.contains(targetId)) {
+            // A declaration can happen long after the activation that set X has left the stack.
+            val held = if (ability is BlockTax && ability.amountPerBlocker == DynamicAmount.XValue) {
+                ability.copy(amountPerBlocker = DynamicAmount.Fixed(context.xValue ?: 0))
+            } else if (ability is AttackTax && ability.amountPerAttacker == DynamicAmount.XValue) {
+                ability.copy(amountPerAttacker = DynamicAmount.Fixed(context.xValue ?: 0))
+            } else if (ability is SuppressTargetingKeywordForGroup) {
+                // Autumn Willow: "this creature" is the ability's source, but read off the grant
+                // later it would name the player holding it. Gone already, there is nothing to free.
+                val pinned = ResolutionFilterBaker.pinSource(ability.filter.baseFilter, context, state)
+                    ?: return EffectResult.success(state)
+                ability.copy(filter = ability.filter.copy(baseFilter = pinned))
+            } else ability
             return EffectResult.success(
                 state.copy(
                     grantedStaticAbilities = state.grantedStaticAbilities + GrantedStaticAbility(
                         entityId = targetId,
-                        ability = ability,
+                        ability = held,
                         duration = effect.duration,
+                        startsAfterTurn = state.turnNumber.takeIf {
+                            effect.duration == com.wingedsheep.sdk.scripting.Duration.DuringAffectedPlayersNextTurn
+                        },
                         sourceId = context.sourceId,
-                        controllerId = context.controllerId
+                        // A restriction granted to an opponent inside a player loop protects the
+                        // effect's controller. The opponent is the holder for the turn duration.
+                        controllerId = if (held is com.wingedsheep.sdk.scripting.CantAttackYou && !effect.gainsAbility)
+                            context.effectControllerId ?: context.controllerId else context.controllerId
                     )
                 ),
                 listOf(StaticAbilityGrantedEvent(targetId))
@@ -84,16 +112,24 @@ class GrantStaticAbilityExecutor : EffectExecutor<GrantStaticAbilityEffect> {
             ability = ability,
             duration = effect.duration,
             sourceId = context.sourceId,
-            controllerId = context.controllerId,
+            // Inside a player loop the goader is still the controller of the effect (CR 701.15a).
+            controllerId = if (ability is com.wingedsheep.sdk.scripting.Goaded) context.effectControllerId ?: context.controllerId
+                else context.controllerId,
+            whileControlledBy = context.controllerId.takeIf {
+                effect.duration == com.wingedsheep.sdk.scripting.Duration.WhileControlledByController
+            },
             // A permanent that gains a static ability has it like a printed one: its layer-system
             // half is projected (see GrantedStaticAbility.layerTimestamp). Point-of-use readers
             // keep consulting the record for the halves that never lower to a continuous effect.
-            layerTimestamp = if (onBattlefield) state.timestamp else null
+            // A graveyard card's grant is dated too, so a later "Cards in graveyards lose all
+            // abilities" takes it (CR 613.7).
+            layerTimestamp = state.timestamp,
+            isAbility = effect.gainsAbility
         )
 
         val newState = state.copy(
             grantedStaticAbilities = state.grantedStaticAbilities + grant
-        )
+        ).tick()
 
         return EffectResult.success(newState, listOf(StaticAbilityGrantedEvent(targetId)))
     }
@@ -109,6 +145,33 @@ class GrantStaticAbilityExecutor : EffectExecutor<GrantStaticAbilityEffect> {
         context: EffectContext,
         state: GameState
     ): StaticAbility = when (ability) {
+        is CantBeBlockedIfDefenderControls -> {
+            // Capture the pipeline choice before it leaves scope. Use a regular keyword
+            // whenever one exists so type-specific suppression and keyword loss work too.
+            val filter = ability.permanentFilter
+            val predicates = filter.cardPredicates.map {
+                if (it is CardPredicate.HasSubtypeFromVariable) {
+                    context.pipeline.chosenValues[it.variableName]?.let { name -> CardPredicate.HasSubtype(Subtype(name)) } ?: it
+                } else it
+            }
+            val type = predicates.filterIsInstance<CardPredicate.HasSubtype>().singleOrNull()?.subtype
+            val prefix = if (CardPredicate.IsSnow in predicates) "SNOW_" else ""
+            val keyword = if (ability.landwalk && type != null) Keyword.LANDWALK.firstOrNull {
+                it.name == "$prefix${type.value.uppercase()}WALK"
+            } else null
+            if (keyword != null) GrantKeyword(keyword, ability.filter)
+            else ability.copy(permanentFilter = filter.copy(cardPredicates = predicates))
+        }
+        is com.wingedsheep.sdk.scripting.ReplaceLandManaColor -> {
+            val chosen = context.chosenColor
+            if (ability.coloredOnly && ability.produces == null && chosen != null) {
+                ability.copy(produces = com.wingedsheep.sdk.core.ManaSymbol.Colored(chosen))
+            } else ability
+        }
+        is com.wingedsheep.sdk.scripting.CantAttackYou ->
+            ability.copy(filter = ResolutionFilterBaker.bake(ability.filter, context, state))
+        is com.wingedsheep.sdk.scripting.CanOnlyBlockCreaturesWith ->
+            ability.copy(blockerFilter = ResolutionFilterBaker.bake(ability.blockerFilter, context, state))
         is CantBeBlockedBy -> {
             val baked = ResolutionFilterBaker.bake(ability.blockerFilter, context, state)
             if (baked == ability.blockerFilter) ability else ability.copy(blockerFilter = baked)
@@ -122,10 +185,19 @@ class GrantStaticAbilityExecutor : EffectExecutor<GrantStaticAbilityEffect> {
             val baked = ResolutionFilterBaker.bakePlayer(ability.libraryOwner, context, state)
             if (baked == ability.libraryOwner) ability else ability.copy(libraryOwner = baked)
         }
+        // Pin the graveyard's owner, leaving the cards available there live until cast time.
+        is MayCastFromGraveyard -> {
+            val filter = ResolutionFilterBaker.bake(ability.filter, context, state)
+            if (filter == ability.filter) ability else ability.copy(filter = filter)
+        }
         // Sen Triplets: "that player's hand" is the target opponent, fixed as the grant resolves.
         is com.wingedsheep.sdk.scripting.PlayFromHandOf -> {
             val baked = ResolutionFilterBaker.bakePlayer(ability.handOwner, context, state)
             if (baked == ability.handOwner) ability else ability.copy(handOwner = baked)
+        }
+        is SuppressTargetingKeywordForGroup -> {
+            val baked = ResolutionFilterBaker.bake(ability.filter, context, state)
+            if (baked == ability.filter) ability else ability.copy(filter = baked)
         }
         // Vines of Vastwood: "spells and abilities your opponents control can't target that
         // creature this turn" — a lock the caster holds, pinned to the creature the spell targeted.

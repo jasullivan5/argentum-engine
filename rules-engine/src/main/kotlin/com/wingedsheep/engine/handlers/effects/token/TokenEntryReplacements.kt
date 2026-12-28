@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.effects.token
 
+import com.wingedsheep.engine.state.components.identity.entryChoices
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.effects.EntersWithReplacements
 import com.wingedsheep.engine.handlers.effects.ReplacementEffectUtils
@@ -25,7 +26,8 @@ import com.wingedsheep.sdk.scripting.EntersWithChoice
  * copied card's abilities, so a token copy must still run the copied card's "enters with counters"
  * (CR 614.1c) and "as this enters, choose …" (CR 614.12) replacements, plus any **granted** riot
  * (CR 702.136 / 702.136b — each granted instance is a separate choice) from a lord such as
- * Spider-Punk.
+ * Spider-Punk. The generic "as this enters, …" ([com.wingedsheep.sdk.scripting.OnEnterRun]) is not
+ * this object's: [TokenEntryGroups.finishEntries] queues it for the whole instruction at once.
  *
  * Counters are applied inline by the caller through
  * [com.wingedsheep.engine.handlers.effects.EntersWithReplacements.applyOnEntry] (non-pausing). The
@@ -109,23 +111,25 @@ object TokenEntryReplacements {
      * synthesized granted-riot choice. Returns `null` when there is nothing to choose.
      *
      * Kept identical in ordering to [TokenFromDefinition] so a minted token and a token copy resolve
-     * their as-enters choices the same way.
+     * their as-enters choices the same way. [beforeEntry] is the board before the creation event:
+     * another token created in it grants this one no riot (CR 614.12).
      */
     fun firstEntersWithChoice(
-        state: GameState,
+        placed: GameState,
         tokenId: EntityId,
+        beforeEntry: GameState,
         cardRegistry: CardRegistry,
         predicateEvaluator: PredicateEvaluator
     ): EntersWithChoicePlan? {
+        val state = EntersWithReplacements.prospectiveEntryView(placed, tokenId, beforeEntry)
         val cardComponent = state.getEntity(tokenId)?.get<CardComponent>() ?: return null
         val cardDef = cardRegistry.getCard(cardComponent.cardDefinitionId)
-        val printedChoices = cardDef?.script?.replacementEffects
-            ?.filterIsInstance<EntersWithChoice>()
-            ?: emptyList()
+        val controllerId = state.projectedState.getController(tokenId) ?: return null
+        val printedChoices = cardDef.entryChoices(state, tokenId, controllerId, predicateEvaluator.conditions)
         val grantedRiotCount = RiotSynthesis.grantedRiotInstanceCount(
             state, tokenId, cardRegistry, predicateEvaluator
         )
-        val syntheticRiotChoice = if (grantedRiotCount > 0) RiotSynthesis.RIOT_CHOICE else null
+        val syntheticRiotChoice = if (grantedRiotCount > 0) RiotSynthesis.grantedChoice(state, tokenId, cardRegistry, predicateEvaluator, grantedRiotCount) else null
         val readAheadChoice = ReadAheadSynthesis.grantedChoice(state, tokenId, cardDef, cardRegistry, predicateEvaluator)
         val firstChoice = (printedChoices + listOfNotNull(syntheticRiotChoice, readAheadChoice))
             .sortedBy { it.choiceType.ordinal }

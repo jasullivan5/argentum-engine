@@ -22,12 +22,11 @@
                 "effect": {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": {
                             "type": "BoundVariable",
                             "name": "t0"
                         },
-                        "zone": "Battlefield",
                         "filter": {
                             "cardPredicates": [
                                 "IsLand",
@@ -1735,7 +1734,8 @@
                                     "amount": 3
                                 }
                             },
-                            "storeSelected": "discarded"
+                            "storeSelected": "discarded",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -2370,19 +2370,21 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": {
-                            "cardPredicates": [
-                                "IsCreature"
-                            ],
-                            "statePredicates": [
-                                {
-                                    "type": "StateOr",
-                                    "predicates": [
-                                        "IsBlocking",
-                                        "IsBlocked"
-                                    ]
-                                }
-                            ]
+                        "group": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsCreature"
+                                ],
+                                "statePredicates": [
+                                    {
+                                        "type": "StateOr",
+                                        "predicates": [
+                                            "IsBlocking",
+                                            "IsBlocked"
+                                        ]
+                                    }
+                                ]
+                            }
                         }
                     },
                     "storeAs": "destroyAll_gathered"
@@ -4379,7 +4381,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "Each",
                 "zone": "Graveyard"
             }
@@ -4387,7 +4389,7 @@
         "toughness": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "Each",
                 "zone": "Graveyard"
             }
@@ -4555,13 +4557,30 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": {
-                            "cardPredicates": [
-                                {
-                                    "type": "NameEqualsChosen",
-                                    "variableName": "cardName1"
-                                }
-                            ]
+                        "group": {
+                            "baseFilter": {
+                                "anyOf": [
+                                    {
+                                        "cardPredicates": [
+                                            {
+                                                "type": "NameEqualsChosen",
+                                                "variableName": "cardName1"
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "statePredicates": [
+                                            {
+                                                "type": "IsEntity",
+                                                "reference": {
+                                                    "type": "BoundVariable",
+                                                    "name": "t0"
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
                         }
                     },
                     "storeAs": "gathered2"
@@ -5699,7 +5718,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature",
+                                "group": {
+                                    "baseFilter": "creature"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -6414,7 +6435,8 @@
                                     "amount": 1
                                 }
                             },
-                            "storeSelected": "discarded"
+                            "storeSelected": "discarded",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -6879,7 +6901,7 @@
                         {
                             "type": "LoseLife",
                             "amount": {
-                                "type": "ManaValueSumOfCollection",
+                                "type": "SumOfCollection",
                                 "collectionName": "selected1"
                             },
                             "target": {
@@ -8654,7 +8676,7 @@
                 {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "ManaValueSumOfCollection",
+                        "type": "SumOfCollection",
                         "collectionName": "matching2"
                     },
                     "target": {

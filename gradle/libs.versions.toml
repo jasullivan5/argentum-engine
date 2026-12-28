@@ -3,17 +3,21 @@
 # https://docs.gradle.org/current/userguide/platforms.html#sub::toml-dependencies-format
 
 [versions]
-kotlin = "2.4.21"
-kotlinxDatetime = "0.8.0"
-kotlinxSerializationJSON = "1.12.0"
+kotlin = "2.5.0"
+kotlinxDatetime = "0.9.1"
+kotlinxSerializationJSON = "1.13.0"
 kotlinxCoroutines = "1.11.0"
-kotest = "6.2.6"
-mockk = "1.14.11"
-springBoot = "4.1.2"
-springdocOpenapi = "3.2.0"
+kotest = "6.3.0"
+mockk = "1.14.13"
+springBoot = "4.2.1"
+springdocOpenapi = "3.3.1"
 kover = "0.9.11"
-classgraph = "6.0.1"
+classgraph = "6.0.4"
 testcontainers = "2.0.5"
+# Temporary security override of the version the Spring Boot BOM manages (applied as `extra[...]` in
+# game-server and gym-server). Remove it, here and there, once the BOM manages that version or a
+# newer one; otherwise it holds the library back.
+jackson3 = "3.1.10"
 
 [libraries]
 kotlinGradlePlugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }

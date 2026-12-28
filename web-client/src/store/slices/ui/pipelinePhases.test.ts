@@ -306,6 +306,53 @@ describe('several selection costs on one spell (Ruthless Disposal)', () => {
   })
 })
 
+describe('two pickers that fill the same list (Soaring Stoneglider escaping under Underworld Breach)', () => {
+  const info = castAction({
+    actionType: 'CastSpell',
+    description: 'Cast Soaring Stoneglider',
+    action: { type: 'CastSpell', playerId: 'p1', cardId: 'glider' },
+    additionalCostInfo: {
+      costType: 'ExileFromGraveyard',
+      description: 'Exile two cards from your graveyard',
+      validExileTargets: ['a', 'b', 'c', 'd', 'e'],
+      exileMinCount: 2,
+      exileMaxCount: 2,
+      alsoRequired: [
+        {
+          costType: 'ExileFromGraveyard',
+          description: 'Exile three other cards from your graveyard',
+          validExileTargets: ['a', 'b', 'c', 'd', 'e'],
+          exileMinCount: 3,
+          exileMaxCount: 3,
+        },
+      ],
+    },
+  })
+
+  it('the second picker appends to the first, and offers only what the first left', () => {
+    const afterFirst = mergeResult(
+      info.action,
+      info,
+      { type: 'costPayment', costType: 'ExileFromGraveyard', selectedTargets: ['a' as never, 'b' as never] },
+      {} as never,
+    )
+    const captured: Record<string, unknown>[] = []
+    const store = {
+      startTargeting: (arg: Record<string, unknown>) => { captured.push(arg) },
+    } as unknown as Parameters<typeof enterPhase>[3]
+    enterPhase({ type: 'costPayment', costIndex: 1 }, info, afterFirst, store)
+    expect(captured[0]).toMatchObject({ validTargets: ['c', 'd', 'e'], minTargets: 3 })
+
+    const afterSecond = mergeResult(
+      afterFirst,
+      info,
+      { type: 'costPayment', costType: 'ExileFromGraveyard', selectedTargets: ['c' as never, 'd' as never, 'e' as never] },
+      {} as never,
+    )
+    expect(afterSecond).toMatchObject({ additionalCostPayment: { exiledCards: ['a', 'b', 'c', 'd', 'e'] } })
+  })
+})
+
 describe('enterPhase — sum-gated graveyard exile costs', () => {
   /**
    * Collect evidence N (CR 701.59a) and Baron Helmut Zemo's pip total are the same picker: any
@@ -580,10 +627,31 @@ describe('enterPhase — X-driven target counts', () => {
       ...over,
     })
     const action = { type: 'CastSpell', playerId: 'p1', cardId: 'c1', xValue } as unknown as LegalActionInfo['action']
-    const gameState = { cards: {}, players: [] } as unknown as Parameters<typeof enterPhase>[4]
+    const gameState = {
+      cards: { a: { power: -1 }, b: { power: 2 }, c: { power: 3 } },
+      players: [],
+    } as unknown as Parameters<typeof enterPhase>[4]
     enterPhase({ type: 'targeting' }, info, action, store, gameState)
     return captured
   }
+
+  it('keeps lower powers for Gang Up and only the exact power for Ent-Draught Basin', () => {
+    const ceiling = { xConstrainsTargetCount: false, xConstrainsTargetPowerAtMost: true }
+    expect(captureXTargeting(ceiling, 2)?.validTargets).toEqual(['a', 'b'])
+    expect(captureXTargeting(ceiling, 0)?.validTargets).toEqual(['a'])
+    expect(captureXTargeting({ xConstrainsTargetPower: true }, 2)?.validTargets).toEqual(['b'])
+  })
+
+  it('checks power ceilings on later targets with a per-prefix choice list', () => {
+    const first = { index: 0, description: 'player', minTargets: 1, maxTargets: 1, validTargets: ['p1'] }
+    const second = {
+      ...first, index: 1, description: 'creature', validTargets: ['a', 'b', 'c'],
+      validTargetsByPrefix: { p1: ['b', 'c'] }, xConstrainsPowerAtMost: true,
+    }
+    expect(captureXTargeting({ targetRequirements: [first, second] }, 2)).toMatchObject({
+      targetRequirements: [first, { validTargets: ['a', 'b'], validTargetsByPrefix: { p1: ['b'] } }],
+    })
+  })
 
   it('"up to X" lets the player pick anywhere from zero to X', () => {
     expect(captureXTargeting({}, 2)).toMatchObject({ minTargets: 0, maxTargets: 2 })
@@ -703,6 +771,33 @@ describe('Casualty — sacrifice picker', () => {
   })
 })
 
+describe('X life beside an {X} mana cost (Bond of Agony)', () => {
+  const bond = (overrides: Partial<LegalActionInfo> = {}) => castAction({
+    description: 'Cast Bond of Agony', manaCostString: '{X}{B}', hasXCost: true, maxAffordableX: 4, xAlsoPaidInLife: true, ...overrides,
+  })
+
+  it('asks for X once', () => {
+    expect(computePhases(bond(), { autoTapEnabled: true })).toEqual([{ type: 'xSelection' }])
+  })
+
+  it('announces that one X on the cast, with no life amount of its own', () => {
+    const merged = mergeResult(bond().action, bond(), { type: 'xSelection', xValue: 3 }, {} as never)
+    expect(merged).toMatchObject({ xValue: 3 })
+    expect(merged).not.toHaveProperty('additionalCostPayment')
+  })
+
+  it('offers up to the server maximum but starts at no life paid', () => {
+    let captured: Record<string, unknown> | null = null
+    const store = {
+      startXSelection: (arg: Record<string, unknown>) => { captured = arg },
+    } as unknown as Parameters<typeof enterPhase>[3]
+    enterPhase({ type: 'xSelection' }, bond(), bond().action, store, undefined)
+    expect(captured).toMatchObject({ minX: 0, maxX: 4, selectedX: 0 })
+    enterPhase({ type: 'xSelection' }, bond({ xAlsoPaidInLife: false }), bond().action, store, undefined)
+    expect(captured).toMatchObject({ selectedX: 4 })
+  })
+})
+
 describe('Sacrifice X creatures — exact-X sacrifice picker', () => {
   function sacrificeXAction(): LegalActionInfo {
     return castAction({
@@ -803,7 +898,27 @@ describe('Discard X cards — exact-X discard picker', () => {
   })
 })
 
-describe('Same-name discard cost picker', () => {
+describe('Name-constrained discard cost picker', () => {
+  it('prevents paying a different-names cost twice from the same name group', () => {
+    const groups = [['bear1', 'bear2'], ['shock'], ['forest']]
+    const info = castAction({
+      additionalCostInfo: {
+        costType: 'DiscardCard',
+        description: 'Discard three cards with different names',
+        validDiscardTargets: groups.flat(),
+        discardCount: 3,
+        discardSelectionGroups: groups,
+        discardDistinctNames: true,
+      },
+    })
+    let captured: Record<string, unknown> | null = null
+    const store = {
+      startTargeting: (arg: Record<string, unknown>) => { captured = arg },
+    } as unknown as Parameters<typeof enterPhase>[3]
+    enterPhase({ type: 'costPayment' }, info, info.action, store, undefined)
+    expect(captured).toMatchObject({ minTargets: 3, maxTargets: 3, isDiscardSelection: true, exclusiveGroups: groups })
+  })
+
   it('narrows picks to one name group', () => {
     const info = castAction({
       description: 'Activate Sphinx of the Chimes',
@@ -868,5 +983,133 @@ describe('Tap any number of creatures — variable tap picker', () => {
       {} as never,
     )
     expect(merged).toMatchObject({ additionalCostPayment: { variableCostPermanents: ['a', 'c'] } })
+  })
+})
+
+describe('Suspend X (Aeon Chronicler)', () => {
+  const info = {
+    actionType: 'SuspendCardFromHand',
+    description: 'Suspend Aeon Chronicler',
+    manaCostString: '{X}{3}{U}',
+    hasXCost: true,
+    minX: 1,
+    maxAffordableX: 3,
+    action: { type: 'SuspendCardFromHand', playerId: 'p1', cardId: 'c1' },
+  } as unknown as LegalActionInfo
+
+  it('announces X first and submits it on the suspend action', () => {
+    expect(computePhases(info)).toEqual([{ type: 'xSelection' }])
+    expect(mergeResult(info.action, info, { type: 'xSelection', xValue: 2 }, {} as never)).toMatchObject({
+      type: 'SuspendCardFromHand',
+      xValue: 2,
+    })
+  })
+  it('pays with the hand-picked lands for the announced X', () => {
+    const manual = { ...info, availableManaSources: [{ entityId: 'l1' }, { entityId: 'l2' }] } as unknown as LegalActionInfo
+    expect(computePhases(manual, { autoTapEnabled: false })).toEqual([{ type: 'xSelection' }, { type: 'manaSource' }])
+    const withX = mergeResult(manual.action, manual, { type: 'xSelection', xValue: 2 }, {} as never)
+    const paid = mergeResult(withX, manual, { type: 'manaSource', selectedSources: ['l1', 'l2'] as never }, {} as never)
+    expect(paid).toMatchObject({
+      xValue: 2,
+      paymentStrategy: { type: 'Explicit', manaAbilitiesToActivate: ['l1', 'l2'] },
+    })
+  })
+})
+
+describe('cycling with a non-mana cost (Edge of Autumn, Street Wraith)', () => {
+  const cycle = (additionalCostInfo: Record<string, unknown>) =>
+    castAction({ actionType: 'CycleCard', action: { type: 'CycleCard', playerId: 'p1', cardId: 'edge' }, additionalCostInfo })
+
+  it('picks the land to sacrifice and submits it beside the chosen mana', () => {
+    const info = cycle({ costType: 'SacrificePermanent', description: 'Sacrifice a land', validSacrificeTargets: ['forest'], sacrificeCount: 1 })
+    expect(computePhases(info).map((p) => p.type)).toEqual(['costPayment'])
+    const paidFrom = { ...info.action, paymentStrategy: { type: 'Explicit', manaAbilitiesToActivate: ['island'] } } as never
+    expect(
+      mergeResult(paidFrom, info, { type: 'costPayment', costType: 'SacrificePermanent', selectedTargets: ['forest' as never] }, {} as never),
+    ).toMatchObject({
+      costPayment: { sacrificedPermanents: ['forest'] },
+      paymentStrategy: { type: 'Explicit', manaAbilitiesToActivate: ['island'] },
+    })
+  })
+
+  it('asks nothing for a life payment', () => {
+    expect(computePhases(cycle({ costType: 'PayLife', description: 'Pay 2 life' }))).toEqual([])
+  })
+})
+
+it('returns exactly the announced number of Swamps for Infernal Harvest', () => {
+  const info = castAction({
+    description: 'Cast Infernal Harvest',
+    hasXCost: true,
+    maxAffordableX: 3,
+    additionalCostInfo: {
+      costType: 'BouncePermanent',
+      description: "Return X Swamps you control to their owner's hand",
+      validBounceTargets: ['a', 'b', 'c'],
+      bounceCount: 0,
+      countIsX: true,
+    },
+  })
+  let captured: Record<string, unknown> | null = null
+  const store = {
+    startTargeting: (arg: Record<string, unknown>) => { captured = arg },
+  } as unknown as Parameters<typeof enterPhase>[3]
+  enterPhase({ type: 'costPayment' }, info, { ...info.action, xValue: 2 } as never, store, undefined)
+  expect(captured).toMatchObject({
+    validTargets: ['a', 'b', 'c'],
+    minTargets: 2,
+    maxTargets: 2,
+    isBounceSelection: true,
+    targetDescription: "Return 2 Swamps you control to their owner's hand",
+  })
+})
+
+describe('exiling cards to ignore a static effect', () => {
+  it('lets the payer replace the default three graveyard cards with their own selection', () => {
+    const info = castAction({
+      actionType: 'IgnoreStaticEffect',
+      description: "Exile 3 cards from your graveyard: ignore Test Aura's effect this turn",
+      action: { type: 'IgnoreStaticEffect', playerId: 'p1', sourceId: 'aura', exiledCards: ['a', 'b', 'c'] },
+      additionalCostInfo: {
+        costType: 'ExileFromGraveyard',
+        description: 'Exile 3 cards from your graveyard',
+        validExileTargets: ['a', 'b', 'c', 'd'],
+        exileMinCount: 3,
+        exileMaxCount: 3,
+      },
+    })
+    expect(computePhases(info)).toEqual([{ type: 'costPayment' }])
+    let captured: Record<string, unknown> | null = null
+    const store = {
+      startTargeting: (arg: Record<string, unknown>) => { captured = arg },
+    } as unknown as Parameters<typeof enterPhase>[3]
+    enterPhase({ type: 'costPayment' }, info, info.action, store)
+    expect(captured).not.toHaveProperty('sourceCardName')
+    const gameState = { cards: { aura: { name: 'Test Aura' } } } as unknown as Parameters<typeof enterPhase>[4]
+    enterPhase({ type: 'costPayment' }, info, info.action, store, gameState)
+    expect(captured).toMatchObject({
+      isSacrificeSelection: true,
+      sourceCardName: 'Test Aura',
+      targetDescription: 'Exile 3 cards from your graveyard',
+      validTargets: ['a', 'b', 'c', 'd'], minTargets: 3, maxTargets: 3, targetZone: 'Graveyard',
+    })
+    const picked = mergeResult(info.action, info, {
+      type: 'costPayment', costType: 'ExileFromGraveyard', selectedTargets: ['b' as never, 'c' as never, 'd' as never],
+    }, {} as never)
+    expect(picked).toEqual({ type: 'IgnoreStaticEffect', playerId: 'p1', sourceId: 'aura', exiledCards: ['b', 'c', 'd'] })
+  })
+})
+
+describe("sacrificing to ignore a static effect (Volrath's Curse)", () => {
+  it('submits the picked permanent instead of the default one', () => {
+    const info = castAction({
+      actionType: 'IgnoreStaticEffect',
+      action: { type: 'IgnoreStaticEffect', playerId: 'p1', sourceId: 'curse', sacrificeId: 'bear' },
+      additionalCostInfo: { costType: 'SacrificePermanent', description: 'a permanent', validSacrificeTargets: ['bear', 'forest'], sacrificeCount: 1 },
+    })
+    expect(computePhases(info).map((p) => p.type)).toEqual(['costPayment'])
+    expect(
+      mergeResult(info.action, info, { type: 'costPayment', costType: 'SacrificePermanent', selectedTargets: ['forest' as never] }, {} as never),
+    ).toMatchObject({ type: 'IgnoreStaticEffect', sourceId: 'curse', sacrificeId: 'forest' })
   })
 })

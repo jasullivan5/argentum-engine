@@ -1,8 +1,13 @@
 package com.wingedsheep.engine.mechanics.targeting
 
+import com.wingedsheep.engine.core.CardEntityFactory
+import com.wingedsheep.engine.mechanics.layers.PrintedKeywordQualities
 import com.wingedsheep.sdk.core.Color
+import com.wingedsheep.sdk.core.ManaCost
+import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.scripting.GrantHexproofFromToGroup
 import com.wingedsheep.sdk.scripting.GrantProtectionFromToGroup
+import com.wingedsheep.sdk.scripting.KeywordAbility
 import com.wingedsheep.sdk.scripting.ProtectionScope
 import com.wingedsheep.sdk.scripting.ChoiceSlot
 import com.wingedsheep.engine.state.ComponentContainer
@@ -37,13 +42,14 @@ class HexproofFromScopeCoverageTest : FunSpec({
         ProtectionScope.ColoredSpells,
         ProtectionScope.PermanentsCastThisTurn,
         ProtectionScope.RingBearers,
+        ProtectionScope.WithCounter(com.wingedsheep.sdk.core.CounterType.CORRUPTION),
         ProtectionScope.ActivatedAbilities,
         ProtectionScope.TriggeredAbilities,
         ProtectionScope.ChosenCardType(),
         ProtectionScope.ChosenSubtype(),
         ProtectionScope.ChosenCardName(),
         ProtectionScope.ManaValueParity(com.wingedsheep.sdk.scripting.Parity.ODD),
-        ProtectionScope.ManaValueOtherThan(3),
+        ProtectionScope.ManaValue(com.wingedsheep.sdk.scripting.conditions.ComparisonOperator.NEQ, 3),
     )
 
     // A granting permanent that chose "Instant" and "Goblin" as it entered — what a source-bound scope reads.
@@ -68,6 +74,22 @@ class HexproofFromScopeCoverageTest : FunSpec({
             withClue(scope) {
                 val bound = ProtectionKeywords.resolveChosen(scope, chooser)
                 (bound != null && ProtectionKeywords.keywordsFor(bound).isNotEmpty()) shouldBe true
+            }
+        }
+    }
+
+    test("a printed keyword the SDK accepts is one the engine enforces") {
+        samples.forEach { scope ->
+            withClue(scope) {
+                val hexproof = runCatching { KeywordAbility.Hexproof(scope) }.isSuccess
+                hexproof shouldBe HexproofFromRules.keywordsFor(scope).isNotEmpty()
+                runCatching { KeywordAbility.Protection(scope) }.onSuccess { printed ->
+                    val card = CardDefinition.creature("Warded", ManaCost.ZERO, emptySet(), 1, 1).copy(keywordAbilities = listOf(printed))
+                    val projected = mutableSetOf<String>()
+                    CardEntityFactory.protectionComponentFor(card)
+                        ?.let { PrintedKeywordQualities.protections(ComponentContainer().with(it), projected) }
+                    projected + setOfNotNull(printed.keyword?.name) shouldBe ProtectionKeywords.keywordsFor(scope)
+                }
             }
         }
     }

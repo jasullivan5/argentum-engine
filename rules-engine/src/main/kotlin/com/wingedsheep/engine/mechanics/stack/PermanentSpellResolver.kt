@@ -1,9 +1,12 @@
 package com.wingedsheep.engine.mechanics.stack
 
+import com.wingedsheep.engine.state.components.identity.entryChoices
+import com.wingedsheep.engine.state.components.identity.entryReplacements
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutorRegistry
 import com.wingedsheep.engine.handlers.effects.copy.withCopyIdentity
+import com.wingedsheep.engine.state.components.identity.revertTextBoxExchange
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.registry.CardRegistry
@@ -42,12 +45,16 @@ internal class PermanentSpellResolver(
      * resolution; its continuation resumer completes the entry.
      */
     fun resolvePermanentSpell(
-        state: GameState,
+        resolvingState: GameState,
         spellId: EntityId,
         spellComponent: SpellOnStackComponent,
         cardComponent: CardComponent?
     ): ExecutionResult {
-        val controllerId = spellComponent.casterId
+        // "If a creature would enter under an opponent's control, it enters under your control
+        // instead" (Gather Specimens) applies before every other replacement that modifies how it
+        // enters — so it is settled first, and the new controller answers the questions below.
+        val state = stampEntryController(resolvingState, spellId, spellComponent)
+        val controllerId = entryController(state, spellId, spellComponent)
         val ownerId = cardComponent?.ownerId ?: controllerId
 
         val cardDef = cardComponent?.cardDefinitionId?.let { cardRegistry.getCard(it) }
@@ -57,7 +64,7 @@ internal class PermanentSpellResolver(
         // ordered by the controller (CR 616.1), which comes down to choosing the copy applied last.
         // A face-down spell is modified too, becoming a copy under its face-down status (CR 708.10).
         if (cardComponent != null) {
-            val granted = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.find(state, spellId, predicateEvaluator)
+            val granted = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.find(state, spellId, predicateEvaluator, controllerId)
             if (granted != null) {
                 if (granted.needsOrder) {
                     return state.suspendForDecision(
@@ -75,6 +82,25 @@ internal class PermanentSpellResolver(
         }
         return resolveRemainingEntry(state, spellId, spellComponent, cardComponent)
     }
+
+    /**
+     * Record on the resolving spell the player a [com.wingedsheep.sdk.scripting.RedirectEntryController]
+     * makes it enter under, judged on the spell as it would enter (a face-down spell as a 2/2
+     * creature). No-op when nothing redirects it, or when it was already recorded.
+     */
+    private fun stampEntryController(state: GameState, spellId: EntityId, spellComponent: SpellOnStackComponent): GameState {
+        if (state.getEntity(spellId)?.has<EntryControllerComponent>() != false) return state
+        val redirected = com.wingedsheep.engine.handlers.effects.EntryControllerRedirects.resolveCard(
+            state, spellId, spellComponent.casterId, cardRegistry, predicateEvaluator,
+            faceDown = spellComponent.castFaceDown,
+        )
+        if (redirected == spellComponent.casterId) return state
+        return state.updateEntity(spellId) { it.with(EntryControllerComponent(redirected)) }
+    }
+
+    /** Who the resolving spell enters under, before an as-enters opponent choice (Captive Audience). */
+    private fun entryController(state: GameState, spellId: EntityId, spellComponent: SpellOnStackComponent): EntityId =
+        state.getEntity(spellId)?.get<EntryControllerComponent>()?.playerId ?: spellComponent.casterId
 
     /**
      * Finish resolving a permanent spell once its EntersOnlyIfPaid question is answered: [paid], the
@@ -116,8 +142,11 @@ internal class PermanentSpellResolver(
         // The resolving spell has already been taken off the stack (SpellResolver does that before
         // a permanent spell's entry), so it only needs its stack-only components stripped and a
         // place in its new zone — what [StackExitRider.moveOffStack] does for a spell still there.
-        val offStack = if (spellId in state.stack) state.removeFromStack(spellId) else state
+        val offStack = if (spellId in state.stack) state.removeFromStack(spellId)
+        else state.withoutObjectGrants(spellId).withoutObjectKeywordGrants(spellId)
         var newState = com.wingedsheep.engine.mechanics.CastCharacteristics.end(offStack, spellId)
+        // So does text it took on for the entry, before the copy it sits on top of.
+        newState = newState.updateEntity(spellId) { it.revertTextBoxExchange(cardRegistry) }
         // A spell that took on a copied identity as it would enter (a Clone copying Mox Diamond)
         // is its printed card again once it goes elsewhere (CR 400.7).
         val copyOf = container.get<com.wingedsheep.engine.state.components.identity.CopyOfComponent>()
@@ -130,6 +159,7 @@ internal class PermanentSpellResolver(
         val name = newState.getEntity(spellId)?.get<CardComponent>()?.name ?: "Unknown"
         newState = newState.updateEntity(spellId) { c ->
             c.without<SpellOnStackComponent>()
+                .without<EntryControllerComponent>()
                 .without<com.wingedsheep.engine.state.components.identity.TextReplacementComponent>()
                 .without<TargetsComponent>()
                 .without<com.wingedsheep.engine.state.components.identity.AfterResolveDestinationComponent>()
@@ -147,6 +177,9 @@ internal class PermanentSpellResolver(
             newState = com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
                 .linkExiledToSource(newState, spellId, redirect.linkSourceId)
         }
+        val shuffle = destZone == Zone.LIBRARY && redirect.libraryPlacementFor(destZone) ==
+            com.wingedsheep.engine.handlers.effects.LibraryPlacement.Shuffled
+        if (shuffle) newState = SpellZoneMoves.shuffleOwnerLibrary(newState, ownerId)
         val (afterRider, riderEvents) = redirect.additionalEffect
             ?.takeIf { destZone == redirect.destinationZone }
             ?.let { extra ->
@@ -155,7 +188,9 @@ internal class PermanentSpellResolver(
                     sourceId = redirect.effectSourceId, riderTiming = redirect.riderTiming
                 )
             } ?: (newState to emptyList())
-        return ExecutionResult.success(afterRider, listOf(event) + riderEvents)
+        val shuffled = if (shuffle) listOf(LibraryShuffledEvent(ownerId, causeControllerId = redirect.effectControllerId))
+            else emptyList()
+        return ExecutionResult.success(afterRider, listOf(event) + shuffled + riderEvents)
     }
 
     /**
@@ -167,9 +202,15 @@ internal class PermanentSpellResolver(
         spellId: EntityId,
         choice: com.wingedsheep.engine.handlers.effects.copy.EntryCopyChoice,
     ): ExecutionResult {
-        val granted = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.find(state, spellId, predicateEvaluator)
-            ?: return resolveAfterEntryCopy(state, spellId)
-        val copied = com.wingedsheep.engine.handlers.effects.copy.EffectCopyEntry.apply(state, spellId, granted.chosen(choice))
+        // Judged under the player it enters under — a Gather Specimens redirect was recorded on the
+        // spell before the copy question, so "creatures you control enter as a copy" reads that player.
+        val entrantController = state.getEntity(spellId)?.get<SpellOnStackComponent>()
+            ?.let { entryController(state, spellId, it) }
+        val granted = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.find(
+            state, spellId, predicateEvaluator, entrantController
+        ) ?: return resolveAfterEntryCopy(state, spellId)
+        val copied = com.wingedsheep.engine.handlers.effects.copy.EffectCopyEntry.apply(
+            state, spellId, granted.chosen(choice), cardRegistry)
         return resolveAfterEntryCopy(
             com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.spend(copied, granted), spellId)
     }
@@ -194,13 +235,18 @@ internal class PermanentSpellResolver(
     }
 
     private fun resolveRemainingEntry(
-        state: GameState,
+        resolvingState: GameState,
         spellId: EntityId,
         spellComponent: SpellOnStackComponent,
-        cardComponent: CardComponent?,
+        resolvingCard: CardComponent?,
         entryPaid: Boolean = false,
     ): ExecutionResult {
-        val controllerId = spellComponent.casterId
+        val controllerId = entryController(resolvingState, spellId, spellComponent)
+        // Text it would have on the battlefield (Volrath's Shapeshifter) supplies the choices and
+        // replacements below (CR 614.12).
+        val state = if (spellComponent.castFaceDown) resolvingState
+            else com.wingedsheep.engine.mechanics.GraveyardText.apply(resolvingState, spellId, controllerId, cardRegistry)
+        val cardComponent = if (state === resolvingState) resolvingCard else state.getEntity(spellId)?.get<CardComponent>()
         val ownerId = cardComponent?.ownerId ?: controllerId
         val cardDef = cardComponent?.cardDefinitionId?.let { cardRegistry.getCard(it) }
         // A battlefield-entry replacement that sends it elsewhere instead — Hallowed Moonlight's
@@ -226,8 +272,14 @@ internal class PermanentSpellResolver(
         // entering as a copy of something else doesn't — and before every other as-enters question,
         // since it decides whether the permanent enters at all. Unaffordable, it goes straight to
         // the graveyard.
-        val entryCost = com.wingedsheep.engine.handlers.effects.EntryPayment.costOf(cardDef)
+        val entryCost = com.wingedsheep.engine.handlers.effects.EntryPayment.costOf(cardDef, state, spellId)
         if (entryCost != null && !entryPaid && cardComponent != null && !spellComponent.castFaceDown) {
+            com.wingedsheep.engine.handlers.effects.EntryPayment.sacrificeAll(
+                state, controllerId, spellId, entryCost, zones
+            )?.let { sacrifice ->
+                val result = resolveRemainingEntry(sacrifice.state, spellId, spellComponent, cardComponent, entryPaid = true)
+                return result.copy(events = sacrifice.events + result.events)
+            }
             if (!com.wingedsheep.engine.handlers.effects.EntryPayment.canPay(
                     state, controllerId, entryCost, spellId, cardRegistry, predicateEvaluator)
             ) {
@@ -236,6 +288,7 @@ internal class PermanentSpellResolver(
             return com.wingedsheep.engine.handlers.effects.EntryPayment.ask(
                 state, controllerId, spellId, cardComponent.name, entryCost, predicateEvaluator,
                 EntersOnlyIfPaidSpellContinuation(spellId, controllerId, entryCost),
+                optional = com.wingedsheep.engine.handlers.effects.EntryPayment.clauseOf(cardDef, state, spellId)?.paymentOptional ?: true,
             )
         }
         if (cardDef != null && !spellComponent.castFaceDown) {
@@ -268,7 +321,7 @@ internal class PermanentSpellResolver(
         controllerId: EntityId,
         ownerId: EntityId
     ): ExecutionResult? {
-        val entersAsCopy = cardDef.script.replacementEffects.filterIsInstance<EntersAsCopy>()
+        val entersAsCopy = cardDef.entryReplacements(state, spellId).filterIsInstance<EntersAsCopy>()
             .firstOrNull { it.copyOf == null }
             ?.takeIf {
                 com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements.entersAsCopyConditionHolds(
@@ -311,7 +364,7 @@ internal class PermanentSpellResolver(
                 }
             }
 
-            if (candidates.isNotEmpty()) {
+            if (candidates.size >= (if (entersAsCopy.additionalExileCounters != null) 2 else 1)) {
                 // Present the selection decision
                 val filterDesc = copyFilter.description
                 val whereDesc = if (copyFromGraveyard) "$filterDesc card in a graveyard" else "$filterDesc"
@@ -329,6 +382,7 @@ internal class PermanentSpellResolver(
                     powerOverride = entersAsCopy.powerOverride,
                     toughnessOverride = entersAsCopy.toughnessOverride,
                     exileCopiedCard = entersAsCopy.exileCopiedCard,
+                    whenCopied = entersAsCopy.whenCopied,
                     entersWithCounters = entersAsCopy.entersWithCounters,
                     duration = entersAsCopy.duration
                 )
@@ -337,7 +391,9 @@ internal class PermanentSpellResolver(
                         SelectCardsDecision(
                             id = decisionId,
                             playerId = controllerId,
-                            prompt = if (entersAsCopy.optional) {
+                            prompt = if (entersAsCopy.additionalExileCounters != null) {
+                                CopyExilePair.prompt(entersAsCopy)
+                            } else if (entersAsCopy.optional) {
                                 "You may choose a $whereDesc to copy"
                             } else {
                                 "Choose a $whereDesc to copy"
@@ -355,7 +411,7 @@ internal class PermanentSpellResolver(
                             useTargetingUI = !copyFromGraveyard
                         )
                     },
-                    answer = continuation
+                    answer = { continuation.copy(exilePair = CopyExilePair.start(entersAsCopy, it)) }
                 )
             }
             // No matching permanents on battlefield - fall through to enter as itself (0/0)
@@ -375,14 +431,14 @@ internal class PermanentSpellResolver(
         // Process in priority order: COLOR → CREATURE_TYPE → CREATURE_ON_BATTLEFIELD
         // When a card has multiple choices (e.g., Riptide Replicator: color + creature type),
         // the first one pauses; its continuation resumer chains to the next.
-        val printedChoices = cardDef.script.replacementEffects.filterIsInstance<EntersWithChoice>()
+        val printedChoices = cardDef.entryChoices(state, spellId, controllerId, predicateEvaluator.conditions)
         // Granted Riot ("Other Spiders you control have riot") is not printed on the entering
         // spell, so synthesize its enters-with choice — one per granting lord (CR 702.136b) —
         // when a battlefield lord grants RIOT to it.
         val grantedRiotCount = com.wingedsheep.engine.mechanics.RiotSynthesis
             .grantedRiotInstanceCount(state, spellId, cardRegistry, predicateEvaluator)
         val syntheticRiotChoice = if (grantedRiotCount > 0) {
-            com.wingedsheep.engine.mechanics.RiotSynthesis.RIOT_CHOICE
+            com.wingedsheep.engine.mechanics.RiotSynthesis.grantedChoice(state, spellId, cardRegistry, predicateEvaluator, grantedRiotCount)
         } else null
         // Granted read ahead ("Sagas you control have read ahead") likewise synthesizes the Saga's
         // NUMBER choice; it is answered like a printed one.
@@ -414,7 +470,7 @@ internal class PermanentSpellResolver(
         ownerId: EntityId
     ): ExecutionResult? {
         // Check for EntersWithRevealCounters replacement effect (Amplify mechanic)
-        val revealCountersEffect = cardDef.script.replacementEffects.filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithRevealCounters>().firstOrNull()
+        val revealCountersEffect = cardDef.entryReplacements(state, spellId).filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithRevealCounters>().firstOrNull()
         if (revealCountersEffect != null) {
             // Find cards in the reveal source zone that match the effect's filter
             val revealZone = ZoneKey(controllerId, revealCountersEffect.revealSource)
@@ -469,7 +525,7 @@ internal class PermanentSpellResolver(
         controllerId: EntityId,
         ownerId: EntityId
     ): ExecutionResult? {
-        val exileCountersEffect = cardDef.script.replacementEffects
+        val exileCountersEffect = cardDef.entryReplacements(state, spellId)
             .filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithExileCounters>()
             .firstOrNull()
         if (exileCountersEffect != null) {
@@ -574,44 +630,13 @@ internal class PermanentSpellResolver(
         // Pauses for the controller to pick which permanents to sacrifice; the resumer
         // sacrifices them, places multiplier × count counters on the entering spell
         // entity, then completes the entry.
-        val devourEffect = cardDef.script.replacementEffects
-            .filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithDevour>().firstOrNull()
-        if (devourEffect != null) {
-            val candidates = com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
-                .devourSacrificeCandidates(state, controllerId, devourEffect, enteringId = spellId, predicateEvaluator = predicateEvaluator)
-
-            if (candidates.isNotEmpty()) {
-                val devourLabel = devourEffect.description.substringBefore(" (")
-                val continuation = DevourEntersContinuation(
-                    spellId = spellId,
-                    controllerId = controllerId,
-                    ownerId = ownerId,
-                    multiplier = devourEffect.multiplier,
-                    counterType = devourEffect.counterType
-                )
-                return state.suspendForDecision(
-                    question = { decisionId ->
-                        SelectCardsDecision(
-                            id = decisionId,
-                            playerId = controllerId,
-                            prompt = "$devourLabel: sacrifice any number of ${devourEffect.sacrificeFilter.description}s for ${cardComponent.name}",
-                            context = DecisionContext(
-                                sourceId = spellId,
-                                sourceName = cardComponent.name,
-                                phase = DecisionPhase.RESOLUTION
-                            ),
-                            options = candidates,
-                            minSelections = 0,
-                            maxSelections = candidates.size,
-                            useTargetingUI = true
-                        )
-                    },
-                    answer = continuation
-                )
-            }
-            // No valid permanents to sacrifice — enter with zero devour counters
-        }
-        return null
+        val entryGrants = state.getEntity(spellId)?.get<com.wingedsheep.engine.state.components.stack.SpellOnStackComponent>()
+            ?.entryReplacementGrants.orEmpty()
+        val devours = (entryGrants.asSequence() + cardDef.entryReplacements(state, spellId).asSequence())
+            .filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithDevour>().toList()
+        return DevourChoices.askNext(
+            state, DevourEntersContinuation(spellId, controllerId, ownerId, devours), cardComponent.name, predicateEvaluator
+        )
     }
 
     private fun pauseForPayLifeOrEnterTapped(
@@ -622,7 +647,7 @@ internal class PermanentSpellResolver(
         controllerId: EntityId,
         ownerId: EntityId
     ): ExecutionResult? {
-        val entersTapped = cardDef.script.replacementEffects.filterIsInstance<EntersTapped>().firstOrNull()
+        val entersTapped = cardDef.entryReplacements(state, spellId).filterIsInstance<EntersTapped>().firstOrNull()
         if (entersTapped?.payLifeCost != null) {
             val continuation = PayLifeOrEnterTappedSpellContinuation(
                 spellId = spellId,
@@ -668,15 +693,13 @@ internal class PermanentSpellResolver(
         // (read ahead's chapter number) get them too.
         val enteredState = afterEntry
 
-        // The generic "as this permanent enters, …" replacement ([OnEnterRun]). The move path
-        // (MoveToZoneEffectExecutor) and the land path (PlayLandHandler) already run it; a permanent
-        // *cast as a spell* did not, which made the replacement silently inert on every creature and
-        // enchantment carrying it — Nameless Race's "as this creature enters, pay any amount of
-        // life". Runs after entry, like the move path, so the effect sees a real permanent.
+        // The generic "as this permanent enters, …" replacement ([OnEnterRun]) of a permanent cast
+        // as a spell — Nameless Race's "as this creature enters, pay any amount of life". Runs after
+        // entry, so the effect sees a real permanent.
         //
         // The effect may pause for a decision; the paused result carries the entry events with it so
-        // the ETB triggers are deferred to the resume path rather than lost, exactly as the move
-        // path documents. Skipped for a face-down entry (CR 708.2 — no abilities).
+        // the ETB triggers are deferred to the resume path rather than lost. Skipped for a face-down
+        // entry (CR 708.2 — no abilities).
         if (cardDef != null && !spellComponent.castFaceDown) {
             val onEnterResult = com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
                 .runOnEnterRunEffect(

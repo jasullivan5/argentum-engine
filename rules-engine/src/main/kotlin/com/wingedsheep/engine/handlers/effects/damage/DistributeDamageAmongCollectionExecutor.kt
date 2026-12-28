@@ -52,7 +52,7 @@ class DistributeDamageAmongCollectionExecutor(
 
         val dealerRef = state.objectRef(dealerId)
         if (recipients.size == 1) {
-            return DamageReplacementChain.deal(zones, state, listOf(DamageReplacementChain.Instance(dealerId, recipients.single(), total, sourceRef = dealerRef)), effect, context)
+            return DamageReplacementChain.deal(zones, state, listOf(DamageReplacementChain.Instance(dealerId, recipients.single(), total, sourceRef = dealerRef)), context.causeControllerId, effect, context)
         }
 
         val deciderId = when (val outcome = ChooserResolution.resolve(state, effect.chooser, context, recipients)) {
@@ -79,12 +79,13 @@ class DistributeDamageAmongCollectionExecutor(
             targets = recipients,
             // "Among any number of those": a recipient may be left out, but all of it is dealt.
             minPerTarget = 0,
-            allowPartial = false
+            allowPartial = false,
+            dealsDamage = true
         ) }
 
         val continuation = DistributeDamageContinuation(
             sourceId = dealerId,
-            controllerId = context.controllerId,
+            controllerId = context.causeControllerId ?: context.controllerId,
             targets = recipients
         )
 

@@ -2,6 +2,7 @@ package com.wingedsheep.engine.predicates
 
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.mechanics.layers.CopyOnWriteSet
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.engine.mechanics.layers.ProjectedValues
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
@@ -9,6 +10,7 @@ import com.wingedsheep.engine.support.ScenarioTestBase
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Phase
 import com.wingedsheep.sdk.core.Step
+import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.conditions.ComparisonOperator
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
@@ -71,9 +73,9 @@ class NumericPropertyComparisonTest : ScenarioTestBase() {
                         ComparisonOperator.LT, DynamicAmount.EntityProperty(EffectTarget.Self, EntityNumericProperty.Power))))
             val intermediate = mapOf(
                 bear to com.wingedsheep.engine.mechanics.layers.MutableProjectedValues(power = 2, toughness = 5,
-                    types = mutableSetOf("CREATURE"), controllerId = game.player1Id),
+                    types = CopyOnWriteSet(setOf("CREATURE")), controllerId = game.player1Id),
                 giant to com.wingedsheep.engine.mechanics.layers.MutableProjectedValues(power = 6, toughness = 6,
-                    types = mutableSetOf("CREATURE"), controllerId = game.player1Id))
+                    types = CopyOnWriteSet(setOf("CREATURE")), controllerId = game.player1Id))
             val resolver = com.wingedsheep.engine.mechanics.layers.AffectsFilterResolver(evaluator)
             resolver.resolveAffectedEntities(game.state, giant, filter, intermediate) shouldBe setOf(bear)
         }
@@ -124,6 +126,23 @@ class NumericPropertyComparisonTest : ScenarioTestBase() {
                     DynamicAmount.Add(DynamicAmount.Fixed(rhs - 1), DynamicAmount.Fixed(1)))
                 evaluator.matches(game.state, game.state.projectedState, bear, filter, PredicateContext(game.player1Id)) shouldBe true
             }
+        }
+        test("total power and toughness sums projected, signed P/T and printed P/T elsewhere") {
+            val game = board()
+            val bear = game.findPermanent("Grizzly Bears")!!
+            fun total(want: Int, projection: ProjectedState = game.state.projectedState, id: EntityId = bear) =
+                evaluator.matches(game.state, projection, id, GameObjectFilter.Any.compareNumericProperty(
+                    CardNumericProperty.TOTAL_POWER_AND_TOUGHNESS, ComparisonOperator.EQ, DynamicAmount.Fixed(want)),
+                    PredicateContext(game.player1Id))
+            fun projecting(power: Int, toughness: Int, type: String) = ProjectedState(game.state, mapOf(
+                bear to ProjectedValues(power = power, toughness = toughness, types = setOf(type))))
+            total(4) shouldBe true
+            total(3) shouldBe false
+            total(3, projecting(-2, 5, "CREATURE")) shouldBe true
+            total(4, projecting(2, 2, "LAND")) shouldBe false
+            total(0, id = game.findPermanent("Forest")!!) shouldBe false
+            game.state = game.zones.moveToZone(game.state, bear, com.wingedsheep.sdk.core.Zone.GRAVEYARD).state
+            total(4) shouldBe true
         }
         test("cross-entity references can bind earlier targets and negative values stay signed") {
             val game = board()

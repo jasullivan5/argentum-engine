@@ -381,7 +381,7 @@ export function buildActionOptions(
       normalCast
         ? {
             key: 'cast',
-            label: `Cast ${cardInfo.name}`,
+            label: normalCast.sourceZone === 'GRAVEYARD' ? normalCast.description : `Cast ${cardInfo.name}`,
             ...costFieldsFor(normalCast, cardInfo.manaCost),
             isAvailable: normalCast.isAffordable !== false,
             action: normalCast,
@@ -460,8 +460,10 @@ export function buildActionOptions(
     const castPrototyped = (castAction.action as { castPrototyped?: boolean }).castPrototyped === true
     options.push({
       key: 'cast',
-      label: castAction.actionType !== 'CastSpell' || castAction.castsTransformed === true ||
-        castFaceIndex != null || castPrototyped || castFused
+      // Even a single graveyard permission can carry an extra payment or spend an allowance.
+      label: castAction.sourceZone === 'GRAVEYARD' || castAction.actionType !== 'CastSpell' || castAction.castsTransformed === true ||
+        castFaceIndex != null || castPrototyped || castFused ||
+        (castAction.action.type === 'CastSpell' && castAction.action.useFlashSacrifice === true)
         ? castAction.description
         : `Cast ${cardInfo.name}`,
       ...costFieldsFor(castAction, cardInfo.manaCost),
@@ -559,6 +561,8 @@ export function buildActionOptions(
       key: index === 0 ? 'cycle' : `cycle-${index}`,
       label: 'Cycle',
       manaCost: action.manaCostString || null,
+      // "Cycling—Pay 2 life" / "Cycling—Sacrifice a land": the part of the price mana doesn't show.
+      ...(action.additionalCostInfo ? { hint: action.additionalCostInfo.description } : {}),
       isAvailable: action.isAffordable !== false,
       action,
       actionType: 'cycle',

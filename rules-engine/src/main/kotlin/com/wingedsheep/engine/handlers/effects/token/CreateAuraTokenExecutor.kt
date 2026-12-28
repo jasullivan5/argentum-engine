@@ -2,6 +2,7 @@ package com.wingedsheep.engine.handlers.effects.token
 
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.core.GameEvent
+import com.wingedsheep.engine.core.GameLimits
 import com.wingedsheep.engine.core.ZoneChangeEvent
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
@@ -19,6 +20,8 @@ import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.TokenComponent
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.model.CardDefinition
+import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.effects.CreateAuraTokenEffect
 import kotlin.reflect.KClass
 
@@ -51,13 +54,23 @@ class CreateAuraTokenExecutor(
 
         // No object to attach to: the token isn't created (CR 303.4i).
         val hostId = context.resolveTarget(effect.target, state)
-            ?.takeIf { it in state.getBattlefield() }
+            ?.takeIf { it in state.getBattlefield() || it in state.activePlayers }
             ?: return EffectResult.success(state)
 
         // "Created under your control instead" (Crafty Cutpurse) before any other token
         // replacement; the Role's "you control" checks below then read the new controller.
         val tokenControllerId = when (val redirect = TokenCreationReplacementHelper.redirectController(
-            state, context.controllerId, context, effect, zones.predicateEvaluator
+            state, context.controllerId,
+            CardComponent(
+                cardDefinitionId = effect.tokenName,
+                name = effect.tokenName,
+                manaCost = ManaCost.ZERO,
+                typeLine = cardDef.typeLine,
+                baseKeywords = cardDef.keywords,
+                colors = cardDef.colorIdentityOverride ?: cardDef.colors,
+                ownerId = context.controllerId,
+            ),
+            context, effect, zones.predicateEvaluator
         )) {
             is TokenControllerRedirect.Resolved -> redirect.controllerId
             is TokenControllerRedirect.Ask -> return redirect.result
@@ -68,6 +81,7 @@ class CreateAuraTokenExecutor(
             manaCost = ManaCost.ZERO,
             typeLine = cardDef.typeLine,
             oracleText = cardDef.oracleText,
+            baseKeywords = cardDef.keywords,
             colors = cardDef.colorIdentityOverride ?: cardDef.colors,
             ownerId = tokenControllerId,
             imageUri = cardDef.metadata.imageUri
@@ -86,17 +100,42 @@ class CreateAuraTokenExecutor(
         // "If one or more tokens would be created under your control, that many … are created
         // instead" (Holo-Engineer): the substitutes aren't Auras, so they enter unattached and no
         // existing Role is displaced (CR 303.7a only answers a Role actually entering).
+        val board = TokenEntryGroups.boardBefore(state, context)
+        val count = TokenCreationReplacementHelper.applyCountReplacements(
+            board, tokenControllerId, 1, tokenComponent, zones.predicateEvaluator
+        )
         TokenCreationReplacementHelper.substituteIfReplaced(
-            state, tokenComponent, tokenControllerId, 1, context, effect,
+            state, tokenComponent, tokenControllerId, count, context, effect,
             zones.predicateEvaluator, staticAbilityHandler, cardRegistry,
         )?.let { return it }
 
+        var newState = state
+        val events = mutableListOf<GameEvent>()
+        // Of several Roles only the last stays: each displaces the one before it (CR 303.7a).
+        repeat(GameLimits.cappedTokenCount(count, "Aura tokens")) {
+            val made = createOne(newState, cardDef, tokenComponent, hostId, tokenControllerId, board)
+            newState = made.state
+            events += made.events
+        }
+        return EffectResult.success(newState, events)
+    }
+
+    /** Create one [tokenComponent] token attached to [hostId]. [board] is the board before the creation event. */
+    private fun createOne(
+        state: GameState,
+        cardDef: CardDefinition,
+        tokenComponent: CardComponent,
+        hostId: EntityId,
+        tokenControllerId: EntityId,
+        board: GameState,
+    ): EffectResult {
+        val (tokenId, stateWithId) = state.newEntity()
         // A battlefield-entry replacement sends it elsewhere instead — judged before a Role it
         // would displace is touched, since a Role that never enters displaces nothing.
         val entryProbe = stateWithId.withEntity(
             tokenId, ComponentContainer.of(tokenComponent, TokenComponent, ControllerComponent(tokenControllerId))
         )
-        TokenEntryRedirect.divert(entryProbe, tokenId, state, zones.predicateEvaluator, cardRegistry)
+        TokenEntryRedirect.divert(entryProbe, tokenId, board, zones.predicateEvaluator, cardRegistry)
             ?.let { return EffectResult.success(it.state, listOf(it.event)) }
 
         val events = mutableListOf<GameEvent>()
@@ -109,7 +148,7 @@ class CreateAuraTokenExecutor(
                 if (attachedTo != hostId) continue
                 val card = container.get<CardComponent>() ?: continue
                 if (!card.typeLine.isRole) continue
-                val roleController = container.get<ControllerComponent>()?.playerId ?: continue
+                val roleController = newState.controllerOf(permanentId) ?: continue
                 if (roleController != tokenControllerId) continue
 
                 val transitionResult = zones.moveToZone(newState, permanentId, Zone.GRAVEYARD)
@@ -146,7 +185,7 @@ class CreateAuraTokenExecutor(
         events.add(
             ZoneChangeEvent(
                 entityId = tokenId,
-                entityName = effect.tokenName,
+                entityName = tokenComponent.name,
                 fromZone = null,
                 toZone = Zone.BATTLEFIELD,
                 ownerId = tokenControllerId,

@@ -12,7 +12,6 @@ import com.wingedsheep.sdk.scripting.MayCastFromGraveyard
 import com.wingedsheep.sdk.scripting.MayPlayLandsFromGraveyard
 import com.wingedsheep.sdk.scripting.RedirectZoneChange
 import com.wingedsheep.sdk.scripting.Duration
-import com.wingedsheep.sdk.scripting.predicates.ControllerPredicate
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 
 /**
@@ -62,6 +61,7 @@ val WalkInClosetForgottenCellar = card("Walk-In Closet // Forgotten Cellar") {
                 ability = MayCastFromGraveyard(filter = GameObjectFilter.Nonland),
                 target = EffectTarget.Self,
                 duration = Duration.EndOfTurn,
+                gainsAbility = false,
             ) then
                 // ... and if a card would be put into your graveyard from anywhere this turn,
                 // exile it instead.
@@ -69,7 +69,7 @@ val WalkInClosetForgottenCellar = card("Walk-In Closet // Forgotten Cellar") {
                     replacement = RedirectZoneChange(
                         newDestination = Zone.EXILE,
                         appliesTo = EventPattern.ZoneChangeEvent(
-                            filter = GameObjectFilter(controllerPredicate = ControllerPredicate.OwnedByYou),
+                            filter = GameObjectFilter.Any.nontoken().ownedByYou(),
                             to = Zone.GRAVEYARD,
                         ),
                     ),

@@ -4,6 +4,7 @@ import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.values.EntityNumericProperty
@@ -29,6 +30,10 @@ import kotlinx.serialization.Serializable
  *   [Keyword.BLITZ] and [Keyword.FLASHBACK]; it's an axis rather than a [CostGating] because a
  *   gate decides *whether* a matching spell is discounted from game state, while this names which
  *   of the spell's costs the text modifies — so it composes with any gate.
+ * @property optionalCost Scopes the modifier to the mana of the optional additional cost declared
+ *   under this slot (CR 601.2f): "Buyback costs cost {2} less" is `optionalCost =
+ *   ChoiceSlot.BOUGHT_BACK` (Memory Crystal). The rest of the spell's cost is never touched, however
+ *   much of the reduction the optional cost can't absorb.
  *
  * A [ProjectedStaticAbility], so a [GrantStaticAbility] can hand it to other permanents — Jubilant
  * Skybonder's "creatures you control with flying have 'Spells your opponents cast that target this
@@ -44,8 +49,13 @@ data class ModifySpellCost(
     /** Optional additional life payment elected once per instance while announcing the spell. */
     val optionalLifePayment: Int? = null,
     val castUsing: com.wingedsheep.sdk.core.Keyword? = null,
+    val optionalCost: ChoiceSlot? = null,
 ) : ProjectedStaticAbility {
     init {
+        require(modification !is CostModification.MinimumMana ||
+            (optionalLifePayment == null && target != SpellCostTarget.MorphActivation)) {
+            "A minimum applies to a spell's total mana cost, after optional payments"
+        }
         require(optionalLifePayment == null || optionalLifePayment > 0)
         require(castUsing == null || castUsing in CAST_USING_KEYWORDS) {
             "castUsing must be one of $CAST_USING_KEYWORDS, was $castUsing"
@@ -56,6 +66,14 @@ data class ModifySpellCost(
         require(castUsing == null || optionalLifePayment == null && modification !is CostModification.IncreaseLife) {
             "castUsing scopes the mana of an alternative cost; life payments aren't priced per cast mode"
         }
+        require(optionalCost == null || optionalCost in OPTIONAL_COST_NAMES) {
+            "optionalCost must be one of ${OPTIONAL_COST_NAMES.keys}, was $optionalCost"
+        }
+        require(optionalCost == null || modification is CostModification.ReduceGeneric && gating == CostGating.None &&
+            castUsing == null && optionalLifePayment == null &&
+            (target is SpellCostTarget.AnyCaster || target is SpellCostTarget.YouCast || target is SpellCostTarget.OpponentsCast)) {
+            "optionalCost takes an ungated ReduceGeneric over spells you, your opponents or any player casts"
+        }
     }
 
     companion object {
@@ -65,12 +83,16 @@ data class ModifySpellCost(
             com.wingedsheep.sdk.core.Keyword.BLITZ,
             com.wingedsheep.sdk.core.Keyword.FLASHBACK,
         )
+
+        /** The optional additional costs an [optionalCost] modifier can name, as Oracle text spells them. */
+        val OPTIONAL_COST_NAMES: Map<ChoiceSlot, String> = mapOf(ChoiceSlot.BOUGHT_BACK to "Buyback")
     }
 
     override val description: String = buildDescription()
 
     private fun buildDescription(): String {
         castUsing?.let { return describeCastUsing(it) }
+        optionalCost?.let { return describeOptionalCost(it) }
         // Only the Nth-of-type gate rephrases the subject as a single spell ("The second spell ...").
         // A conditional (OnlyIf) gate leaves the subject plural and tacks the condition on at the end.
         val nthGating = gating as? CostGating.NthOfTypePerTurn
@@ -90,7 +112,7 @@ data class ModifySpellCost(
                 "Spells your opponents cast from ${describeZones(target.zones)}"
             is SpellCostTarget.YouCastFromZones ->
                 "Spells you cast from ${describeZones(target.zones)}"
-            SpellCostTarget.FaceDownYouCast -> "Face-down creature spells you cast"
+            SpellCostTarget.FaceDownYouCast -> "Face-down creature $noun you cast"
             SpellCostTarget.MorphActivation -> "All morph costs"
         }
         val verb = when (modification) {
@@ -111,6 +133,7 @@ data class ModifySpellCost(
                 "cost {${modification.amountPerSpell}} more to cast for each other spell that player has cast this turn"
             is CostModification.IncreaseGenericIfAnyTargetMatches ->
                 "cost {${modification.amount}} more to cast if it targets ${modification.filter.description}"
+            is CostModification.MinimumMana -> "cost at least ${modification.amount} mana to cast"
             is CostModification.IncreaseLife -> "cost an additional ${modification.amount} life to cast"
         }
         val perTurn = if (nthGating != null) " each turn" else ""
@@ -150,6 +173,17 @@ data class ModifySpellCost(
             else -> sourceDescription
         }
 
+    // "Buyback costs cost {2} less", "Buyback costs you pay cost {2} less".
+    private fun describeOptionalCost(slot: ChoiceSlot): String {
+        val payer = when (target) {
+            is SpellCostTarget.YouCast -> " you pay"
+            is SpellCostTarget.OpponentsCast -> " your opponents pay"
+            else -> ""
+        }
+        val amount = (modification as? CostModification.ReduceGeneric)?.amount
+        return "${OPTIONAL_COST_NAMES[slot]} costs$payer cost {$amount} less"
+    }
+
     // "Dash costs you pay cost {2} less" — the alternative cost is the subject, paid by the caster.
     private fun describeCastUsing(keyword: com.wingedsheep.sdk.core.Keyword): String {
         val payer = when (target) {
@@ -161,6 +195,7 @@ data class ModifySpellCost(
         }
         val change = when (val m = modification) {
             is CostModification.ReduceGeneric -> "{${m.amount}} less"
+            is CostModification.MinimumMana -> "at least ${m.amount} mana"
             is CostModification.IncreaseGeneric -> "{${m.amount}} more"
             is CostModification.ReduceColored -> "${m.symbols} less"
             is CostModification.IncreaseColored -> "${m.symbols} more"
@@ -229,9 +264,9 @@ data class ModifySpellCost(
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newTarget = target.applyTextReplacement(replacer)
         val newModification = modification.applyTextReplacement(replacer)
-        return if (newTarget !== target || newModification !== modification) {
-            copy(target = newTarget, modification = newModification)
-        } else this
+        val newGating = gating.applyTextReplacement(replacer)
+        return if (newTarget !== target || newModification !== modification || newGating !== gating)
+            copy(target = newTarget, modification = newModification, gating = newGating) else this
     }
 }
 
@@ -422,7 +457,12 @@ sealed interface CostModification {
     /** Reduce generic mana by a dynamic amount sourced from the game state. */
     @SerialName("ReduceGenericBy")
     @Serializable
-    data class ReduceGenericBy(val source: CostReductionSource) : CostModification
+    data class ReduceGenericBy(val source: CostReductionSource) : CostModification {
+        override fun applyTextReplacement(replacer: TextReplacer): CostModification {
+            val newSource = source.applyTextReplacement(replacer)
+            return if (newSource !== source) copy(source = newSource) else this
+        }
+    }
 
     /**
      * Remove specific colored mana symbols from the cost (e.g. `"{W}{B}"`).
@@ -441,7 +481,12 @@ sealed interface CostModification {
     data class ReduceColoredPerUnit(
         val symbols: String,
         val countSource: CostReductionSource,
-    ) : CostModification
+    ) : CostModification {
+        override fun applyTextReplacement(replacer: TextReplacer): CostModification {
+            val newCountSource = countSource.applyTextReplacement(replacer)
+            return if (newCountSource !== countSource) copy(countSource = newCountSource) else this
+        }
+    }
 
     /**
      * Remove specific colored mana [symbols] from the cost if the spell targets any object
@@ -470,6 +515,17 @@ sealed interface CostModification {
         }
     }
 
+    /**
+     * Raise the mana in a spell's total cost to at least [amount] after all increases and
+     * reductions. [IncreaseGeneric] and [IncreaseGenericBy] both add to the cost before
+     * reductions and cannot inspect the resulting total. Multiple minima take the greatest.
+     */
+    @SerialName("MinimumMana")
+    @Serializable
+    data class MinimumMana(val amount: Int) : CostModification {
+        init { require(amount >= 0) }
+    }
+
     /** Increase generic mana by a fixed amount (tax effect). */
     @SerialName("IncreaseGeneric")
     @Serializable
@@ -490,7 +546,12 @@ sealed interface CostModification {
      */
     @SerialName("IncreaseGenericBy")
     @Serializable
-    data class IncreaseGenericBy(val source: CostReductionSource) : CostModification
+    data class IncreaseGenericBy(val source: CostReductionSource) : CostModification {
+        override fun applyTextReplacement(replacer: TextReplacer): CostModification {
+            val newSource = source.applyTextReplacement(replacer)
+            return if (newSource !== source) copy(source = newSource) else this
+        }
+    }
 
     /**
      * Add specific colored mana symbols to the cost (e.g. `"{W}"`), a colored tax effect.
@@ -519,7 +580,12 @@ sealed interface CostModification {
     data class IncreaseManaPerUnit(
         val symbols: String,
         val countSource: CostReductionSource,
-    ) : CostModification
+    ) : CostModification {
+        override fun applyTextReplacement(replacer: TextReplacer): CostModification {
+            val newCountSource = countSource.applyTextReplacement(replacer)
+            return if (newCountSource !== countSource) copy(countSource = newCountSource) else this
+        }
+    }
 
     /**
      * Damping-Sphere-style scaling tax: increase by `amountPerSpell` for each spell
@@ -569,7 +635,7 @@ sealed interface CostModification {
  * Optional gating restriction layered on top of [SpellCostTarget].
  */
 @Serializable
-sealed interface CostGating {
+sealed interface CostGating : TextReplaceable<CostGating> {
     /** No extra restriction — the modifier applies to every matching cast. */
     @SerialName("None")
     @Serializable
@@ -608,15 +674,34 @@ sealed interface CostGating {
      */
     @SerialName("OnlyIf")
     @Serializable
-    data class OnlyIf(val condition: Condition) : CostGating
+    data class OnlyIf(
+        val condition: Condition,
+        /**
+         * Read "you" in [condition] as the player casting the spell instead: "each spell costs {3}
+         * more to cast except during its controller's turn" (Defense Grid).
+         */
+        val conditionFromCaster: Boolean = false
+    ) : CostGating {
+        override fun applyTextReplacement(replacer: TextReplacer): CostGating {
+            val newCondition = condition.applyTextReplacement(replacer)
+            return if (newCondition !== condition) copy(condition = newCondition) else this
+        }
+    }
 }
 
 /**
  * Sources for cost reduction amounts.
  */
 @Serializable
-sealed interface CostReductionSource {
+sealed interface CostReductionSource : TextReplaceable<CostReductionSource> {
     val description: String
+
+    /** Number of the colors chosen by the modifier's source that the spell has. */
+    @SerialName("ChosenColorsOfSpell")
+    @Serializable
+    data object ChosenColorsOfSpell : CostReductionSource {
+        override val description: String = "the number of chosen colors this spell is"
+    }
 
     /**
      * Vivid - reduces cost by number of colors among permanents you control.
@@ -648,6 +733,17 @@ sealed interface CostReductionSource {
     @Serializable
     data object YourSpeed : CostReductionSource {
         override val description: String = "your speed"
+    }
+
+    /**
+     * Reads the spell's own history if it is one of the modifier controller's commanders.
+     * [Dynamic] can count all commanders but cannot identify the particular spell being priced.
+     * [ChosenTargets] sees that spell's targets, not its identity.
+     */
+    @SerialName("CommanderSpellCasts")
+    @Serializable
+    data object CommanderSpellCasts : CostReductionSource {
+        override val description: String = "each time your commander has been cast from the command zone this game"
     }
 
     /**
@@ -688,6 +784,11 @@ sealed interface CostReductionSource {
     @Serializable
     data class FixedIfControlFilter(val amount: Int, val filter: GameObjectFilter) : CostReductionSource {
         override val description: String = "$amount if you control a permanent matching ${filter.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -704,6 +805,11 @@ sealed interface CostReductionSource {
         val amountPerCard: Int = 1
     ) : CostReductionSource {
         override val description: String = "the number of ${filter.description} cards in your graveyard"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -720,6 +826,11 @@ sealed interface CostReductionSource {
         val amountPerCard: Int = 1
     ) : CostReductionSource {
         override val description: String = "the number of ${filter.description} cards you own in exile and in your graveyard"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -736,6 +847,11 @@ sealed interface CostReductionSource {
         val counterType: CounterType
     ) : CostReductionSource {
         override val description: String = "${filter.description} you control with a ${counterType.printed} counter on it"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -755,6 +871,11 @@ sealed interface CostReductionSource {
         val filter: GameObjectFilter
     ) : CostReductionSource {
         override val description: String = "$amount if it targets ${filter.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -791,6 +912,11 @@ sealed interface CostReductionSource {
                 else -> "$each beyond the first $beyond"
             }
         }
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter?.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -818,6 +944,13 @@ sealed interface CostReductionSource {
         val filter: GameObjectFilter
     ) : CostReductionSource {
         override val description: String = "the greatest ${property.description} among ${filter.description} you control"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newProperty = property.applyTextReplacement(replacer)
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newProperty !== property || newFilter !== filter)
+                copy(property = newProperty, filter = newFilter) else this
+        }
     }
 
     /**
@@ -846,6 +979,13 @@ sealed interface CostReductionSource {
         val filter: GameObjectFilter
     ) : CostReductionSource {
         override val description: String = "the total ${property.description} of ${filter.description} you control"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newProperty = property.applyTextReplacement(replacer)
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newProperty !== property || newFilter !== filter)
+                copy(property = newProperty, filter = newFilter) else this
+        }
     }
 
     /**
@@ -872,6 +1012,11 @@ sealed interface CostReductionSource {
         val property: EntityNumericProperty
     ) : CostReductionSource {
         override val description: String = "the attached permanent's ${property.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newProperty = property.applyTextReplacement(replacer)
+            return if (newProperty !== property) copy(property = newProperty) else this
+        }
     }
 
     /**
@@ -923,6 +1068,11 @@ sealed interface CostReductionSource {
         val amount: DynamicAmount
     ) : CostReductionSource {
         override val description: String = amount.description
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newAmount = amount.applyTextReplacement(replacer)
+            return if (newAmount !== amount) copy(amount = newAmount) else this
+        }
     }
 
     /**
@@ -989,6 +1139,11 @@ sealed interface CostReductionSource {
     ) : CostReductionSource {
         override val description: String =
             "the number of ${filter.description} you control"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -1004,6 +1159,11 @@ sealed interface CostReductionSource {
     ) : CostReductionSource {
         override val description: String =
             "the number of differently named ${filter.description} you control"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -1019,6 +1179,11 @@ sealed interface CostReductionSource {
     ) : CostReductionSource {
         override val description: String =
             "the number of ${filter.description} on the battlefield"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostReductionSource {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
     }
 
     /**
@@ -1120,6 +1285,31 @@ sealed interface CostReductionSource {
         override val description: String =
             "the number of card types it shares with cards exiled with this permanent"
     }
+
+    /**
+     * Reduces cost by [amountPerCard] for each card in the caster's graveyard with the same name as
+     * the spell being cast — Locket of Yesterdays ("Spells you cast cost {1} less to cast for each
+     * card with the same name as that spell in your graveyard").
+     *
+     * Like [SharedCardTypesWithLinkedExile], the amount is a function of the *spell*, so it is
+     * priced against the caster's own `CardDefinition`. The two closest types don't take the axis:
+     * [CardsInGraveyardMatchingFilter] counts graveyard cards against a fixed filter that knows
+     * nothing of the spell being priced (no `GameObjectFilter` can name "that spell" in a cost
+     * context), and [SharedCardTypesWithLinkedExile] intersects card *types* with a linked-exile
+     * pile rather than counting graveyard cards by name.
+     *
+     * "Same name" is CR 201.2a — at least one name in common, so a split card in the graveyard
+     * (two names, CR 709.4a) matches a spell cast as either half; a spell cast as one face has only
+     * that face's name. A face-down spell has no name and shares none (CR 201.2a), reducing by 0.
+     */
+    @SerialName("CardsInGraveyardSharingNameWithSpell")
+    @Serializable
+    data class CardsInGraveyardSharingNameWithSpell(
+        val amountPerCard: Int = 1
+    ) : CostReductionSource {
+        override val description: String =
+            "the number of cards with the same name as that spell in your graveyard"
+    }
 }
 
 /**
@@ -1148,8 +1338,11 @@ sealed interface CostReductionSource {
 data class ModifySpecialActionCost(
     val action: SpecialActionKind,
     val modification: CostModification,
+    /** Only the first such action its controller takes in a turn, even if this enters mid-turn. */
+    val firstEachTurn: Boolean = false,
 ) : StaticAbility {
     override val description: String = buildString {
+        if (firstEachTurn) append("The first time each turn, ")
         append(action.costPhrase)
         val verb = if (action == SpecialActionKind.UNLOCK_DOOR) "cost" else "costs"
         append(
@@ -1271,6 +1464,7 @@ enum class SpecialActionKind(val costPhrase: String) {
  *   `ActivatedAbility.keyword` marker) are reduced — Silver-Fur Master's "Ninjutsu abilities you
  *   activate cost {1} less to activate" is
  *   `ReduceActivatedAbilityCost(GroupFilter(GameObjectFilter.Any), DynamicAmounts.fixed(1), reach = ActivatedAbilityReach.ACTIVATED_BY_YOU, keyword = Keyword.NINJUTSU)`.
+ *   [com.wingedsheep.sdk.core.Keyword.CYCLING] covers typecycling too (CR 702.29e) — Fluctuator.
  */
 @SerialName("ReduceActivatedAbilityCost")
 @Serializable
@@ -1286,8 +1480,9 @@ data class ReduceActivatedAbilityCost(
     val firstEachTurn: Boolean = false
 ) : StaticAbility {
     init {
-        require(!(firstEachTurn && reach != ActivatedAbilityReach.MATCHING_PERMANENTS)) {
-            "firstEachTurn counts activations of permanents; use the MATCHING_PERMANENTS reach"
+        require(!firstEachTurn || reach == ActivatedAbilityReach.MATCHING_PERMANENTS ||
+            (reach == ActivatedAbilityReach.ACTIVATED_BY_YOU && targeting != null)) {
+            "firstEachTurn requires a permanent source filter or an activation targeting a matching permanent"
         }
     }
 
@@ -1297,7 +1492,9 @@ data class ReduceActivatedAbilityCost(
             onceOnlyKind != null -> "${onceOnlyKind.displayName} abilities"
             else -> "activated abilities"
         }
-        if (firstEachTurn) {
+        if (firstEachTurn && reach == ActivatedAbilityReach.ACTIVATED_BY_YOU) {
+            append("The first activated ability you activate each turn")
+        } else if (firstEachTurn) {
             val noun = filter.baseFilter.description
             val article = if (noun.firstOrNull()?.lowercaseChar() in setOf('a', 'e', 'i', 'o', 'u')) "an" else "a"
             append("The first activated ability of $article $noun you activate each turn")
@@ -1425,6 +1622,8 @@ data class IncreaseActivatedAbilityCost(
     val loyaltyAbilitiesOnly: Boolean = false,
     val reach: ActivatedAbilityReach = ActivatedAbilityReach.MATCHING_PERMANENTS,
     val targeting: GroupFilter? = null,
+    /** A nonmana tax paid by the activator. Each matching static adds one sacrifice. */
+    val additionalSacrifice: GameObjectFilter? = null,
 ) : StaticAbility {
     override val description: String = buildString {
         val kind = if (loyaltyAbilitiesOnly) "loyalty" else "activated"
@@ -1435,7 +1634,8 @@ data class IncreaseActivatedAbilityCost(
             append(if (loyaltyAbilitiesOnly) "Loyalty abilities ${reach.activatorPhrase}" else "Abilities ${reach.activatorPhrase}")
         }
         if (targeting != null) append(" that target ${targeting.description}")
-        when (amount) {
+        if (additionalSacrifice != null) append(" cost an additional \"Sacrifice a ${additionalSacrifice.description}\" to activate")
+        if (additionalSacrifice == null || amount != DynamicAmount.Fixed(0)) when (amount) {
             is DynamicAmount.Fixed -> append(" cost {${amount.amount}} more to activate")
             else -> append(" cost {X} more to activate, where X is ${amount.description}")
         }
@@ -1446,8 +1646,9 @@ data class IncreaseActivatedAbilityCost(
         val newFilter = filter.applyTextReplacement(replacer)
         val newAmount = amount.applyTextReplacement(replacer)
         val newTargeting = targeting?.applyTextReplacement(replacer)
-        return if (newFilter !== filter || newAmount !== amount || newTargeting !== targeting) {
-            copy(filter = newFilter, amount = newAmount, targeting = newTargeting)
+        val newSacrifice = additionalSacrifice?.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newAmount !== amount || newTargeting !== targeting || newSacrifice !== additionalSacrifice) {
+            copy(filter = newFilter, amount = newAmount, targeting = newTargeting, additionalSacrifice = newSacrifice)
         } else this
     }
 }

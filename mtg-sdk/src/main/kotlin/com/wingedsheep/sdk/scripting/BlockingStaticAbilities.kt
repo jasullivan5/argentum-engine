@@ -1,10 +1,11 @@
 package com.wingedsheep.sdk.scripting
 
 import com.wingedsheep.sdk.core.Keyword
-import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.filters.unified.Scope
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.replaceWords
 import com.wingedsheep.sdk.scripting.util.pluralNounPhrase
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.values.EntityNumericProperty
@@ -32,6 +33,11 @@ data class CantBeBlocked(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "This creature can't be blocked."
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -54,6 +60,13 @@ data class CantBeBlockedBy(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "can't be blocked by ${blockerFilter.description}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newBlockerFilter = blockerFilter.applyTextReplacement(replacer)
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newBlockerFilter === blockerFilter && newFilter === filter) this
+        else copy(blockerFilter = newBlockerFilter, filter = newFilter)
+    }
 }
 
 /**
@@ -73,6 +86,13 @@ data class CantBeBlockedExceptBy(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "can't be blocked except by ${blockerFilter.description}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newBlockerFilter = blockerFilter.applyTextReplacement(replacer)
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newBlockerFilter === blockerFilter && newFilter === filter) this
+        else copy(blockerFilter = newBlockerFilter, filter = newFilter)
+    }
 }
 
 /**
@@ -93,6 +113,11 @@ data class CantBeBlockedByFewerThan(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "can't be blocked except by $minBlockers or more creatures"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -110,6 +135,11 @@ data class CantBeBlockedUnlessAllDefendersBlock(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "can't be blocked unless all creatures defending player controls block it"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -133,49 +163,131 @@ data class CanOnlyBlockCreaturesWith(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "can block only ${blockerFilter.description}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newBlockerFilter = blockerFilter.applyTextReplacement(replacer)
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newBlockerFilter === blockerFilter && newFilter === filter) this
+        else copy(blockerFilter = newBlockerFilter, filter = newFilter)
+    }
 }
 
 /**
- * Creatures matching [filter] can block attackers matching [attackers] as though they had reach —
- * "This creature can block Dragons as though it had reach" (Dragon Hunter):
- * `CanBlockAsThoughHadReach(GameObjectFilter.Creature.withSubtype(Subtype.DRAGON))`.
+ * What a [CanBlockAsThough] permission pretends, for one blocker/attacker pair, when blocks are
+ * checked: that the blocker has a keyword it lacks ([BlockerHas]), or that the attacker lacks a
+ * keyword it has ([AttackerLacks]). For shadow the two are not interchangeable — Heartwood Dryad's "can block
+ * creatures with shadow as though it had shadow" and Aetherflame Wall's "can block creatures with
+ * shadow as though they didn't have shadow" differ when the blocker itself has shadow: the Dryad
+ * still blocks shadow creatures, the Wall then blocks nothing (Aetherflame Wall's ruling).
  *
- * A rule permission scoped by the *attacker*, so it is not [GrantKeyword] of reach (which reaches
- * every flyer) and not [CanOnlyBlockCreaturesWith] (a restriction on the blocker, the opposite
- * polarity). It answers exactly the reach question of CR 702.9b / 702.17b — a flying attacker
- * matching [attackers] can be blocked by a covered creature — and nothing else: the creature doesn't
- * gain reach (it doesn't count for "creatures with reach"), it still can't block a creature that
- * "can't be blocked except by creatures with flying" (reach doesn't satisfy that — Treetop Rangers'
+ * Only the keywords a blocking rule consults are accepted, so a permission is never silently inert:
+ * [BlockerHas] takes reach (CR 702.17b) or shadow (CR 702.28b); [AttackerLacks] takes shadow or any
+ * landwalk ([Keyword.LANDWALK], CR 702.14c).
+ */
+@Serializable
+sealed interface BlockingAssumption : TextReplaceable<BlockingAssumption> {
+    /** "… as though it had [keyword]" — the blocker counts as having [keyword] against these attackers. */
+    @SerialName("BlockerHas")
+    @Serializable
+    data class BlockerHas(val keyword: Keyword) : BlockingAssumption {
+        init {
+            require(keyword in SUPPORTED) { "BlockerHas supports ${SUPPORTED.joinToString()}, not $keyword" }
+        }
+
+        companion object {
+            val SUPPORTED = setOf(Keyword.REACH, Keyword.SHADOW)
+        }
+    }
+
+    /**
+     * "… as though they didn't have [keywords]" — these attackers count as lacking [keywords] against the
+     * blocker. One keyword has its own constructor; "landwalk abilities" is the whole family,
+     * `AttackerLacks(Keyword.LANDWALK)`, which also covers a landwalk with no keyword of its own
+     * ([CantBeBlockedIfDefenderControls] with `landwalk = true`, Zombie Musher's snow landwalk).
+     */
+    @SerialName("AttackerLacks")
+    @Serializable
+    data class AttackerLacks(val keywords: Set<Keyword>) : BlockingAssumption {
+        constructor(keyword: Keyword) : this(setOf(keyword))
+
+        init {
+            require(keywords.isNotEmpty() && SUPPORTED.containsAll(keywords)) {
+                "AttackerLacks supports ${SUPPORTED.joinToString()}, not $keywords"
+            }
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): BlockingAssumption {
+            val newKeywords = keywords.replaceWords(replacer)
+            return if (newKeywords === keywords) this else copy(keywords = newKeywords)
+        }
+
+        companion object {
+            val SUPPORTED = Keyword.LANDWALK + Keyword.SHADOW
+        }
+    }
+}
+
+/**
+ * Creatures matching [filter] can block attackers matching [attackers] as though [assumption] held —
+ * a block permission scoped by the *attacker*:
+ * - "This creature can block Dragons as though it had reach" (Dragon Hunter):
+ *   `CanBlockAsThough(GameObjectFilter.Creature.withSubtype("Dragon"), BlockingAssumption.BlockerHas(Keyword.REACH))`.
+ * - "This creature can block creatures with shadow as though they didn't have shadow" (Aetherflame
+ *   Wall): `CanBlockAsThough(GameObjectFilter.Creature.withKeyword(Keyword.SHADOW), BlockingAssumption.AttackerLacks(Keyword.SHADOW))`.
+ * - "… as though it had shadow" (Heartwood Dryad): the same with `BlockerHas(Keyword.SHADOW)`.
+ * - "… can block creatures with landwalk abilities as though they didn't have those abilities" (Street
+ *   Savvy): `CanBlockAsThough(GameObjectFilter.Creature, BlockingAssumption.AttackerLacks(Keyword.LANDWALK), GroupFilter.attachedCreature())`.
+ *   Only an attacker with a landwalk is affected, so the attacker filter stays at all creatures. This is
+ *   the blocker's permission; [SuppressLandwalkForGroup] lets *every* creature block the walker.
+ *
+ * Not [GrantKeyword] (which changes the creature for every attacker and for "creatures with reach")
+ * and not [CanOnlyBlockCreaturesWith] (a restriction on the blocker, the opposite polarity). It answers
+ * exactly the keyword question of the blocking rule that keyword drives — flying/reach (CR 702.9b
+ * / 702.17b), shadow (CR 702.28b), landwalk (CR 702.14c) — and nothing else: no creature gains or loses the keyword, a reach
+ * assumption doesn't satisfy "can't be blocked except by creatures with flying" (Treetop Rangers'
  * ruling), and every other blocking restriction still applies.
  *
- * Read at block declaration through `CombatStaticScan` by `BlockAsThoughReach` (engine
- * `FlyingRule` and the AI's `CombatMath`), never through projection. [attackers] is matched with
- * the holder as predicate source, so `youControl()` means the holder's controller; [filter] picks
- * the covered blockers (default: this creature).
+ * Read at block declaration through `CombatStaticScan` by `BlockAsThough` (the engine's `FlyingRule`,
+ * `ShadowRule` and landwalk rules, and the AI's `CombatMath`), never through projection. [attackers] is matched with
+ * the holder as predicate source, so `youControl()` means the holder's controller; [filter] picks the
+ * covered blockers (default: this creature — spell it `GroupFilter.attachedCreature()` on an Aura).
  */
-@SerialName("CanBlockAsThoughHadReach")
+@SerialName("CanBlockAsThough")
 @Serializable
-data class CanBlockAsThoughHadReach(
+data class CanBlockAsThough(
     val attackers: GameObjectFilter,
+    val assumption: BlockingAssumption,
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
-    override val description: String =
-        if (filter.scope is Scope.Self) {
-            "can block ${pluralNounPhrase(attackers.description)} as though it had reach"
-        } else {
-            "${pluralNounPhrase(filter.description).replaceFirstChar { it.uppercase() }} can block " +
-                "${pluralNounPhrase(attackers.description)} as though they had reach"
+    override val description: String = run {
+        // One blocker ("this creature", "enchanted creature") reads "it had"; a group reads "they had".
+        val single = filter.scope is Scope.Self || filter.scope is Scope.AttachedTo
+        val asThough = when (assumption) {
+            is BlockingAssumption.BlockerHas ->
+                "as though ${if (single) "it" else "they"} had ${assumption.keyword.displayName.lowercase()}"
+            is BlockingAssumption.AttackerLacks -> "as though they didn't have ${describeIgnoredKeywords(assumption.keywords)}"
         }
+        val who = when (filter.scope) {
+            is Scope.Self -> "can block"
+            is Scope.AttachedTo -> "${filter.description.replaceFirstChar { it.uppercase() }} can block"
+            else -> "${pluralNounPhrase(filter.description).replaceFirstChar { it.uppercase() }} can block"
+        }
+        "$who ${pluralNounPhrase(attackers.description)} $asThough"
+    }
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newAttackers = attackers.applyTextReplacement(replacer)
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newAttackers !== attackers || newFilter !== filter) {
-            copy(attackers = newAttackers, filter = newFilter)
+        val newAssumption = assumption.applyTextReplacement(replacer)
+        return if (newAttackers !== attackers || newFilter !== filter || newAssumption !== assumption) {
+            copy(attackers = newAttackers, assumption = newAssumption, filter = newFilter)
         } else this
     }
 }
 
+/** "landwalk abilities" for the whole family, otherwise the keywords by name. */
+private fun describeIgnoredKeywords(keywords: Set<Keyword>): String =
+    if (keywords == Keyword.LANDWALK) "landwalk abilities" else keywords.joinToString(" or ") { it.displayName.lowercase() }
 
 /**
  * This creature can't block creatures with power greater than this creature's power.
@@ -191,6 +303,11 @@ data class CantBlockCreaturesWithGreaterPower(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "can't block creatures with power greater than this creature's power"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -217,6 +334,11 @@ data class CantBeBlockedByCreaturesWithLessPower(
         } else {
             "creatures with power less than this creature's power can't block ${filter.description}"
         }
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -235,6 +357,11 @@ data class CantBeBlockedByMoreThan(
     override val description: String = "can't be blocked by more than ${
         if (maxBlockers == 1) "one creature" else "$maxBlockers creatures"
     }"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -285,6 +412,13 @@ data class CantBeBlockedWhilePropertyAtMost(
                 "Equipped creature can't be blocked as long as its $propertyDescription is $maxValue or less"
             else -> "Creatures you control with $propertyDescription $maxValue or less can't be blocked"
         }
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        val newProperties = properties.mapTo(linkedSetOf()) { it.applyTextReplacement(replacer) }
+        return if (newFilter === filter && newProperties == properties) this
+        else copy(filter = newFilter, properties = newProperties)
+    }
 }
 
 /**
@@ -306,6 +440,13 @@ data class CantBeBlockedIfCastSpellType(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "can't be blocked if you've cast a ${spellFilter.description} spell this turn"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newSpellFilter = spellFilter.applyTextReplacement(replacer)
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newSpellFilter === spellFilter && newFilter === filter) this
+        else copy(spellFilter = newSpellFilter, filter = newFilter)
+    }
 }
 
 /**
@@ -362,6 +503,13 @@ data class CanBlockAdditionalForCreatureGroup(
     } else {
         "${filter.description} can block an additional $count creature${if (count > 1) "s" else ""} each combat"
     }
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        val newDynamicCount = dynamicCount?.applyTextReplacement(replacer)
+        return if (newFilter === filter && newDynamicCount === dynamicCount) this
+        else copy(filter = newFilter, dynamicCount = newDynamicCount)
+    }
 }
 
 /**
@@ -380,6 +528,11 @@ data class CantBeBlockedUnlessDefenderSharesCreatureType(
     val filter: GroupFilter = GroupFilter.source()
 ) : StaticAbility {
     override val description: String = "can't be blocked unless defending player controls $minSharedCount or more creatures that share a creature type"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -405,7 +558,9 @@ data class CantBeBlockedUnlessDefenderSharesCreatureType(
 data class CantBeBlockedIfDefenderControls(
     val permanentFilter: GameObjectFilter,
     val minCount: Int = 1,
-    val filter: GroupFilter = GroupFilter.source()
+    val filter: GroupFilter = GroupFilter.source(),
+    /** A chosen land subtype, including types without a dedicated keyword such as Gate. */
+    val landwalk: Boolean = false
 ) : StaticAbility {
     override val description: String = if (minCount == 1) {
         "can't be blocked as long as defending player controls ${permanentFilter.description}"
@@ -414,8 +569,10 @@ data class CantBeBlockedIfDefenderControls(
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newPermanentFilter = permanentFilter.applyTextReplacement(replacer)
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        return if (newPermanentFilter === permanentFilter && newFilter === filter) this
+        else copy(permanentFilter = newPermanentFilter, filter = newFilter)
     }
 }
 
@@ -476,7 +633,10 @@ data class CanBlockAsThoughUntapped(
  * declaration by `LandwalkSuppression`, never through projection. A text change (Magical Hack)
  * rewrites the land type a basic landwalk names, the way it rewrites the keyword itself.
  *
- * Closest neighbours: [SuppressHexproofForGroup] suppresses a keyword for *targeting*, and
+ * "Can be blocked" lifts the evasion for every blocker; "*this* creature can block creatures with
+ * landwalk as though …" (Street Savvy) is the blocker's permission, [CanBlockAsThough].
+ *
+ * Closest neighbours: [SuppressTargetingKeywordForGroup] suppresses a keyword for *targeting*, and
  * [CanBlockAsThoughUntapped] lifts one blocking rule for the *blocker*; neither reads an attacker's
  * evasion keyword.
  *
@@ -498,7 +658,7 @@ data class SuppressLandwalkForGroup(
     }
 
     override val description: String = run {
-        val walks = landwalks.joinToString(" or ") { it.displayName.lowercase() }
+        val walks = if (landwalks == Keyword.LANDWALK) "landwalk" else landwalks.joinToString(" or ") { it.displayName.lowercase() }
         when (filter.scope) {
             is Scope.Self -> "can be blocked as though it didn't have $walks"
             is Scope.AttachedTo -> "Enchanted creature can be blocked as though it didn't have $walks"
@@ -512,11 +672,7 @@ data class SuppressLandwalkForGroup(
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        val newLandwalks = landwalks.mapTo(LinkedHashSet()) { walk ->
-            val landType = Subtype.ALL_BASIC_LAND_TYPES.firstOrNull { "${it.uppercase()}WALK" == walk.name }
-                ?: return@mapTo walk
-            Keyword.entries.firstOrNull { it.name == "${replacer.replaceCreatureType(landType).uppercase()}WALK" } ?: walk
-        }
+        val newLandwalks = landwalks.replaceWords(replacer)
         return if (newFilter === filter && newLandwalks == landwalks) this
         else copy(landwalks = newLandwalks, filter = newFilter)
     }

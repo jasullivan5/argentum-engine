@@ -2,6 +2,7 @@ package com.wingedsheep.sdk.scripting.effects
 
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.references.SeatDirection
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
@@ -70,11 +71,25 @@ sealed interface IterationSpace {
      * `Player.ActivePlayerFirst`). Per iteration, the body's `controllerId` is rebound
      * to the current player (so `Player.You` resolves to them), `opponentId` is
      * recomputed relative to that player, and `storedCollections` are wiped
-     * (Winds of Change, Bend or Break).
+     * (Winds of Change, Bend or Break) — except the ones named in [readsCollections], outer
+     * collections made before the loop that every iteration may read as they stood at loop start
+     * ("each player creates a token for each 1 life **they paid this way**" reads the tally kept
+     * before the loop — Plague of Vermin). Wiping stays the default because a paused iteration's
+     * own outputs are folded into the loop's context on resume; naming only pre-loop collections
+     * keeps one player's body from seeing the last player's.
      */
     @SerialName("IterationSpace.Players")
     @Serializable
-    data class Players(val players: Player) : IterationSpace
+    data class Players(
+        val players: Player,
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val readsCollections: List<String> = emptyList(),
+        /** Keep the first seat fixed and visit the rest in this direction. */
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val direction: SeatDirection? = null,
+    ) : IterationSpace
 
     /**
      * Iterate the entities in a named pipeline collection. Per iteration, the body runs
@@ -85,7 +100,11 @@ sealed interface IterationSpace {
      */
     @SerialName("IterationSpace.Collection")
     @Serializable
-    data class Collection(val collection: String) : IterationSpace
+    data class Collection(
+        val collection: String,
+        /** Parallel collection of player ids, for a per-object "when you do" trigger. */
+        val pairedPlayers: String? = null,
+    ) : IterationSpace
 
     /**
      * Iterate battlefield permanents matching [filter], snapshotted before any
@@ -149,6 +168,19 @@ sealed interface IterationSpace {
     data class CounterKindsAmong(val filter: GroupFilter) : IterationSpace
 
     /**
+     * Iterate each of [keywords], in list order, that a card in the pipeline collection [cards] has —
+     * "if any of those cards has flying, put a flying counter on …, and so on for first strike, …"
+     * (Kathril, Aspect Warper). Each is exposed as a counter kind, like [CounterKindsAmong]'s; every
+     * distinct "hexproof from" variant is its own kind.
+     */
+    @SerialName("IterationSpace.KeywordCounterKinds")
+    @Serializable
+    data class KeywordCounterKinds(
+        val cards: String,
+        val keywords: List<com.wingedsheep.sdk.core.Keyword>,
+    ) : IterationSpace
+
+    /**
      * Iterate each **kind of counter** on one referenced permanent — "for each kind of counter
      * on target permanent, put another counter of that kind on it or remove one from it"
      * (Dramatist's Puppet). The single-object sibling of [CounterKindsAmong]: the kinds are read
@@ -193,6 +225,8 @@ sealed interface IterationSpace {
          * `Player.InCollection(TRIGGER_DAMAGED_PLAYERS)` (Hordewing Skaab).
          */
         const val TRIGGER_DAMAGED_PLAYERS = "trigger.damagedPlayers"
+        const val VOTED_TOGETHER = "trigger.votedTogether"
+        const val VOTED_DIFFERENTLY = "trigger.votedDifferently"
     }
 }
 
@@ -257,6 +291,7 @@ data class ForEachEffect(
             is IterationSpace.Group -> renderGroupDescription(text(body), space.filter, space.noRegenerate)
             is IterationSpace.ColorsOf -> "for each color of ${space.source.description}, ${text(body)}"
             is IterationSpace.ChosenColorsOf -> "for each of the chosen colors, ${text(body)}"
+            is IterationSpace.KeywordCounterKinds -> "For each listed keyword among those cards, ${bodyClauses()}"
             is IterationSpace.CounterKindsAmong ->
                 "For each kind of counter among ${space.filter.description.removePrefix("all ").trimStart()}, ${bodyClauses()}"
             is IterationSpace.CounterKindsOn ->

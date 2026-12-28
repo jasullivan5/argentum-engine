@@ -255,16 +255,34 @@ export function CardSelectionDecision({
     selectedCards.length === 0 ||
     totalManaValueSelected >= decision.minTotalManaValue
 
-  // TotalPowerAtMost: running sum of selected creatures' (projected) power.
+  // Running sum of selected creatures' projected power.
   const totalPowerSelected = useMemo(() => {
-    if (decision.maxTotalPower == null) return 0
+    if (decision.maxTotalPower == null && decision.minTotalPower == null) return 0
     return selectedCards.reduce((sum, id) => sum + (powerForCard(id) ?? 0), 0)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [decision.maxTotalPower, selectedCards, decision.cardInfo, gameState?.cards])
+  }, [decision.maxTotalPower, decision.minTotalPower, selectedCards, decision.cardInfo, gameState?.cards])
+
+  const selectedTypeCount = decision.minDistinctCardTypes == null
+    ? 0
+    : new Set(selectedCards.flatMap(cardTypesFor)).size
+  const meetsTypeFloor = decision.minDistinctCardTypes == null ||
+    selectedCards.length === 0 || selectedTypeCount >= decision.minDistinctCardTypes
+
+  const meetsPowerFloor =
+    decision.minTotalPower == null ||
+    selectedCards.length === 0 ||
+    totalPowerSelected >= decision.minTotalPower
 
   /** Check if a card is disabled by an active selection restriction. */
   const isCardDisabled = (cardId: EntityId): boolean => {
     if (selectedCards.includes(cardId)) return false // already selected — can deselect
+    // Selection groups (cards that share a color): some group must hold every pick plus this card.
+    // A multicoloured pick sits in several groups, so every group is checked, not just the first.
+    if (decision.selectionGroups &&
+      !decision.selectionGroups.some((group) => group.includes(cardId) && selectedCards.every((id) => group.includes(id)))
+    ) {
+      return true
+    }
     if (decision.onePerCardType) {
       // Each selected card claims one of its types; the candidate fits if all still can.
       if (!canAssignDistinctTypes([...selectedCards, cardId].map(cardTypesFor))) return true
@@ -302,7 +320,9 @@ export function CardSelectionDecision({
   const hasRestrictions =
     decision.onePerCardType || decision.onePerCardName || decision.onePerColor ||
     decision.onePerBasicLandType || decision.onePerPower || decision.onePerManaValue ||
-    decision.maxTotalManaValue != null || decision.maxTotalPower != null
+    decision.maxTotalManaValue != null || decision.maxTotalPower != null || decision.minTotalPower != null ||
+    decision.minDistinctCardTypes != null ||
+    decision.selectionGroups != null
 
   const toggleCard = (cardId: EntityId) => {
     setSelectedCards((prev) => {
@@ -466,6 +486,20 @@ export function CardSelectionDecision({
         </div>
       )}
 
+      {decision.minDistinctCardTypes != null && (
+        <div style={{ margin: '0 0 8px', fontSize: 12 }}>
+          Card types: {selectedTypeCount} / {decision.minDistinctCardTypes}
+          {!meetsTypeFloor && ' (need more)'}
+        </div>
+      )}
+
+      {decision.minTotalPower != null && (
+        <div style={{ margin: '0 0 8px', fontSize: 12 }}>
+          Total power: {totalPowerSelected} / {decision.minTotalPower}
+          {!meetsPowerFloor && ' (need more)'}
+        </div>
+      )}
+
       {decision.maxTotalPower != null && (
         <div
           style={{
@@ -562,7 +596,7 @@ export function CardSelectionDecision({
         </button>
         <button
           onClick={handleConfirm}
-          disabled={!canConfirm || !meetsManaValueFloor}
+          disabled={!canConfirm || !meetsManaValueFloor || !meetsPowerFloor || !meetsTypeFloor}
           className={styles.confirmButton}
         >
           {decision.minSelections === 0 && selectedCards.length === 0

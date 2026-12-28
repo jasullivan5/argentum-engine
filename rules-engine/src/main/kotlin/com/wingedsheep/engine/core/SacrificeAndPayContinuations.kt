@@ -37,8 +37,8 @@ data class SacrificeContinuation(
     val count: Int = 1,
     val chosen: List<SacrificeChoice> = emptyList(),
     val perPlayerCounts: Map<EntityId, Int> = emptyMap(),
-    /** The pipeline's chosen values ("a permanent of that type"), re-read for the players still to choose. */
-    val chosenValues: Map<String, String> = emptyMap(),
+    /** Resolves the edict's filter, including pipeline choices and departed triggering objects. */
+    val filterContext: com.wingedsheep.engine.handlers.EffectContext? = null,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation
 
@@ -87,6 +87,8 @@ data class ExileMultiZoneContinuation(
     val playerId: EntityId,
     val sourceId: EntityId?,
     val sourceName: String?,
+    /** Who controls the effect doing the exiling — not always [playerId], who chooses. */
+    val exiledBy: EntityId? = null,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation
 
@@ -117,6 +119,9 @@ data class PayOrSufferContinuation(
     val targets: List<ChosenTarget> = emptyList(),
     val namedTargets: Map<String, ChosenTarget> = emptyMap(),
     val manaCost: ManaCost? = null,
+    /** Captured before the offer, for later offers and the consequence of declining. */
+    val xValue: Int? = null,
+    val chosenColor: com.wingedsheep.sdk.core.Color? = null,
     val zone: Zone? = null,
     val counterType: CounterType? = null,
     /**
@@ -149,6 +154,8 @@ data class PayOrSufferContinuation(
      * for the common case where the payer *is* the controller.
      */
     val abilityControllerId: EntityId? = null,
+    /** Original controller before a player loop rebound "you" to the payer. */
+    val effectControllerId: EntityId? = null,
     /**
      * The resolving pipeline's collections, carried across the pay-or-decline pause so a suffer
      * effect can still name them. Wand of Ith's suffer is "discard the card revealed this way" — a
@@ -214,12 +221,17 @@ data class PayOrSufferChoiceContinuation(
     val triggeringPlayerId: EntityId? = null,
     /** Mirror of [PayOrSufferContinuation.abilityControllerId] for the multi-option path. */
     val abilityControllerId: EntityId? = null,
+    /** Original controller before a player loop rebound "you" to the payer. */
+    val effectControllerId: EntityId? = null,
     /**
      * The effect's authored consequence clause, carried so the second prompt — the one for the
      * cost option the player picked — asks in the same words as the first. Rebuilding a
      * single-cost effect without it would silently fall back to the generated description.
      */
     val consequenceDescription: String? = null,
+    /** Mirrors of [PayOrSufferContinuation.xValue] and its color for the multi-option path. */
+    val xValue: Int? = null,
+    val chosenColor: com.wingedsheep.sdk.core.Color? = null,
     /** Mirror of [PayOrSufferContinuation.storedCollections] for the multi-option path. */
     val storedCollections: Map<String, List<EntityId>> = emptyMap(),
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
@@ -264,7 +276,7 @@ data class AnyPlayerMayPayContinuation(
     val cost: PayCost?,
     val consequence: Effect? = null,
     val consequenceIfNonePaid: Effect? = null,
-    /** The free choice's yes/no question (null [cost]); unused for a payment. */
+    /** The yes/no question of a free choice (null [cost]) or a life payment that words its own. */
     val prompt: String? = null,
     /** Pipeline collection the consequence reads the paying player from (`PipelineTarget`). */
     val storePayerAs: String? = null,
@@ -299,7 +311,8 @@ data class AnyPlayerMayPayContinuation(
 data class UntapChoiceContinuation(
     val playerId: EntityId,
     val allPermanentsToUntap: List<EntityId>,
-    val untapLimits: List<UntapLimitChoice> = emptyList()
+    val untapLimits: List<UntapLimitChoice> = emptyList(),
+    val untappingTeam: Set<EntityId> = setOf(playerId)
 ) : AnswerContinuation
 
 /**

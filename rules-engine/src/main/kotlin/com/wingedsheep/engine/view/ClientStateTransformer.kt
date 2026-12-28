@@ -99,20 +99,16 @@ class ClientStateTransformer(
             // can name the card outright. A library also says where each known card sits, since a
             // partial list no longer carries positions.
             val isLibrary = zoneKey.zoneType == Zone.LIBRARY
-            val knownIndices = if (isZoneVisible) {
-                entityIds.indices.toList()
-            } else {
-                entityIds.indices.filter { index ->
-                    visibility.isCardIdentityVisibleTo(
-                        state,
-                        zoneKey,
-                        entityIds[index],
-                        viewingPlayerId,
-                        isSpectator,
-                    )
+            val knownIndices = if (isLibrary) mutableListOf<Int>() else null
+            val cardsWithDetails = if (isZoneVisible) entityIds else buildList {
+                for (index in entityIds.indices) {
+                    val entityId = entityIds[index]
+                    if (visibility.isCardIdentityVisibleTo(state, zoneKey, entityId, viewingPlayerId, isSpectator)) {
+                        add(entityId)
+                        knownIndices?.add(index)
+                    }
                 }
             }
-            val cardsWithDetails = knownIndices.map { entityIds[it] }
 
             zones.add(
                 ClientZone(
@@ -120,7 +116,7 @@ class ClientStateTransformer(
                     cardIds = cardsWithDetails,
                     size = entityIds.size,
                     isVisible = isZoneVisible || cardsWithDetails.isNotEmpty() || isLibrary,
-                    positions = if (isLibrary) knownIndices else null
+                    positions = knownIndices
                 )
             )
 
@@ -197,7 +193,12 @@ class ClientStateTransformer(
             }
 
         // Build player information
-        val players = state.turnOrder.map { playerId ->
+        // Seats stay put when the turn order is reversed (Aeon Engine): colors, positions and
+        // attack-left / attack-right all read this list as the table, not as the turn queue.
+        val seats = if (state.turnOrderReversed) {
+            state.turnOrder.take(1) + state.turnOrder.drop(1).asReversed()
+        } else state.turnOrder
+        val players = seats.map { playerId ->
             playerProjector.project(state, playerId, viewingPlayerId, isSpectator)
         }
 
@@ -260,6 +261,7 @@ class ClientStateTransformer(
             youAreHijacking = youAreHijacking,
             youAreHijackedBy = youAreHijackedBy,
             hotseat = hotseat,
+            turnOrderReversed = state.turnOrderReversed,
             activeYields = activeYields,
             deck = deck,
             subgame = projectSubgame(state),

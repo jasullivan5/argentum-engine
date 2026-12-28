@@ -1,5 +1,7 @@
 package com.wingedsheep.ai.engine.deck
 
+import com.wingedsheep.ai.engine.castingManaValue
+import com.wingedsheep.ai.engine.pipsPerCast
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.model.CardDefinition
 import kotlin.random.Random
@@ -71,9 +73,10 @@ class RandomDeckGenerator(
         val colors = pickColors()
 
         // Step 2: Filter card pool to matching colors (non-lands). Meld results are in the pool as
-        // corpus entries but are never cards a player owns, so they can't go in a deck.
+        // corpus entries but are never cards a player owns, so they can't go in a deck. Nor can a
+        // conspiracy (CR 315.3).
         val availableSpells = cardPool.filter { card ->
-            !card.isLand && !card.meldResult && cardMatchesColors(card, colors)
+            !card.isLand && !card.meldResult && card.script.conspiracy == null && cardMatchesColors(card, colors)
         }
 
         // Step 3: Select spells with good mana curve
@@ -142,7 +145,7 @@ class RandomDeckGenerator(
         val cardCounts = mutableMapOf<String, Int>()
 
         // Group available cards by CMC (capping at 6+)
-        val byCmc = available.groupBy { minOf(it.cmc, 6) }
+        val byCmc = available.groupBy { minOf(it.castingManaValue, 6) }
 
         // Calculate target counts for each CMC bucket
         val targetCounts = MANA_CURVE.mapValues { (_, percentage) ->
@@ -237,7 +240,7 @@ class RandomDeckGenerator(
         // Count colored mana symbols in the deck
         val colorWeights = mutableMapOf<Color, Int>()
         for (spell in spells) {
-            for ((color, count) in spell.manaCost.colorCount) {
+            for ((color, count) in spell.pipsPerCast) {
                 if (color in colors) {
                     colorWeights[color] = (colorWeights[color] ?: 0) + count
                 }

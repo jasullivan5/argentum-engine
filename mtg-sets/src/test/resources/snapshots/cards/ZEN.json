@@ -2482,7 +2482,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -2720,23 +2722,23 @@
                 "effect": {
                     "type": "Gated",
                     "gate": {
-                        "type": "Gate.WhenCondition",
-                        "condition": {
-                            "type": "Exists",
-                            "player": "You",
-                            "zone": "Battlefield",
+                        "type": "Gate.DoAction",
+                        "action": {
+                            "type": "Sacrifice",
                             "filter": "creature"
-                        }
+                        },
+                        "successCriterion": "SuccessCriterion.PermanentsSacrificed"
                     },
                     "then": {
-                        "type": "Sacrifice",
-                        "filter": "creature"
+                        "type": "Composite",
+                        "effects": []
                     },
                     "otherwise": {
                         "type": "SacrificeTarget",
                         "target": "Self"
                     }
-                }
+                },
+                "descriptionOverride": "At the beginning of your upkeep, sacrifice a creature. If you can't, sacrifice this artifact."
             }
         ],
         "staticAbilities": [
@@ -3107,7 +3109,10 @@
             {
                 "type": "EntersWithDynamicCounters",
                 "counterType": "CHARGE",
-                "count": "YourLifeTotal"
+                "count": {
+                    "type": "LifeTotal",
+                    "player": "You"
+                }
             }
         ]
     },
@@ -4530,7 +4535,7 @@
                         "type": "LeastAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -5003,7 +5008,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "TriggeringPlayer",
                         "zone": "Hand"
                     },
@@ -6052,7 +6057,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "land",
+                                "group": {
+                                    "baseFilter": "land"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -6557,7 +6564,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "permanent",
+                                "group": {
+                                    "baseFilter": "permanent"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -7940,7 +7949,7 @@
                 "binding": "ATTACHED",
                 "effect": {
                     "type": "MoveToZone",
-                    "target": "EnchantedCreature",
+                    "target": "TriggeringEntity",
                     "destination": "Graveyard",
                     "byDestruction": true
                 }

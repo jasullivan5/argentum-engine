@@ -977,6 +977,7 @@ data class AiProfile(
      * dying, tokens, creatures entering, life gain, instants and sorceries, +1/+1 counters, the
      * graveyard — counting the controller's other permanents that feed it and, for our own seat
      * only, half a unit per feeder in hand. Read structurally by `SynergyAxes`.
+     * Lands that want other lands (the Urza lands, Loci) are priced by the extra mana they make.
      *
      * Without it a Blood Artist beside four tokens and one on an empty board are the same 0/1, so
      * removal has no reason to aim at an assembled engine, nothing tells the AI to keep its only
@@ -1008,6 +1009,47 @@ data class AiProfile(
      * pins it.
      */
     val marksBeforeTheSweep: Boolean = false,
+    /**
+     * Price cards **suspended** in exile — the evaluator's
+     * [com.wingedsheep.ai.engine.evaluation.SuspendedCards] term: what the free cast will be worth
+     * and what the card does while its time counters come off, discounted per turn of waiting. And
+     * judge suspending as `Strategist.suspendCredit` does: the card is deployed, not spent, and a
+     * card we could soon cast from hand is worth suspending only if that beats holding it.
+     *
+     * Without it a suspended card was worth nothing, so the AI never suspended anything: holding
+     * Ancestral Vision with one Island, it passed. `SuspendedCardsAiTest` pins it.
+     */
+    val suspendedCardsAreComing: Boolean = false,
+    /**
+     * Price cards a pending delayed trigger returns to the battlefield at a coming step — the
+     * evaluator's [com.wingedsheep.ai.engine.evaluation.DueBack] term. A creature we blink out of
+     * the way of removal is a little late, not lost; one of theirs we slide away is back soon, not
+     * gone.
+     *
+     * Without it exiled until the end step scored like dead, and a card worse; only the playouts saw
+     * the return. So the AI let Murder take a Hill Giant or a Cloudkin Seer with Liberate in hand and
+     * the mana for it open. `DueBackAiTest` pins it.
+     */
+    val exiledPermanentsComeBack: Boolean = false,
+    /**
+     * Price turns the turn order doesn't show — extra turns waiting to begin and real turn skips —
+     * the evaluator's [com.wingedsheep.ai.engine.evaluation.TurnsToCome] term: each is a draw, an
+     * untap and land drop, and a swing with the taker's board.
+     *
+     * Without it "target player takes an extra turn" changed no evaluated number, so the AI held
+     * Time Warp and Walk the Aeons with the mana up on all but its best boards, and a skipped turn (Meditate) cost nothing.
+     * `TurnsToComeAiTest` pins it.
+     */
+    val extraTurnsAreTurns: Boolean = false,
+    /**
+     * Score a play that **flips a coin** as the average of its outcomes rather than as the one the
+     * simulated state's own generator happens to give — which is also the one the real flip will
+     * give, so the AI was reading the coin before flipping it. See `Strategist.otherFlips`. With it,
+     * a second activation of an ability already waiting on the stack that adds nothing to the board
+     * counts as passing (`Strategist.alreadyWaiting`), so a free flip is not piled on itself.
+     * `CoinFlipDecisionAiTest` pins it.
+     */
+    val coinFlipsWeighBothSides: Boolean = false,
     /**
      * Cast **enablers before what they discount**: in our own main phase a spell scores as at
      * least the best spell it makes cheaper (or castable), judged from the position right after it
@@ -1079,6 +1121,19 @@ data class AiProfile(
      * that were on our battlefield before the line.
      */
     val recastBouncedPermanents: Boolean = false,
+    /**
+     * Price a line that **makes a card in our graveyard castable** — "target instant or sorcery card
+     * in your graveyard gains flashback until end of turn" (Dralnu, Lich Lord; Flashback) — by the
+     * cast it makes legal.
+     *
+     * The search is one action deep, and the grant alone is a permission the board evaluator gives no
+     * weight to: the AI scored Dralnu's {T} as a tapped body and never used it, and nothing told it a
+     * grant on a sorcery at the opponent's end step is spent on nothing. `Strategist` adds each cast
+     * of a graveyard card the line granted flashback, harmonize or escape as a follow-up of the line, adjusted as its own
+     * decision would be, and target refinement aims the grant where that cast is worth most. Where no
+     * such cast is legal and affordable in the leaf, the line keeps its own score — below passing.
+     */
+    val castGrantedGraveyardCards: Boolean = false,
     /**
      * In our own precombat main, price a **pump that changes who attacks** by the attack it buys.
      *
@@ -1423,6 +1478,16 @@ data class AiProfile(
      */
     val tapToPingAtTheirEndStep: Boolean = false,
     /**
+     * Attack with a vigilant creature before tapping it to destroy a creature.
+     *
+     * Possessed Nomad (4/4 vigilance at threshold, "{2}{B}, {T}: Destroy target white creature")
+     * facing a lone 2/2 destroyed it in the precombat main phase and so stayed home, giving up the
+     * attack its vigilance makes free: once it is attacking, the same mana and the same tap still
+     * destroy the creature. Held only where the attack is safe and waiting gives up nothing. See
+     * [com.wingedsheep.ai.engine.knowledge.VigilantTapWindow]. Pinned by `TormentPossessedAiTest`.
+     */
+    val vigilantTapRemovalAttacksFirst: Boolean = false,
+    /**
      * In a pod, make a lethal attack with only what the kill needs and keep the rest home for the
      * opponents still at the table.
      *
@@ -1709,12 +1774,12 @@ data class AiProfile(
          * The two targeted fixes for the suite's remaining failures, without rollouts:
          * the combat-damage horizon and the concave hand curve, on top of what already ships.
          *
-         * Between them they aim at four of `PuzzleSuiteTest.KNOWN_FAILURES` — `instants-05` and
-         * `activate-05` from the horizon, `sequencing-02` and `noncreature-02` from the curve —
-         * and they cost essentially nothing: one extra step of simulation inside combat, and a
-         * different constant. That makes this the control that says whether
-         * [PRODUCTION_CANDIDATE]'s rollouts are still paying for themselves once the cheap fixes
-         * are in, rather than being credited for what a constant would have bought.
+         * Between them they aimed at four of `PuzzleSuiteTest.KNOWN_FAILURES` — `instants-05` and
+         * `activate-05` from the horizon (both have since left that set), `sequencing-02` and
+         * `noncreature-02` from the curve — and they cost essentially nothing: one extra step of
+         * simulation inside combat, and a different constant. That makes this the control that says
+         * whether [PRODUCTION_CANDIDATE]'s rollouts are still paying for themselves once the cheap
+         * fixes are in, rather than being credited for what a constant would have bought.
          */
         val PRODUCTION_TUNED = PRODUCTION.copy(
             id = "production-tuned",
@@ -2597,6 +2662,7 @@ data class AiProfile(
             enablersFirst = true,
             fetchedLandDropFollowUp = true,
             recastBouncedPermanents = true,
+            castGrantedGraveyardCards = true,
             precombatPumpsForThePlan = true,
             spendFuelWalkers = true,
             walkersPricedAsEngines = true,
@@ -2614,6 +2680,7 @@ data class AiProfile(
             lifelinkWaitsForBlocks = true,
             tapToGrowAtTheirEndStep = true,
             tapToPingAtTheirEndStep = true,
+            vigilantTapRemovalAttacksFirst = true,
             minimalLethalInPods = true,
             blockTriggersKill = true,
             stressCrackBack = true,
@@ -2636,6 +2703,10 @@ data class AiProfile(
             payoffsReadTheirFuel = true,
             finishersEndTheGame = true,
             marksBeforeTheSweep = true,
+            suspendedCardsAreComing = true,
+            exiledPermanentsComeBack = true,
+            extraTurnsAreTurns = true,
+            coinFlipsWeighBothSides = true,
             rollouts = PRODUCTION_CANDIDATE_EXPIRING.rollouts?.copy(staticPriorPlayouts = 1.0),
         )
 

@@ -1140,10 +1140,12 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "statePredicates": [
-                                        "CreatedBySource"
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "statePredicates": [
+                                            "CreatedBySource"
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "gathered0"
@@ -1307,7 +1309,8 @@
                             "color": "BLUE"
                         }
                     },
-                    "target": "Self"
+                    "target": "Self",
+                    "gainsAbility": false
                 },
                 "descriptionOverride": "{U}: Until end of turn, if you tap a land you control for mana, it produces {U} instead of any other type."
             }
@@ -2301,7 +2304,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
@@ -3217,7 +3220,7 @@
                 {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": {
                             "type": "BoundVariable",
                             "name": "t0"
@@ -4282,13 +4285,12 @@
                     "maxAmount": {
                         "type": "Add",
                         "left": {
-                            "type": "Count",
+                            "type": "AggregateBattlefield",
                             "player": "EachOpponent",
-                            "zone": "Battlefield",
                             "filter": "permanent white nontoken"
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "EachOpponent",
                             "zone": "Graveyard",
                             "filter": "white"
@@ -4343,7 +4345,7 @@
                             "type": "AddDynamicCounters",
                             "counterType": "PLUS_ZERO_PLUS_ONE",
                             "amount": {
-                                "type": "ManaValueSumOfCollection",
+                                "type": "SumOfCollection",
                                 "collectionName": "gathered0"
                             },
                             "target": "Self"
@@ -4573,7 +4575,7 @@
                             "baseFilter": "creature ctrl:opponent"
                         },
                         "id": "t0",
-                        "chooser": "Opponent"
+                        "chooser": "ControllingOpponent"
                     }
                 ],
                 "descriptionOverride": "{T}: For as long as this creature remains tapped, gain control of target creature of an opponent's choice they control."
@@ -4610,9 +4612,8 @@
                 "effect": {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "TriggeringPlayer",
-                        "zone": "Battlefield",
                         "filter": {
                             "cardPredicates": [
                                 "IsPermanent",
@@ -4733,7 +4734,8 @@
                                     "amount": 1
                                 }
                             },
-                            "storeSelected": "selected2"
+                            "storeSelected": "selected2",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -4930,7 +4932,8 @@
                             "target": {
                                 "type": "BoundVariable",
                                 "name": "t0"
-                            }
+                            },
+                            "gainsAbility": false
                         },
                         {
                             "type": "CreateDelayedTrigger",
@@ -5220,7 +5223,7 @@
                     ]
                 },
                 "effect": {
-                    "type": "PayOrSuffer",
+                    "type": "AnyPlayerMayPay",
                     "cost": {
                         "type": "PayAtom",
                         "atom": {
@@ -5228,7 +5231,7 @@
                             "cost": "{2}"
                         }
                     },
-                    "suffer": {
+                    "consequenceIfNonePaid": {
                         "type": "GainControl",
                         "target": {
                             "type": "BoundVariable",
@@ -5239,10 +5242,7 @@
                             "sourceDescription": "this creature"
                         }
                     },
-                    "player": {
-                        "type": "PlayerRef",
-                        "player": "AnOpponent"
-                    },
+                    "eligiblePlayers": "EachOpponent",
                     "consequenceDescription": "Scarwood Bandits' controller gains control of that artifact for as long as Scarwood Bandits remains on the battlefield"
                 },
                 "targetRequirements": [
@@ -5477,21 +5477,23 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        "IsUntapped",
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "AttackedThisTurn"
-                                        },
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "CouldNotHaveAttackedThisTurn"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            "IsUntapped",
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "AttackedThisTurn"
+                                            },
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "CouldNotHaveAttackedThisTurn"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -6031,7 +6033,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "permanent Goblin"
+                        "group": {
+                            "baseFilter": "permanent Goblin"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -6150,7 +6154,8 @@
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "gainsAbility": false
                 },
                 "targetRequirements": [
                     {
@@ -6465,7 +6470,7 @@
                                 "cost": {
                                     "type": "PayDynamicLife",
                                     "amount": {
-                                        "type": "ManaValueSumOfCollection",
+                                        "type": "SumOfCollection",
                                         "collectionName": "rest3"
                                     }
                                 },

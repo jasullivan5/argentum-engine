@@ -36,6 +36,35 @@ class SetCoverageServiceTest : FunSpec({
         service.limitedCardNames("FRA").shouldNotBeNull() shouldContain "Cast Away Doubt"
     }
 
+    test("Unfinity counts format-legal cards with digitally representable effects") {
+        val row = coverage.single { it.code == "UNF" }
+        row.total shouldBe 130
+        row.extraTotal shouldBe 11
+
+        val detail = service.detail("UNF").shouldNotBeNull()
+        val draft = detail.draft.map { it.name }
+        draft shouldContain "Saw in Half"
+        draft shouldContain "Ferris Wheel" // Commander-legal Attraction
+        draft shouldContain "_____ Goblin" // Name sticker
+        draft shouldNotContain "Dart Throw"
+        draft shouldNotContain "Omniclown Colossus"
+
+        val extras = detail.extraGroups.flatMap { it.cards }.map { it.name }
+        extras shouldContain "Blood Crypt"
+        extras shouldNotContain "Water Gun Balloon Game"
+        service.limitedProducts("UNF").values.flatten() shouldNotContain "Water Gun Balloon Game"
+    }
+
+    test("Commander products count their planes, phenomena and schemes") {
+        for ((code, count) in mapOf("MOC" to 388, "WHO" to 358, "DSC" to 346)) {
+            val row = coverage.single { it.code == code }
+            withClue(code) {
+                row.total shouldBe count
+                row.implemented shouldBe count
+            }
+        }
+    }
+
     test("reports coverage for the catalogued sets") {
         coverage.shouldNotBeEmpty()
         coverage.map { it.code }.toSet().size shouldBe coverage.size // codes are unique
@@ -243,12 +272,15 @@ class SetCoverageServiceTest : FunSpec({
         val realCardNames = MtgSetCatalog.all
             .flatMap { set -> set.cards.map { it.name } + set.printings.map { it.name } }
             .toSet()
+        // Splinter is also a sorcery in Urza’s Destiny and Betrayers of Kamigawa. Its card
+        // definition is still missing, but the Alliances token must not hide those two printings.
         val tokensOnly = tokenNames - realCardNames
 
         val offenders = coverage.flatMap { row ->
             val detail = service.detail(row.code) ?: return@flatMap emptyList<String>()
             val names = detail.draft.map { it.name } + detail.extraGroups.flatMap { g -> g.cards.map { it.name } }
             names.filter { it in tokensOnly }.map { "${row.code}/$it" }
+                .filterNot { it == "BOK/Splinter" || it == "UDS/Splinter" }
         }
         withClue("token rows in the canonical totals — re-run `scripts/gen-set-totals`: $offenders") {
             offenders shouldBe emptyList()

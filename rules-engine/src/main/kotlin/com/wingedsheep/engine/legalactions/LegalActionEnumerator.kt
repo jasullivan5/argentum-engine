@@ -1,14 +1,23 @@
 package com.wingedsheep.engine.legalactions
 
+import com.wingedsheep.sdk.core.ManaCost
+import com.wingedsheep.engine.mechanics.cost.spell.SpellCosts
+import com.wingedsheep.engine.mechanics.cost.spell.SpellCostOffer
+import com.wingedsheep.engine.mechanics.cost.spell.SpellCostEnumeration
+import com.wingedsheep.engine.mechanics.CastCharacteristics
 import com.wingedsheep.engine.state.LifePaymentPurpose
 
 import com.wingedsheep.engine.core.EngineServices
 import com.wingedsheep.engine.core.TurnManager
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.mechanics.targeting.ControllingOpponentTargets
 import com.wingedsheep.engine.mechanics.mana.ManaPaymentWindow
 import com.wingedsheep.engine.legalactions.enumerators.*
 import com.wingedsheep.engine.mechanics.SplitSecond
+import com.wingedsheep.engine.mechanics.FlashTypeGrants
+import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.engine.mechanics.mana.CostCalculator
 import com.wingedsheep.engine.mechanics.mana.ManaSolver
 import com.wingedsheep.engine.registry.CardRegistry
@@ -65,6 +74,7 @@ class LegalActionEnumerator(
         ZoneActivatedAbilityEnumerator(Zone.HAND, predicateEvaluator = predicateEvaluator),
         ZoneActivatedAbilityEnumerator(Zone.COMMAND, predicateEvaluator = predicateEvaluator),
         ZoneActivatedAbilityEnumerator(Zone.EXILE, predicateEvaluator = predicateEvaluator),
+        ZoneActivatedAbilityEnumerator(Zone.STACK, predicateEvaluator = predicateEvaluator),
     )
 
     /**
@@ -81,6 +91,8 @@ class LegalActionEnumerator(
         playerId: EntityId,
         mode: EnumerationMode = EnumerationMode.FULL
     ): List<LegalAction> {
+        // The game is over (CR 104.1): the processor refuses every action.
+        if (state.gameOver) return emptyList()
         if (state.continuationStack.any { it is com.wingedsheep.engine.core.FinishForcedPlayContinuation } &&
             state.pendingDecision != null && (state.pendingDecision !is com.wingedsheep.engine.core.PlayCardDecision ||
                 state.pendingDecision?.playerId != playerId)) return emptyList()
@@ -129,13 +141,91 @@ class LegalActionEnumerator(
         }
         // Split second (CR 702.61): while a spell with it is on the stack, withhold every spell and
         // non-mana activated ability — the same verdict ActionProcessor.validate reaches.
-        val permitted = if (SplitSecond.isLocked(state, cardRegistry)) {
+        val permitted = if (SplitSecond.isLocked(state, cardRegistry, conditionEvaluator)) {
             offers.filterNot { SplitSecond.forbids(it.action, it.isManaAbility) }
         } else {
             offers
-        }
+        }.mapNotNull { leaveOpponentTargetsToOpponent(context, it) }
         return com.wingedsheep.engine.legalactions.enumerators.AdditionalManaForCountersOffer
-            .annotate(context, permitted.map { boundXAtSpellLimits(context, capXAtExactTargetCount(it)) }, predicateEvaluator = predicateEvaluator)
+            .annotate(context, flashChoices(context, permitted).flatMap { boundXAtSpellLimits(context, capXAtExactTargetCount(it)) }, predicateEvaluator = predicateEvaluator)
+    }
+
+    /** Preserve both timing choices if another effect also grants flash. */
+    private fun flashChoices(context: EnumerationContext, offers: List<LegalAction>): List<LegalAction> {
+        if (context.canPlaySorcerySpeed) return offers
+        val state = context.state
+        var expanded: MutableList<LegalAction>? = null
+        for ((index, offer) in offers.withIndex()) {
+            val cast = offer.action as? CastSpell
+            val card = cast?.let { state.getEntity(it.cardId)?.get<CardComponent>() }
+            val definition = card?.let { cardRegistry.getCard(it.cardDefinitionId) }
+            val step = definition?.script?.flashSacrificeAtStep
+            if (step == null || cast.castFaceDown || cast.faceIndex != null ||
+                state.projectedState.hasLostAbilitiesInGraveyard(cast.cardId)) {
+                expanded?.add(offer)
+                continue
+            }
+            if (expanded == null) expanded = offers.subList(0, index).toMutableList()
+            if (FlashTypeGrants.hasIndependentFlash(
+                    state, cast.cardId, cast.playerId, definition, cardRegistry, predicateEvaluator, conditionEvaluator
+                )) {
+                expanded.add(offer.copy(action = cast.copy(useFlashSacrifice = false)))
+            }
+            expanded.add(offer.copy(
+                action = cast.copy(useFlashSacrifice = true),
+                description = "${offer.description} (sacrifice at next ${step.displayName.lowercase()})"
+            ))
+        }
+        return expanded ?: offers
+    }
+
+    /**
+     * A target "of an opponent's choice" (Evangelize) isn't the caster's to pick: the handler asks an
+     * opponent once the spell is announced. Every casting rail lists it beside the caster's own
+     * targets, which proves it has a legal object; take it back out of the offer here, or drop the
+     * offer (null) when no opponent could make the choice.
+     */
+    private fun leaveOpponentTargetsToOpponent(context: EnumerationContext, offer: LegalAction): LegalAction? {
+        val cast = offer.action as? com.wingedsheep.engine.core.CastSpell ?: return offer
+        if (cast.castFaceDown || cast.chosenModes.isNotEmpty()) return offer
+        val state = context.state
+        val definition = state.getEntity(cast.cardId)
+            ?.get<com.wingedsheep.engine.state.components.identity.CardComponent>()
+            ?.let { cardRegistry.getCard(it.cardDefinitionId) } ?: return offer
+        // A disturb, modal back-face or "cast it transformed" cast targets what its back face says.
+        val backFace = definition.backFace?.takeIf {
+            cast.useAlternativeCost && (cast.alternativeCostType == com.wingedsheep.engine.core.AlternativeCostType.DISTURB ||
+                cast.alternativeCostType == com.wingedsheep.engine.core.AlternativeCostType.MODAL_BACK_FACE) ||
+                state.mayPlayPermissions.any {
+                    it.castTransformed && it.controllerId == context.playerId && cast.cardId in it.cardIds
+                }
+        }
+        val requirements = com.wingedsheep.engine.handlers.actions.spell.ownTargetRequirements(
+            cast, com.wingedsheep.engine.mechanics.CastCharacteristics.definitionForCast(definition, cast) ?: definition, backFace
+        )
+        val theirs = requirements.indices.filter { ControllingOpponentTargets.isOpponentChosen(requirements[it]) }
+        if (theirs.isEmpty()) return offer
+        val theirInfos = context.targetUtils
+            .buildSpellTargetInfos(state, context.playerId, theirs.map { requirements[it] }, cast.cardId)
+        if (!context.targetUtils.allRequirementsSatisfied(theirInfos) || theirs.withIndex().any { (i, slot) ->
+                ControllingOpponentTargets.nobodyCanChoose(state, requirements[slot], context.playerId, theirInfos[i].validTargets)
+            }) return null
+        // The spell's own requirements lead the list; aura, awaken and splice targets follow them.
+        val own = offer.targetRequirements.orEmpty().filter { it.index !in theirs }
+            .mapIndexed { i, info -> info.copy(index = i) }
+        val first = own.firstOrNull()
+        val picked = theirs.sumOf { requirements[it].count }
+        return offer.copy(
+            validTargets = first?.validTargets,
+            requiresTargets = first != null,
+            targetCount = first?.maxTargets ?: 1,
+            minTargets = first?.minTargets ?: 1,
+            targetDescription = first?.description,
+            targetRequirements = own.surfacedRequirements(),
+            // Priced per target: the client counts only the caster's picks, so key the prices by those.
+            manaCostByTargetCount = offer.manaCostByTargetCount?.takeIf { first != null }
+                ?.mapKeys { (count, _) -> count - picked }?.filterKeys { it >= 0 },
+        )
     }
 
     /** Reuse every casting rail under an immutable declared-cost pricing context. */
@@ -185,24 +275,85 @@ class LegalActionEnumerator(
      *   [LegalAction.minX]; an offer whose affordable X is below the floor can't be cast, and a
      *   cast paying no X at all (without paying its mana cost, CR 107.3b: X must be 0) can't be
      *   cast either.
+     * - "pay X life" beside an `{X}` mana cost ([CastCharacteristics.xAlsoPaidInLife], Bond of
+     *   Agony) caps it at the life that is left for it.
      */
-    private fun boundXAtSpellLimits(context: EnumerationContext, action: LegalAction): LegalAction {
-        val cast = action.action as? com.wingedsheep.engine.core.CastSpell ?: return action
+    private fun boundXAtSpellLimits(context: EnumerationContext, action: LegalAction): List<LegalAction> {
+        val cast = action.action as? com.wingedsheep.engine.core.CastSpell ?: return listOf(action)
         val component = context.state.getEntity(cast.cardId)
-            ?.get<com.wingedsheep.engine.state.components.identity.CardComponent>() ?: return action
-        val script = cardRegistry.getCard(component.cardDefinitionId)?.script ?: return action
+            ?.get<com.wingedsheep.engine.state.components.identity.CardComponent>() ?: return listOf(action)
+        val card = cardRegistry.getCard(component.cardDefinitionId) ?: return listOf(action)
+        val script = card.script
         var bounded = action
         val maxX = bounded.maxAffordableX
         if (maxX != null) {
             val cap = context.legality.spellXMaximum(context.state, cast.playerId, cast.cardId, script)
             if (cap != null && cap < maxX) bounded = bounded.copy(maxAffordableX = cap)
         }
+        if (bounded.hasXCost) bounded = capXAtLife(context, bounded, cast, card)
+        if (!bounded.hasXCost && cast.xValue == null) {
+            context.legality.nonManaSpellX(context.state, cast, card)?.let { range ->
+                bounded = bounded.copy(hasXCost = true, maxAffordableX = range.last)
+            }
+        }
+        context.legality.definedSpellXValues(context.state, cast.playerId, cast.cardId, script)?.let { choices ->
+            // A chosen opponent fixes X (CR 107.3c), including when the spell is free. Emit
+            // a complete offer for each distinct value, not a slider admitting values in between. The
+            // division (CR 601.2d) is priced here, where every casting rail passes with X settled.
+            val division = com.wingedsheep.engine.handlers.effects.AnnouncedDivision.ofSpell(script.spellEffect)
+            return choices.sorted().map { x ->
+                val canPay = !bounded.hasXCost || x <= (bounded.maxAffordableX ?: 0)
+                val canTarget = x == 0 || !bounded.xConstrainsTargetCount || !bounded.validTargets.isNullOrEmpty()
+                bounded.copy(
+                    action = cast.copy(xValue = x),
+                    description = "${bounded.description} (X=$x)",
+                    hasXCost = false,
+                    minX = x,
+                    maxAffordableX = x,
+                    affordable = bounded.affordable && canPay && canTarget,
+                    requiresTargets = bounded.requiresTargets && (x != 0 || !bounded.xConstrainsTargetCount)
+                ).let { offer ->
+                    if (division == null) offer else offer.copy(
+                        requiresDamageDistribution = true,
+                        totalDamageToDistribute = com.wingedsheep.engine.handlers.effects.AnnouncedDivision.total(
+                            context.state, division,
+                            com.wingedsheep.engine.handlers.EffectContext(
+                                sourceId = cast.cardId, controllerId = cast.playerId, xValue = x
+                            ),
+                            predicateEvaluator.amounts, script.castTimeCaptures
+                        ),
+                        totalDamageByX = null,
+                        minDamagePerTarget = com.wingedsheep.engine.handlers.effects.AnnouncedDivision.minPerTarget(division),
+                        distributionUnit = com.wingedsheep.engine.handlers.effects.AnnouncedDivision.unit(division),
+                        distributionTargetGroup = com.wingedsheep.engine.handlers.effects.AnnouncedDivision
+                            .groupIndex(division, script.targetRequirements),
+                    )
+                }
+            }
+        }
         if (script.xMinimum > 0) {
             val minX = maxOf(bounded.minX, script.xMinimum)
             val reachable = bounded.hasXCost && (bounded.maxAffordableX ?: 0) >= minX
             bounded = bounded.copy(minX = minX, affordable = bounded.affordable && reachable)
         }
-        return bounded
+        return listOf(bounded)
+    }
+
+    /** [offer] with its X capped at what the caster can pay in both mana and life, when the X is owed in both. */
+    private fun capXAtLife(
+        context: EnumerationContext, offer: LegalAction, cast: com.wingedsheep.engine.core.CastSpell, card: com.wingedsheep.sdk.model.CardDefinition,
+    ): LegalAction {
+        val cost = CastCharacteristics.xAlsoPaidInLife(card, cast) ?: return offer
+        val others = SpellCostOffer()
+        SpellCosts.enumerateAll(
+            SpellCostEnumeration(context, cast.cardId), context.additionalCosts.owedAdditionalCosts(context.state, cast, card), others,
+        )
+        val maxX = context.manaSolver.maxXAlsoPaidInLife(
+            context.state, cast.playerId, offer.maxAffordableX ?: 0, ManaCost.parse(offer.manaCostString.orEmpty()),
+            lifeOwed = others.lifeRequired, spellContext = context.paymentFor(cast.cardId),
+        )
+        val minX = maxOf(offer.minX, cost.minCount)
+        return offer.copy(maxAffordableX = maxX, minX = minX, affordable = offer.affordable && maxX >= minX, xAlsoPaidInLife = true)
     }
 
     /**

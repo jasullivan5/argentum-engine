@@ -1,13 +1,14 @@
 package com.wingedsheep.engine.legalactions.enumerators
 
+import com.wingedsheep.engine.mechanics.GraveyardPlay
 import com.wingedsheep.engine.core.PlayLand
 import com.wingedsheep.engine.legalactions.ActionEnumerator
 import com.wingedsheep.engine.legalactions.EnumerationContext
 import com.wingedsheep.engine.legalactions.LegalAction
 import com.wingedsheep.engine.mechanics.ModalDfcCasts
-import com.wingedsheep.engine.state.ZoneKey
+import com.wingedsheep.engine.state.components.battlefield.controlledActiveStaticAbilities
+import com.wingedsheep.sdk.scripting.MayCastFromGraveyard
 import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 
 class PlayLandEnumerator : ActionEnumerator {
@@ -33,9 +34,30 @@ class PlayLandEnumerator : ActionEnumerator {
             result.addAll(landPlays(context, cardId, cardComponent))
         }
 
+        // A cross-graveyard grant can coexist with permission to play lands from your own.
+        // When other graveyards already count as ours the ordinary loops below cover them.
+        if (!GraveyardPlay.includesOthers(state, playerId) &&
+            state.controlledActiveStaticAbilities(playerId, context.cardRegistry, context.conditionEvaluator) {
+                it is MayCastFromGraveyard && it.playsLands && it.fromAnyGraveyard
+            }.any()
+        ) {
+            val resolver = com.wingedsheep.engine.handlers.actions.spell.CastZoneResolver(
+                context.cardRegistry, context.conditionEvaluator, context.legality
+            )
+            for (other in state.turnOrder) {
+                if (other == playerId) continue
+                for (id in state.getGraveyard(other)) {
+                    val land = state.getEntity(id)?.get<CardComponent>() ?: continue
+                    if (land.isLand && resolver.graveyardLandPlayGrant(state, playerId, id) != null) {
+                        result.addAll(landPlays(context, id, land, sourceZone = "GRAVEYARD"))
+                    }
+                }
+            }
+        }
+
         // Lands from graveyard (Muldrotha, Crucible of Worlds)
         if (context.castPermissionUtils.hasGraveyardPlayPermissionForType(state, playerId, "LAND")) {
-            val graveyardCards = state.getZone(ZoneKey(playerId, Zone.GRAVEYARD))
+            val graveyardCards = context.graveyardForPlay
             for (cardId in graveyardCards) {
                 val cardComponent = state.getEntity(cardId)?.get<CardComponent>() ?: continue
                 result.addAll(landPlays(context, cardId, cardComponent, sourceZone = "GRAVEYARD"))
@@ -48,7 +70,7 @@ class PlayLandEnumerator : ActionEnumerator {
             val zones = com.wingedsheep.engine.handlers.actions.spell.CastZoneResolver(
                 context.cardRegistry, context.conditionEvaluator, context.legality
             )
-            for (cardId in state.getZone(ZoneKey(playerId, Zone.GRAVEYARD))) {
+            for (cardId in context.graveyardForPlay) {
                 val cardComponent = state.getEntity(cardId)?.get<CardComponent>() ?: continue
                 if (!cardComponent.typeLine.isLand) continue
                 if (zones.graveyardLandPlayGrant(state, playerId, cardId) == null) continue
@@ -58,17 +80,18 @@ class PlayLandEnumerator : ActionEnumerator {
 
         // Lands played from the graveyard via Mayhem (CR 702.187c): a Mayhem land you discarded
         // this turn is *played* (not cast) at no cost. Oscorp Industries. `context.canPlayLand`
-        // (checked above) already enforces land timing — main phase, empty stack, a land drop left.
+        // (checked above) and `landTimingAllows` enforce land timing — main phase, empty stack, a
+        // land drop left.
         val discardedThisTurn = state.getEntity(playerId)
             ?.get<com.wingedsheep.engine.state.components.player.CardsDiscardedThisTurnComponent>()
             ?.cardIds ?: emptyList()
         if (discardedThisTurn.isNotEmpty()) {
-            val graveyardCards = state.getZone(ZoneKey(playerId, Zone.GRAVEYARD))
+            val graveyardCards = context.graveyardForPlay
             for (cardId in graveyardCards) {
                 if (cardId !in discardedThisTurn) continue
                 val cardComponent = state.getEntity(cardId)?.get<CardComponent>() ?: continue
                 if (!cardComponent.typeLine.isLand) continue
-                if (context.cantPlayLand(cardId)) continue
+                if (!context.landTimingAllows(cardId) || context.cantPlayLand(cardId)) continue
                 val cardDef = context.cardRegistry.getCard(cardComponent.cardDefinitionId) ?: continue
                 if (com.wingedsheep.engine.mechanics.MayhemGrants.effectiveMayhem(state, cardId, cardDef) == null) continue
                 result.add(LegalAction(
@@ -127,14 +150,9 @@ class PlayLandEnumerator : ActionEnumerator {
         // path entirely.
         if (!cardComponent.typeLine.isLand && !cardComponent.isDoubleFaced) return emptyList()
 
-        // A filtered "players can't play <these> lands" lock (City in a Bottle). Whole-card, not
-        // per-face: the predicates it can carry — an originally-printed-in set, a name — belong to
-        // the card, so a locked modal DFC offers neither of its faces. Cheap in the common case,
-        // where `EnumerationContext` has already cached that no filtered lock is in play at all.
-        if (context.cantPlayLand(cardId)) return emptyList()
-
+        // A name-based prohibition can affect just one of a modal card's faces.
         val result = mutableListOf<LegalAction>()
-        if (cardComponent.typeLine.isLand) {
+        if (cardComponent.typeLine.isLand && context.landTimingAllows(cardId) && !context.cantPlayLand(cardId)) {
             result.add(LegalAction(
                 actionType = "PlayLand",
                 description = "Play ${cardComponent.name}",
@@ -145,7 +163,9 @@ class PlayLandEnumerator : ActionEnumerator {
         val backLand = ModalDfcCasts.landFace(
             context.cardRegistry.getCard(cardComponent.cardDefinitionId)
         )
-        if (backLand != null) {
+        if (backLand != null && context.landTimingAllows(cardId, asBackFace = true) &&
+            !context.cantPlayLand(cardId, asBackFace = true)
+        ) {
             result.add(LegalAction(
                 actionType = "PlayLand",
                 description = "Play ${backLand.name}",

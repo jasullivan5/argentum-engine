@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.handlers.continuations
 
+import com.wingedsheep.engine.core.OrderedResponse
+import com.wingedsheep.engine.mechanics.cost.PutOnLibraryCost
 import com.wingedsheep.engine.mechanics.cost.SharedCreatureTypeTapCost
 import com.wingedsheep.engine.core.suspendForDecision
 import com.wingedsheep.engine.core.CardsSelectedResponse
@@ -77,7 +79,7 @@ class CostPaymentContinuationResumer(
                 else resumeSelection(state, continuation, cost, response, checkForMore)
             // Selection costs.
             is CostAtom.ExileFrom, is CostAtom.RevealFromHand, is CostAtom.Sacrifice,
-            is CostAtom.PutFromHandOnTopOfLibrary,
+            is CostAtom.PutOnLibrary,
             is CostAtom.ReturnToHand, is CostAtom.TapPermanents,
             // Collect evidence is a selection cost too — the sum gate rides on the decision's
             // `minTotalManaValue`, so resuming it is the ordinary selection path.
@@ -101,7 +103,7 @@ class CostPaymentContinuationResumer(
                 resumeSelection(state, continuation, cost, response, checkForMore)
             // Ability-scoped only (it reads a note on the source permanent), and it takes no
             // selection — never reaches a PayCost prompt.
-            is CostAtom.RevealNotedCreatureType ->
+            is CostAtom.RevealChosenOpponent, is CostAtom.RevealNotedCreatureType ->
                 resumeYesNo(state, continuation, cost, response, checkForMore)
             // Ability-scoped only (it reads the source's own attachment), and it takes no
             // selection — never reaches a PayCost prompt.
@@ -240,6 +242,9 @@ class CostPaymentContinuationResumer(
             services.zones,
             state, inner.payerId, continuation.manaCost, response, continuation.availableSources, services
         )
+        if (!floated.paid && ManaPaymentWindow.isHandPicked(response)) {
+            return ExecutionResult.error(state, "Selected sources cannot pay the cost")
+        }
         if (!floated.paid) return declined(floated.state, inner, checkForMore)
 
         val execution = paymentService.performPayment(
@@ -247,6 +252,8 @@ class CostPaymentContinuationResumer(
         )
         return if (execution.success) {
             paid(execution.state, floated.events + execution.events, inner, checkForMore)
+        } else if (ManaPaymentWindow.isHandPicked(response)) {
+            ExecutionResult.error(state, "Selected sources cannot pay the cost")
         } else {
             declined(floated.state, inner, checkForMore)
         }
@@ -259,11 +266,19 @@ class CostPaymentContinuationResumer(
         response: DecisionResponse,
         checkForMore: CheckForMore
     ): ExecutionResult {
+        val atom = (cost as? PayCost.Atom)?.atom
+        if (atom is CostAtom.PutOnLibrary && response is OrderedResponse) {
+            val ordered = PutOnLibraryCost.placementOrder(response.orderedObjects, atom.placement)
+            val result = paymentService.performPayment(
+                state, continuation.payerId, cost, continuation.sourceId, ordered.associateWith { 1 }
+            )
+            return if (result.success) paid(result.state, result.events, continuation, checkForMore)
+            else declined(state, continuation, checkForMore)
+        }
         if (response !is CardsSelectedResponse) {
             return ExecutionResult.error(state, "Expected card-selection response for cost payment")
         }
         val selected = response.selectedCards.groupingBy { it }.eachCount()
-        val atom = (cost as? PayCost.Atom)?.atom
         val selectedCount = if (atom is CostAtom.RemoveCounters && atom.counterType != null) {
             selected.values.sum()
         } else {
@@ -271,6 +286,12 @@ class CostPaymentContinuationResumer(
         }
         if (selectedCount < paymentService.requiredCount(cost)) {
             return declined(state, continuation, checkForMore)
+        }
+        if (atom is CostAtom.PutOnLibrary && atom.count > 1) {
+            return PutOnLibraryCost.order(
+                state, continuation.payerId, DecisionContext(continuation.sourceId, continuation.sourceName),
+                response.selectedCards, atom.placement, continuation
+            )
         }
         // No domain re-check here: `DecisionValidators.validateSelectCards` already rejects anything
         // outside the decision's `options`, and those options come from
@@ -306,13 +327,16 @@ class CostPaymentContinuationResumer(
         if (response !is OptionChosenResponse) {
             return ExecutionResult.error(state, "Expected option-choice response for cost payment")
         }
-        // The trailing option (index == options.size) is "Don't pay".
+        // The trailing option (index == options.size) declines.
         if (response.optionIndex >= cost.options.size) {
             return declined(state, continuation, checkForMore)
         }
         // Re-enter the service with the chosen sub-cost, carrying the same follow-up. It pushes a
         // fresh CostPaymentContinuation and pauses again — handling a sub-cost that itself needs input.
         val chosen = cost.options[response.optionIndex]
+        // A {0} leg (a FreeKeywordCosts waiver: "Pay {0}") has nothing to pay and nothing left to
+        // confirm — picking it is paying it.
+        if (com.wingedsheep.engine.mechanics.cost.isFreeManaPayment(chosen)) return paid(state, emptyList(), continuation, checkForMore)
         val result = paymentService.pay(state, continuation.payerId, chosen, continuation.sourceId, contextOf(continuation))
         return when (result) {
             is PaymentResult.Pending -> ExecutionResult.propagatePause(result.state, result.events)
@@ -375,5 +399,6 @@ class CostPaymentContinuationResumer(
             namedTargets = continuation.namedTargets,
             storedCollections = continuation.storedCollections,
             effectContext = continuation.effectContext,
+            consequence = continuation.consequence,
         )
 }

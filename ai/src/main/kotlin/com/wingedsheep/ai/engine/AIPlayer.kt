@@ -57,6 +57,8 @@ class AIPlayer(
      * the unseen cards removal patience reads. Empty unless a caller teaches it ([learnOpponentDecklist]).
      */
     val opponentKnowledge: OpponentKnowledge? = null,
+    /** Lets the enumeration-free pass see which abilities are only usable in the current step. */
+    private val cardRegistry: CardRegistry? = null,
 ) {
     /**
      * Tell this AI [opponentId]'s registered decklist (card name → copies). Live games hand the AI
@@ -84,7 +86,7 @@ class AIPlayer(
      * ~20-30 windows it crosses.
      */
     fun chooseAction(state: GameState): GameAction {
-        if (useMeaningfulFilter && MeaningfulActionFilter.canAutoPassWithoutEnumerating(state, playerId) &&
+        if (useMeaningfulFilter && MeaningfulActionFilter.canAutoPassWithoutEnumerating(state, playerId, cardRegistry) &&
             !wantsWindowItWouldAutoPass(state)
         ) {
             return PassPriority(playerId)
@@ -103,22 +105,50 @@ class AIPlayer(
     /**
      * Choose the best [LegalAction] from the given list.
      */
-    fun chooseFrom(state: GameState, legalActions: List<LegalAction>): LegalAction {
-        return strategist.chooseAction(state, legalActions, playerId)
+    fun chooseFrom(state: GameState, legalActions: List<LegalAction>): LegalAction = deciding {
+        val payable = legalActions.filterNot { offer ->
+            (offer.action as? CastSpell)?.cardId?.let { beyondOwnMana[it] == state.turnNumber } == true
+        }
+        strategist.chooseAction(
+            state,
+            if (useMeaningfulFilter) MeaningfulActionFilter.actionsForWindow(state, playerId, payable) else payable,
+            playerId
+        )
     }
+
+    /** Spells that turned out to need another player's mana (assist), by the turn that was found out. */
+    private val beyondOwnMana = mutableMapOf<EntityId, Int>()
+
+    /**
+     * Assist: this seat never counts on another player's mana. A spell it can't pay for alone comes
+     * back uncast, and is left out of [chooseFrom] for the turn so it isn't announced over and over.
+     */
+    private fun payAlone(state: GameState, decision: PendingDecision): DecisionResponse? {
+        val cast = (state.peekContinuation() as? Suspension)?.takeIf { it.question.id == decision.id }
+            ?.answer as? CastAssistContinuation ?: return null
+        val alone = OptionChosenResponse(decision.id, 0)
+        if (cast.helper == null && simulator.undoesCast(state, alone, cast.action.cardId)) {
+            beyondOwnMana[cast.action.cardId] = state.turnNumber
+        }
+        return alone
+    }
+
+    /** One decision: what the simulator remembers is worth keeping until it's made, and no longer. */
+    private inline fun <T> deciding(decide: () -> T): T =
+        try { decide() } finally { simulator.forgetSimulations() }
 
     /**
      * Whether the engine accepts [action] as the next step from [state] — for a declaration this
      * seat builds for another seat (a routed block declaration it wants to leave empty), where the
      * owing seat's requirements decide what's legal.
      */
-    fun isAccepted(state: GameState, action: GameAction): Boolean = simulator.accepts(state, action)
+    fun isAccepted(state: GameState, action: GameAction): Boolean = deciding { simulator.accepts(state, action) }
 
     /**
      * Respond to a pending decision.
      */
-    fun respondToDecision(state: GameState, decision: PendingDecision): DecisionResponse {
-        return responder.respond(state, decision, playerId)
+    fun respondToDecision(state: GameState, decision: PendingDecision): DecisionResponse = deciding {
+        payAlone(state, decision) ?: responder.respond(state, decision, playerId)
     }
 
     /**
@@ -321,6 +351,9 @@ class AIPlayer(
                 payoffsReadTheirFuel = profile.payoffsReadTheirFuel,
                 finishersEndTheGame = profile.finishersEndTheGame,
                 marksBeforeTheSweep = profile.marksBeforeTheSweep,
+                suspendedCardsAreComing = profile.suspendedCardsAreComing,
+                exiledPermanentsComeBack = profile.exiledPermanentsComeBack,
+                extraTurnsAreTurns = profile.extraTurnsAreTurns,
             )
             val combatAdvisor = CombatAdvisor(
                 simulator, evaluator, cardRegistry, advisorRegistry,
@@ -377,6 +410,7 @@ class AIPlayer(
                 playerId = playerId,
                 simulator = simulator,
                 evaluator = evaluator,
+                cardRegistry = cardRegistry,
                 strategist = Strategist(
                     simulator, evaluator,
                     combatAdvisor = combatAdvisor,
@@ -409,6 +443,7 @@ class AIPlayer(
                     setupFromHandFirst = profile.marksBeforeTheSweep,
                     fetchedLandDropFollowUp = profile.fetchedLandDropFollowUp,
                     recastBouncedPermanents = profile.recastBouncedPermanents,
+                    castGrantedGraveyardCards = profile.castGrantedGraveyardCards,
                     anticipateTargetResponses = profile.anticipateTargetResponses,
                     precombatPumpsForThePlan = profile.precombatPumpsForThePlan,
                     holdInstantSpeedDeploys = profile.holdInstantSpeedDeploys,
@@ -417,11 +452,14 @@ class AIPlayer(
                     lifelinkWaitsForBlocks = profile.lifelinkWaitsForBlocks,
                     tapToGrowAtTheirEndStep = profile.tapToGrowAtTheirEndStep,
                     tapToPingAtTheirEndStep = profile.tapToPingAtTheirEndStep,
+                    vigilantTapRemovalAttacksFirst = profile.vigilantTapRemovalAttacksFirst,
                     borrowedCreaturesGoHome = profile.borrowedCreaturesGoHome,
                     castBansDenyTheirTurn = profile.castBansDenyTheirTurn,
                     forcedAttacksOnTheirTurn = profile.forcedAttacksOnTheirTurn,
                     holdXSpellsForBiggerX = profile.holdXSpellsForBiggerX,
                     convokeLandsFirst = profile.convokeLandsFirst,
+                    suspendedCardsAreComing = profile.suspendedCardsAreComing,
+                    coinFlipsWeighBothSides = profile.coinFlipsWeighBothSides,
                     // Same seam as `CombatAdvisor`'s `lifeWeight`: a raw Phase 9 profile resolves
                     // to the compiled fallback here, which is the right answer for a policy that
                     // only needs to know what a point of board value trades against.

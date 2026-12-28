@@ -1,12 +1,13 @@
 import React from 'react'
 import { useGameStore } from '@/store/gameStore.ts'
+import type { TargetingState } from '@/store/slices/types'
 import { selectIsMultiplayerGame } from '@/store/selectors.ts'
 import type { ClientCard, EntityId } from '@/types'
 import { ZoneType } from '@/types'
 import type { ResponsiveSizes } from '@/hooks/useResponsive.ts'
 import { calculateFittingCardWidth } from '@/hooks/useResponsive.ts'
 import { useDraggable } from '@/hooks/useDraggable.ts'
-import { getCardImageUrl } from '@/utils/cardImages.ts'
+import { getCardImageUrl, viewableFace } from '@/utils/cardImages.ts'
 import { routeTargetsByZone } from '@/utils/targeting.ts'
 import { useResponsiveContext, handleImageError } from '../board/shared'
 import { styles } from '../board/styles'
@@ -16,9 +17,8 @@ import { ManaSymbol } from '@/components/ui/ManaSymbols'
 import { parseManaCost } from '@/utils/manaCost'
 
 /**
- * The zone picker's heading. A cost's prompt arrives as a sentence-cased instruction ("Exile any
- * number of creature cards from your graveyard — …", "Discard a card"), shown verbatim; a target
- * description ("target creature card") reads as what to select.
+ * A target description ("target creature card") reads as what to select. Leave a complete
+ * instruction intact. Cost prompts are already instructions and bypass this formatter.
  */
 function selectionHeading(description: string): string {
   const first = description.charAt(0)
@@ -43,7 +43,7 @@ function ZoneCardTargetingOverlay({
   onViewBattlefield,
 }: {
   zoneCards: ClientCard[]
-  targetingState: { selectedTargets: readonly EntityId[]; minTargets: number; maxTargets: number; targetDescription?: string; currentRequirementIndex?: number; totalRequirements?: number; sourceCardName?: string; minTotalWeight?: number; cardWeights?: Record<string, number>; weightUnit?: string; cardTypes?: Record<string, readonly string[]> }
+  targetingState: TargetingState
   responsive: ResponsiveSizes
   onSelect: (cardId: EntityId) => void
   onDeselect: (cardId: EntityId) => void
@@ -68,6 +68,10 @@ function ZoneCardTargetingOverlay({
   const selectedCount = targetingState.selectedTargets.length
   const minTargets = targetingState.minTargets
   const maxTargets = targetingState.maxTargets
+  // The pipeline uses the sacrifice flag for pile costs too, including graveyard exile.
+  const isCost = targetingState.isSacrificeSelection
+  const noun = isCost ? 'card' : 'target'
+  const items = maxTargets > 1 ? `${noun}s` : noun
 
   // A sum-gated graveyard exile — collect evidence N (CR 701.59a) or Baron Helmut Zemo's pip total
   // — constrains the *summed measure* of the picked cards, not how many there are, so Confirm is
@@ -240,9 +244,11 @@ function ZoneCardTargetingOverlay({
             fontWeight: 600,
           }}
         >
-          {targetingState.targetDescription
-            ? selectionHeading(targetingState.targetDescription)
-            : 'Choose Target'}
+          {isCost
+            ? targetingState.targetDescription || (maxTargets > 1 ? 'Choose Cards' : 'Choose Card')
+            : targetingState.targetDescription
+              ? selectionHeading(targetingState.targetDescription)
+              : 'Choose Target'}
         </h2>
         {targetingState.sourceCardName && (
           <p
@@ -264,8 +270,8 @@ function ZoneCardTargetingOverlay({
           }}
         >
           {minTargets === 0
-            ? `Select up to ${maxTargets} target${maxTargets > 1 ? 's' : ''} (optional)`
-            : `Select ${minTargets === maxTargets ? minTargets : `${minTargets}-${maxTargets}`} target${maxTargets > 1 ? 's' : ''}`}
+            ? `Select up to ${maxTargets} ${items} (optional)`
+            : `Select ${minTargets === maxTargets ? minTargets : `${minTargets}-${maxTargets}`} ${items}`}
         </p>
       </div>
 
@@ -372,7 +378,8 @@ function ZoneCardTargetingOverlay({
       >
         {sortedCards.map((card) => {
           const isSelected = targetingState.selectedTargets.includes(card.id)
-          const cardImageUrl = getCardImageUrl(card.name, card.imageUri)
+          const face = viewableFace(card)
+          const cardImageUrl = getCardImageUrl(face.name, face.imageUri)
           const cardHeight = Math.round(cardWidth * 1.4)
 
           return (
@@ -403,9 +410,9 @@ function ZoneCardTargetingOverlay({
             >
               <img
                 src={cardImageUrl}
-                alt={card.name}
+                alt={face.name}
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                onError={(e) => handleImageError(e, card.name, 'normal')}
+                onError={(e) => handleImageError(e, face.name, 'normal')}
               />
               {isSelected && (
                 <div
@@ -437,7 +444,7 @@ function ZoneCardTargetingOverlay({
       {/* No cards message */}
       {sortedCards.length === 0 && (
         <p style={{ color: '#666', fontSize: responsive.fontSize.normal }}>
-          No valid targets here.
+          {isCost ? 'No eligible cards here.' : 'No valid targets here.'}
         </p>
       )}
 
@@ -498,7 +505,7 @@ function ZoneCardTargetingOverlay({
               ? 'Skip'
               : selectedCount > 0
                 ? `Confirm (${selectedCount})`
-                : 'Confirm Target'}
+                : isCost ? 'Confirm Selection' : 'Confirm Target'}
         </button>
         <button
           onClick={onCancel}
@@ -669,7 +676,7 @@ export function TargetingOverlay() {
       ? // A variable discard ("Discard X cards") names its range rather than a fixed count.
         targetingState.targetDescription && minTargets !== maxTargets
         ? `${targetingState.targetDescription}: choose ${minTargets}–${maxTargets} (${selectedCount} selected)`
-        : `Select card to discard (${targetDisplay})`
+        : `Select ${maxTargets > 1 ? 'cards' : 'card'} to discard (${targetDisplay})`
       : isReveal
         ? `Select card to reveal (${targetDisplay})`
         : isTapPermanent
@@ -713,6 +720,18 @@ export function TargetingOverlay() {
     ? `${baseHintText}, or open the ${pileZoneLabel.toLowerCase()}`
     : baseHintText
 
+  // If only specific permanents can be picked, the life orbs are not targets.
+  // Keep the prompt between the boards so it cannot obscure the required picks.
+  const required = targetingState.targetRequirements?.[targetingState.currentRequirementIndex ?? 0]?.requiredTargets
+  // On a sideways phone the top center covers the opposing creatures.
+  const sidePrompt = !isMultiplayer && responsive.viewportHeight < 560 && responsive.viewportWidth >= 560
+  // Use the space over the hand only when none of its cards can be picked.
+  const overHand = !isMultiplayer && responsive.isMobile &&
+    !(isHandPick || isDiscard || isReveal || isBehold)
+  const compact = responsive.isMobile || sidePrompt
+  const buttonSize = compact ? { minHeight: 44, padding: '6px 8px', marginTop: 0 } : { padding: '10px 16px' }
+  const onlyRequired = required?.length && targetingState.validTargets.every(id => required.includes(id))
+
   return (
     <div
       ref={draggable.ref}
@@ -721,7 +740,16 @@ export function TargetingOverlay() {
         // 2-player: dead centre is the life-orb / step-strip HUD, and "any target" spells need
         // both orbs visible and clickable — so park the prompt at the top, over the opponent's
         // face-down hand, which is never a target. (Phones drop it below the Concede row.)
-        ...(isMultiplayer ? null : {
+        ...(sidePrompt ? {
+          top: 50, left: 8, transform: 'none', maxWidth: 'min(212px, 50vw - 144px)', gap: 3,
+        } : overHand ? {
+          top: 'calc(100% - 60px - env(safe-area-inset-bottom))', transform: 'translate(-50%, -100%)',
+          width: 'min(270px, 94vw)', gap: 2,
+        } : isMultiplayer ? null : onlyRequired ? {
+          // Park beside the step strip when there is room for both.
+          left: responsive.isMobile ? '50%' : 'clamp(160px, 18%, 300px)',
+          maxWidth: 'min(300px, calc(100vw - 32px))',
+        } : {
           top: responsive.isMobile ? 46 : 12,
           transform: 'translateX(-50%)',
           maxWidth: 'calc(100vw - 32px)',
@@ -729,7 +757,7 @@ export function TargetingOverlay() {
           gap: 6,
         }),
         ...draggable.style,
-        padding: responsive.isMobile ? '12px 16px' : '16px 24px',
+        padding: sidePrompt || overHand ? '10px 8px' : responsive.isMobile ? '12px 16px' : '16px 24px',
         borderColor: TARGET_COLOR,
         pointerEvents: 'none',
       }}
@@ -843,13 +871,13 @@ export function TargetingOverlay() {
           {targetingState.warning}
         </div>
       )}
-      <div style={{ display: 'flex', gap: 8, marginTop: 8, pointerEvents: 'auto' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginTop: 4, pointerEvents: 'auto' }}>
         {isMixedZoneTargeting && (
           <button
             onClick={() => setPilePickerOpen(true)}
             style={{
               ...styles.actionButton,
-              padding: responsive.isMobile ? '8px 12px' : '10px 16px',
+              ...buttonSize,
               fontSize: responsive.fontSize.normal,
               backgroundColor: '#1e40af',
             }}
@@ -860,7 +888,7 @@ export function TargetingOverlay() {
         {canGoBack && (
           <button onClick={goBackTargeting} style={{
             ...styles.cancelButton,
-            padding: responsive.isMobile ? '8px 12px' : '10px 16px',
+            ...buttonSize,
             fontSize: responsive.fontSize.normal,
           }}>
             ← Back
@@ -869,7 +897,7 @@ export function TargetingOverlay() {
         {hasEnoughTargets && (
           <button onClick={() => confirmTargeting(interactionEpoch)} style={{
             ...styles.actionButton,
-            padding: responsive.isMobile ? '8px 12px' : '10px 16px',
+            ...buttonSize,
             fontSize: responsive.fontSize.normal,
           }}>
             Confirm ({selectedCount})
@@ -877,7 +905,8 @@ export function TargetingOverlay() {
         )}
         <button onClick={() => cancelTargeting(interactionEpoch)} style={{
           ...styles.cancelButton,
-          padding: responsive.isMobile ? '8px 12px' : '10px 16px',
+          ...buttonSize,
+          color: '#eee',
           fontSize: responsive.fontSize.normal,
         }}>
           Cancel

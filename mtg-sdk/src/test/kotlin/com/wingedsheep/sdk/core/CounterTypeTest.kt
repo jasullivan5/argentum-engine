@@ -27,11 +27,23 @@ class CounterTypeTest : DescribeSpec({
             CounterType.BLOODLINE.printed shouldBe "bloodline"
             CounterType.INCARNATION.printed shouldBe "incarnation"
             CounterType.FORESHADOW.printed shouldBe "foreshadow"
+            CounterType.EXPOSURE.printed shouldBe "exposure"
+            CounterType.ERUPTION.printed shouldBe "eruption"
             CounterType.INVITATION.printed shouldBe "invitation"
             CounterType.IMPOSTOR.printed shouldBe "impostor"
             CounterType.DEVOTION.printed shouldBe "devotion"
+            CounterType.CAGE.printed shouldBe "cage"
+            CounterType.PLOT.printed shouldBe "plot"
+            CounterType.FETCH.printed shouldBe "fetch"
+            CounterType.FURY.printed shouldBe "fury"
+            CounterType.SLUMBER.printed shouldBe "slumber"
+            CounterType.PETAL.printed shouldBe "petal"
+            CounterType.SOOT.printed shouldBe "soot"
+            CounterType.SPITE.printed shouldBe "spite"
+            CounterType.STRIFE.printed shouldBe "strife"
             CounterType.THEFT.printed shouldBe "theft"
             CounterType.TRAINING.printed shouldBe "training"
+            CounterType.MINE.printed shouldBe "mine"
             CounterType.MIRE.printed shouldBe "mire"
             CounterType.COLLECTION.printed shouldBe "collection"
             CounterType.BOUNTY.printed shouldBe "bounty"
@@ -44,7 +56,34 @@ class CounterTypeTest : DescribeSpec({
             CounterType.HARMONY.printed shouldBe "harmony"
             CounterType.ENLIGHTENED.printed shouldBe "enlightened"
             CounterType.MUSTER.printed shouldBe "muster"
+            CounterType.SHRED.printed shouldBe "shred"
             CounterType.AGE.printed shouldBe "age"
+            CounterType.DEATH.printed shouldBe "death"
+            CounterType.RUST.printed shouldBe "rust"
+            CounterType.ELIXIR.printed shouldBe "elixir"
+            CounterType.PAIN.printed shouldBe "pain"
+            CounterType.TREASURE.printed shouldBe "treasure"
+            CounterType.MAGNET.printed shouldBe "magnet"
+            CounterType.DELAY.printed shouldBe "delay"
+            CounterType.HEALING.printed shouldBe "healing"
+            CounterType.PARALYZATION.printed shouldBe "paralyzation"
+            CounterType.SLEIGHT.printed shouldBe "sleight"
+            CounterType.MUSIC.printed shouldBe "music"
+            CounterType.SHELL.printed shouldBe "shell"
+            CounterType.MINING.printed shouldBe "mining"
+            CounterType.INFECTION.printed shouldBe "infection"
+            CounterType.WAGE.printed shouldBe "wage"
+            CounterType.MINUS_TWO_MINUS_ONE.printed shouldBe "-2/-1"
+            CounterType.ECHO.printed shouldBe "echo"
+            CounterType.VORTEX.printed shouldBe "vortex"
+            CounterType.FUNGUS.printed shouldBe "fungus"
+            CounterType.CURRENCY.printed shouldBe "currency"
+            CounterType.POLYP.printed shouldBe "polyp"
+            CounterType.ORE.printed shouldBe "ore"
+            CounterType.WINCH.printed shouldBe "winch"
+            CounterType.ARROW.printed shouldBe "arrow"
+            CounterType.ARROWHEAD.printed shouldBe "arrowhead"
+            CounterType.PALLIATION.printed shouldBe "palliation"
             CounterType.RAD.printed shouldBe "rad"
             CounterType.GLYPH.printed shouldBe "glyph"
             CounterType.MATRIX.printed shouldBe "matrix"
@@ -61,7 +100,25 @@ class CounterTypeTest : DescribeSpec({
             CounterType.EON.printed shouldBe "eon"
             CounterType.FILIBUSTER.printed shouldBe "filibuster"
             CounterType.EYEBALL.printed shouldBe "eyeball"
+            CounterType.BRIBERY.printed shouldBe "bribery"
             CounterType.DESPAIR.printed shouldBe "despair"
+            CounterType.STORY.printed shouldBe "story"
+            CounterType.RALLY.printed shouldBe "rally"
+            CounterType.COMPONENT.printed shouldBe "component"
+            CounterType.TAKEOVER.printed shouldBe "takeover"
+            CounterType.DUTY.printed shouldBe "duty"
+            CounterType.DESCENT.printed shouldBe "descent"
+            CounterType.ROPE.printed shouldBe "rope"
+            CounterType.CELL.printed shouldBe "cell"
+            CounterType.SAURIAN.printed shouldBe "saurian"
+            CounterType.CONTRACT.printed shouldBe "contract"
+            CounterType.ODOR.printed shouldBe "odor"
+            CounterType.BLESSING.printed shouldBe "blessing"
+            CounterType.EVERYTHING.printed shouldBe "everything"
+            CounterType.RIBBON.printed shouldBe "ribbon"
+            CounterType.AEGIS.printed shouldBe "aegis"
+            CounterType.CONTESTED.printed shouldBe "contested"
+            CounterType.NECRODERMIS.printed shouldBe "necrodermis"
         }
     }
 
@@ -129,18 +186,36 @@ class CounterTypeTest : DescribeSpec({
 
     private companion object {
         /** Kinds named after `object Counters` was retired, so they have no legacy constant. */
-        val NEW_KINDS = setOf(CounterType.DESPAIR, CounterType.INCARNATION, CounterType.FORESHADOW, CounterType.BLOODLINE, CounterType.INVITATION, CounterType.IMPOSTOR, CounterType.DEVOTION,
-            CounterType.THEFT, CounterType.TRAINING, CounterType.MIRE, CounterType.COLLECTION,
+        val NEW_KINDS = setOf(CounterType.PLOT, CounterType.PETAL, CounterType.SOOT, CounterType.DESPAIR, CounterType.INCARNATION, CounterType.FORESHADOW, CounterType.BLOODLINE, CounterType.INVITATION, CounterType.IMPOSTOR, CounterType.DEVOTION,
+            CounterType.EXPOSURE, CounterType.ERUPTION,
+            CounterType.CAGE, CounterType.FETCH, CounterType.FURY, CounterType.SLUMBER, CounterType.SPITE, CounterType.STRIFE,
+            CounterType.THEFT, CounterType.TRAINING, CounterType.MINE, CounterType.MIRE, CounterType.COLLECTION,
             CounterType.REPRIEVE, CounterType.BOUNTY, CounterType.HIT, CounterType.CORPSE, CounterType.BRICK,
             CounterType.VITALITY, CounterType.VOID, CounterType.HARMONY, CounterType.ENLIGHTENED, CounterType.AGE, CounterType.EXPERIENCE, CounterType.VOW,
             CounterType.ACORN, CounterType.INGREDIENT, CounterType.RAD, CounterType.PHYRESIS,
             CounterType.MUSTER, CounterType.GLYPH, CounterType.MATRIX, CounterType.HATCHLING,
+            CounterType.SHRED,
             CounterType.SCREAM, CounterType.SLEEP, CounterType.PIN, CounterType.CARRION,
             CounterType.PUPA, CounterType.PHYLACTERY, CounterType.PEACE,
             CounterType.PROMOTION, CounterType.PREY, CounterType.UNITY,
             CounterType.VELOCITY, CounterType.FEEDING, CounterType.ISOLATION,
             CounterType.CRYSTAL, CounterType.MANIFESTATION, CounterType.BLAZE, CounterType.EON,
-            CounterType.FILIBUSTER, CounterType.EYEBALL, CounterType.AWAKENING)
+            CounterType.FILIBUSTER, CounterType.EYEBALL, CounterType.AWAKENING,
+            CounterType.BRIBERY, CounterType.DEATH, CounterType.RUST,
+            CounterType.ELIXIR, CounterType.PAIN, CounterType.TREASURE, CounterType.MAGNET, CounterType.DELAY,
+            CounterType.HEALING, CounterType.PARALYZATION, CounterType.SLEIGHT, CounterType.MUSIC,
+            CounterType.SHELL, CounterType.MINING,
+            CounterType.INFECTION, CounterType.WAGE, CounterType.MINUS_TWO_MINUS_ONE,
+            CounterType.ECHO, CounterType.VORTEX, CounterType.FUNGUS,
+            CounterType.CURRENCY, CounterType.POLYP, CounterType.ORE, CounterType.WINCH, CounterType.ARROW, CounterType.ARROWHEAD,
+            CounterType.PALLIATION,
+            CounterType.STORY, CounterType.RALLY, CounterType.COMPONENT,
+            CounterType.TAKEOVER, CounterType.DUTY, CounterType.DESCENT,
+            CounterType.ROPE, CounterType.CELL, CounterType.SAURIAN,
+            CounterType.CONTRACT, CounterType.ODOR, CounterType.BLESSING,
+            CounterType.EVERYTHING, CounterType.RIBBON,
+            CounterType.AEGIS, CounterType.CONTESTED, CounterType.NECRODERMIS,
+        )
 
         /** The values of the retired `object Counters` string constants, verbatim. */
         val LEGACY_SPELLINGS: Map<CounterType, String> = mapOf(
@@ -165,7 +240,7 @@ class CounterTypeTest : DescribeSpec({
             CounterType.STASH to "stash",
             CounterType.CROAK to "croak", CounterType.BLIGHT to "blight", CounterType.COIN to "coin",
             CounterType.FLOOD to "flood", CounterType.FUSE to "fuse", CounterType.LUCK to "luck", CounterType.CHORUS to "chorus", CounterType.DREAM to "dream",
-            CounterType.QUEST to "quest", CounterType.GROWTH to "growth", CounterType.TIME to "time",
+            CounterType.QUEST to "quest", CounterType.GROWTH to "growth", CounterType.TIME to "time", CounterType.FADE to "fade",
             CounterType.FEATHER to "feather", CounterType.HOURGLASS to "hourglass",
             CounterType.SPORE to "spore", CounterType.DECAYED to "decayed", CounterType.HOPE to "hope",
             CounterType.VERSE to "verse", CounterType.INFLUENCE to "influence", CounterType.BURDEN to "burden",
@@ -173,16 +248,18 @@ class CounterTypeTest : DescribeSpec({
             CounterType.PAGE to "page", CounterType.HOOFPRINT to "hoofprint",
             CounterType.MANNEQUIN to "mannequin", CounterType.BAIT to "bait", CounterType.REV to "rev",
             CounterType.BLOODSTAIN to "bloodstain", CounterType.BLOOD to "blood", CounterType.SOUL to "soul",
-            CounterType.DIVINITY to "divinity", CounterType.OMEN to "omen", CounterType.SUSPECT to "suspect",
+            CounterType.KI to "ki",
+            CounterType.CORRUPTION to "corruption", CounterType.DIVINITY to "divinity", CounterType.OMEN to "omen", CounterType.SUSPECT to "suspect",
             CounterType.DOOM to "doom", CounterType.POSSESSION to "possession", CounterType.FIRE to "fire",
             CounterType.CONQUEROR to "conqueror", CounterType.NET to "net", CounterType.LANDMARK to "landmark", CounterType.LEVEL to "level",
             CounterType.DREAD to "dread", CounterType.INCUBATION to "incubation",
             CounterType.FELLOWSHIP to "fellowship", CounterType.BORE to "bore", CounterType.POINT to "point",
             CounterType.WISH to "wish", CounterType.REVIVAL to "revival", CounterType.INGENUITY to "ingenuity",
             CounterType.FILM to "film", CounterType.HARNESS to "harness", CounterType.HONE to "hone",
-            CounterType.STORAGE to "storage", CounterType.HUNGER to "hunger", CounterType.PETRIFICATION to "petrification", CounterType.PRESSURE to "pressure", CounterType.SLIME to "slime", CounterType.OIL to "oil",
+            CounterType.STORAGE to "storage", CounterType.HUNGER to "hunger", CounterType.PETRIFICATION to "petrification", CounterType.PRESSURE to "pressure", CounterType.TOWER to "tower", CounterType.SLIME to "slime", CounterType.OIL to "oil",
             CounterType.JAVELIN to "javelin", CounterType.CREDIT to "credit", CounterType.CUBE to "cube",
             CounterType.TIDE to "tide", CounterType.SKEWER to "skewer", CounterType.ENERGY to "energy",
+            CounterType.TICKET to "ticket",
             CounterType.ICE to "ice", CounterType.PLAN to "plan", CounterType.INVASION to "invasion",
             CounterType.UNLOCK to "unlock", CounterType.JUDGMENT to "judgment",
             CounterType.BRAIN to "brain", CounterType.HATCHING to "hatching",

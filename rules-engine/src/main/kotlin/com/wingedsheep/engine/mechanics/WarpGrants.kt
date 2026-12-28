@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.mechanics
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.registry.CardRegistry
@@ -10,7 +12,6 @@ import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GrantWarpToCardsInHand
 import com.wingedsheep.sdk.scripting.KeywordAbility
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Single source of truth for "does this card have warp, and at what cost?" — used by every warp
@@ -82,9 +83,10 @@ object WarpGrants {
         // Controlled view — not the ownership-keyed zone map — so the grant follows whoever
         // currently controls the source permanent (Mind Control, Act of Treason, etc.) rather
         // than its owner. CR 109.5: "you" in an ability refers to the object's controller.
-        for (entityId in state.controlledBattlefield(playerId)) {
-            val def = state.getEntity(entityId)?.faceUpCardDefinition(cardRegistry) ?: continue
-            for (ability in def.script.staticAbilities) {
+        for (entityId in state.projectedState.staticAbilityHolders(state, cardRegistry)) {
+            if (state.projectedState.getController(entityId) != playerId) continue
+            val def = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
+            for (ability in def.script.staticAbilities.withTextChangesOf(state, entityId)) {
                 if (ability !is GrantWarpToCardsInHand) continue
                 if (predicateEvaluator.matches(state, state.projectedState, cardId, ability.filter, context)) {
                     return KeywordAbility.Warp(ability.cost)

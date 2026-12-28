@@ -108,6 +108,9 @@ export interface ClientGameState {
    */
   readonly hotseat?: boolean
 
+  /** True while turns pass the other way around the table; `players` keeps its seat order. */
+  readonly turnOrderReversed?: boolean
+
   /**
    * The viewing player's active persistent yields (MTGO right-click yields — backlog §C).
    * Masked per-player: only your own yields appear. Drives the Active Yields panel.
@@ -337,7 +340,7 @@ export interface ClientCard {
   /** What's attached to this card (auras, equipment on this permanent) */
   readonly attachments: readonly EntityId[]
 
-  /** Cards exiled by this permanent via linked exile (e.g., Suspension Field) */
+  /** Exiled cards displayed with this permanent, including cards haunting it. */
   readonly linkedExile?: readonly EntityId[]
 
   /** Whether this card is face-down (for morph, manifest, hidden info) */
@@ -461,6 +464,7 @@ export interface ClientCard {
 
   /** Whether this spell promised a gift (Bloomburrow gift mechanic — only present on stack) */
   readonly giftPromised?: boolean
+  readonly giftRecipient?: EntityId
 
   /** Whether this spell's optional Blight additional cost was paid (Lorwyn Eclipsed — only present on stack) */
   readonly wasBlightPaid?: boolean
@@ -577,7 +581,7 @@ export interface ClientCard {
   /** The division a spell or ability on the stack announced (target entity ID -> share of damage or counters) */
   readonly damageDistribution?: Record<EntityId, number> | null
 
-  /** What {@link damageDistribution} divides when it isn't damage — "+1/+1 counter". Absent means damage. */
+  /** What {@link damageDistribution} divides when it isn't damage — "+1/+1 counter", "damage prevention". Absent means damage. */
   readonly damageDistributionUnit?: string | null
 
   /** For Sagas: the total number of chapters (e.g., 3). Null for non-Sagas. */
@@ -735,6 +739,7 @@ export interface ClientZone {
  * Matches backend ClientPlayer.kt
  */
 export interface ClientPlayer {
+  readonly draftNotes?: readonly string[]
   readonly playerId: EntityId
   readonly name: string
   readonly life: number
@@ -770,6 +775,7 @@ export interface ClientPlayer {
    * badge is rendered.
    */
   readonly energyCounters?: number
+  readonly ticketCounters?: number
   readonly radCounters?: number
   /**
    * This player's experience counter total (CR 122.1 — a counter on a player). `0` means no badge

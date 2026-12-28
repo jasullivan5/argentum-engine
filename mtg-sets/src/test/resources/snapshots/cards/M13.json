@@ -109,7 +109,10 @@
                 },
                 "effect": {
                     "type": "CreateToken",
-                    "count": "YourLifeTotal",
+                    "count": {
+                        "type": "LifeTotal",
+                        "player": "You"
+                    },
                     "power": 2,
                     "toughness": 2,
                     "colors": [
@@ -2438,7 +2441,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -4301,7 +4304,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature",
+                                "group": {
+                                    "baseFilter": "creature"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -5977,7 +5982,12 @@
             "effects": [
                 {
                     "type": "GatherCards",
-                    "source": "BattlefieldMatching",
+                    "source": {
+                        "type": "BattlefieldMatching",
+                        "group": {
+                            "baseFilter": {}
+                        }
+                    },
                     "storeAs": "gathered0"
                 },
                 {
@@ -6150,7 +6160,8 @@
                                 "type": "BoundVariable",
                                 "name": "t0"
                             },
-                            "duration": "Permanent"
+                            "duration": "Permanent",
+                            "gainsAbility": false
                         }
                     ]
                 },

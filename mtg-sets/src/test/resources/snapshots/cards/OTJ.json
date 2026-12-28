@@ -355,7 +355,10 @@
                     },
                     "id": "t0"
                 },
-                "interveningIf": "WasCast",
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                },
                 "descriptionOverride": "When Annie Flash enters, if you cast it, return target permanent card with mana value 3 or less from your graveyard to the battlefield tapped."
             },
             {
@@ -502,7 +505,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature",
+                                "group": {
+                                    "baseFilter": "creature"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -551,7 +556,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "creature",
+                                    "group": {
+                                        "baseFilter": "creature"
+                                    },
                                     "player": "You"
                                 },
                                 "storeAs": "gathered0"
@@ -884,11 +891,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -901,39 +909,13 @@
             },
             {
                 "id": "Assimilation Aegis:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
-            },
-            {
-                "id": "Assimilation Aegis:3",
                 "trigger": "BecomesAttachedEvent",
                 "effect": "BecomeCopyOfLinkedExile"
             }
         ],
         "activatedAbilities": [
             {
-                "id": "Assimilation Aegis:4",
+                "id": "Assimilation Aegis:3",
                 "cost": {
                     "type": "CostAtomWrapper",
                     "atom": {
@@ -1890,24 +1872,29 @@
                                     "type": "Any",
                                     "conditions": [
                                         {
-                                            "type": "SacrificedPermanentHadSubtype",
-                                            "subtype": "Assassin"
+                                            "type": "EntityMatches",
+                                            "entity": "SacrificedAsCost",
+                                            "filter": "Assassin"
                                         },
                                         {
-                                            "type": "SacrificedPermanentHadSubtype",
-                                            "subtype": "Mercenary"
+                                            "type": "EntityMatches",
+                                            "entity": "SacrificedAsCost",
+                                            "filter": "Mercenary"
                                         },
                                         {
-                                            "type": "SacrificedPermanentHadSubtype",
-                                            "subtype": "Pirate"
+                                            "type": "EntityMatches",
+                                            "entity": "SacrificedAsCost",
+                                            "filter": "Pirate"
                                         },
                                         {
-                                            "type": "SacrificedPermanentHadSubtype",
-                                            "subtype": "Rogue"
+                                            "type": "EntityMatches",
+                                            "entity": "SacrificedAsCost",
+                                            "filter": "Rogue"
                                         },
                                         {
-                                            "type": "SacrificedPermanentHadSubtype",
-                                            "subtype": "Warlock"
+                                            "type": "EntityMatches",
+                                            "entity": "SacrificedAsCost",
+                                            "filter": "Warlock"
                                         }
                                     ]
                                 }
@@ -4630,9 +4617,8 @@
                         "amount": 2
                     },
                     "right": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "land Desert"
                     }
                 },
@@ -4647,9 +4633,8 @@
                         "amount": 2
                     },
                     "right": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "land Desert"
                     }
                 },
@@ -6032,7 +6017,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "creature"
+                                    "group": {
+                                        "baseFilter": "creature"
+                                    }
                                 },
                                 "storeAs": "destroyAll_gathered"
                             },
@@ -8334,7 +8321,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "land",
+                                            "group": {
+                                                "baseFilter": "land"
+                                            },
                                             "player": "You"
                                         },
                                         "storeAs": "gathered0"
@@ -10117,11 +10106,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -10181,32 +10171,6 @@
                     ]
                 },
                 "descriptionOverride": "When this enchantment enters, create a 1/1 red Mercenary creature token with \"{T}: Target creature you control gets +1/+0 until end of turn. Activate only as a sorcery.\""
-            },
-            {
-                "id": "Lassoed by the Law:4",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
             }
         ]
     },
@@ -10311,7 +10275,10 @@
                             "type": "ControllerAnd",
                             "predicates": [
                                 "ControlledByYou",
-                                "OwnedByOpponent"
+                                {
+                                    "type": "ControllerNot",
+                                    "predicate": "OwnedByYou"
+                                }
                             ]
                         }
                     }
@@ -12032,11 +11999,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -12044,32 +12012,6 @@
                         "baseFilter": "creature|artifact ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Mystical Tether:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -13025,15 +12967,13 @@
                     "scope": "Self"
                 },
                 "powerBonus": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "land Desert"
                 },
                 "toughnessBonus": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "land Desert"
                 }
             }
@@ -13709,7 +13649,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "permanent",
+                        "group": {
+                            "baseFilter": "permanent"
+                        },
                         "player": "You"
                     },
                     "storeAs": "gathered0"
@@ -14703,13 +14645,15 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": {
-                                            "cardPredicates": [
-                                                "IsCreature"
-                                            ],
-                                            "statePredicates": [
-                                                "CrewedOrSaddledSourceThisTurn"
-                                            ]
+                                        "group": {
+                                            "baseFilter": {
+                                                "cardPredicates": [
+                                                    "IsCreature"
+                                                ],
+                                                "statePredicates": [
+                                                    "CrewedOrSaddledSourceThisTurn"
+                                                ]
+                                            }
                                         }
                                     },
                                     "storeAs": "gathered0"
@@ -15664,7 +15608,7 @@
         "spellEffect": {
             "type": "CreateToken",
             "count": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Graveyard",
                 "filter": "creature"
@@ -18388,7 +18332,7 @@
                 "powerBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -18397,7 +18341,7 @@
                 "toughnessBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -18572,13 +18516,13 @@
                         {
                             "type": "ModifyStats",
                             "powerModifier": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
                             },
                             "toughnessModifier": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard",
                                 "filter": "creature"
@@ -19367,7 +19311,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }

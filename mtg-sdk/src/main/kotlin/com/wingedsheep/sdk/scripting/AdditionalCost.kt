@@ -7,6 +7,7 @@ import com.wingedsheep.sdk.scripting.costs.CostAtom
 import com.wingedsheep.sdk.scripting.costs.PermanentCostAction
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -93,6 +94,8 @@ sealed interface AdditionalCost : TextReplaceable<AdditionalCost> {
      * @property minCount Minimum number of cards (default 1; `0` when X may be 0)
      * @property filter Which cards can be chosen
      * @property fromZone Zone the cards come from — `HAND` for `DISCARD`
+     * @property random for `DISCARD`: "discard X cards at random" (Devastating Dreams). The caster
+     *   announces X but picks no cards; the engine draws them as the cost is paid, after the mana (CR 601.2h).
      */
     @SerialName("VariableCards")
     @Serializable
@@ -100,18 +103,21 @@ sealed interface AdditionalCost : TextReplaceable<AdditionalCost> {
         val action: CardCostAction = CardCostAction.EXILE,
         val minCount: Int = 1,
         val filter: GameObjectFilter = GameObjectFilter.Any,
-        val fromZone: CostZone = CostZone.GRAVEYARD
+        val fromZone: CostZone = CostZone.GRAVEYARD,
+        val random: Boolean = false
     ) : AdditionalCost {
         init {
             require(action != CardCostAction.DISCARD || fromZone == CostZone.HAND) {
                 "A discard cost takes cards from the hand"
             }
+            require(!random || action == CardCostAction.DISCARD) { "Only a discard cost is paid at random" }
         }
 
         override val description: String = when (action) {
             CardCostAction.EXILE -> "Exile X ${filter.description}s from your ${fromZone.description}"
             CardCostAction.DISCARD ->
-                if (filter == GameObjectFilter.Any) "Discard X cards" else "Discard X ${filter.description}s"
+                (if (filter == GameObjectFilter.Any) "Discard X cards" else "Discard X ${filter.description}s") +
+                    if (random) " at random" else ""
         }
 
         override fun applyTextReplacement(replacer: TextReplacer): AdditionalCost {
@@ -241,8 +247,8 @@ sealed interface AdditionalCost : TextReplaceable<AdditionalCost> {
         override val description: String get() = options.joinToString(" or ") { it.description }
 
         override fun applyTextReplacement(replacer: TextReplacer): AdditionalCost {
-            val newOptions = options.map { it.applyTextReplacement(replacer) }
-            return if (newOptions.zip(options).any { (a, b) -> a !== b }) copy(options = newOptions) else this
+            val newOptions = options.applyTextReplacement(replacer)
+            return if (newOptions !== options) copy(options = newOptions) else this
         }
     }
 
@@ -278,8 +284,9 @@ sealed interface AdditionalCost : TextReplaceable<AdditionalCost> {
      * The cap is computed at cast-enumeration time; the only forced minimum is [minCount] (default 0
      * — the caster may always declare X = 0).
      *
-     * A card carrying this cost must NOT also have an `{X}` in its mana cost — both write the same X
-     * slot on the spell, so they would collide. The two are mutually exclusive per card.
+     * On a card whose mana cost has an `{X}` too (Bond of Agony), both are the one X the caster
+     * announces (CR 107.3a, 107.3i): it is capped by the mana *and* the life they can pay.
+     * Cast without paying that mana cost, X is 0 and no life is paid (CR 107.3b).
      *
      * @property minCount Minimum X (default 0 — caster may always declare X = 0)
      */
@@ -479,8 +486,8 @@ sealed interface AdditionalCost : TextReplaceable<AdditionalCost> {
         override val description: String = steps.joinToString(", ") { it.description }
 
         override fun applyTextReplacement(replacer: TextReplacer): AdditionalCost {
-            val newSteps = steps.map { it.applyTextReplacement(replacer) }
-            return if (newSteps.zip(steps).any { (a, b) -> a !== b }) copy(steps = newSteps) else this
+            val newSteps = steps.applyTextReplacement(replacer)
+            return if (newSteps !== steps) copy(steps = newSteps) else this
         }
     }
 
@@ -631,10 +638,8 @@ data class AdditionalCostPayment(
     val revealedCards: List<EntityId> = emptyList(),
 
     /**
-     * Cards put from hand on top of the library for a
-     * [com.wingedsheep.sdk.scripting.costs.CostAtom.PutFromHandOnTopOfLibrary] cost (Leashling),
-     * in the order chosen — the last one ends up on top. Its own channel rather than
-     * [discardedCards] because the move is not a discard (no discard trigger, no madness).
+     * Cards chosen for [com.wingedsheep.sdk.scripting.costs.CostAtom.PutOnLibrary], in placement
+     * order. The last card goes on the indicated end of the library.
      */
     val cardsPutOnLibrary: List<EntityId> = emptyList(),
 
@@ -665,7 +670,8 @@ data class AdditionalCostPayment(
 
     /**
      * X chosen for [AdditionalCost.PayXLife] — the amount of life paid as the cost.
-     * Zero when no pay-X-life cost is in play, or when the player chose X = 0.
+     * Zero when no pay-X-life cost is in play, or when the player chose X = 0. A spell with an `{X}`
+     * in its mana cost announces that X once, with the cast, and pays it from there: this may stay 0.
      */
     val payXLifeAmount: Int = 0,
 
@@ -689,7 +695,12 @@ data class AdditionalCostPayment(
      * next to a "+4", CR 616.1). `null` when there was no order to choose; the engine accepts only a
      * count some order actually produces.
      */
-    val millCount: Int? = null
+    val millCount: Int? = null,
+
+    /** Payment counts in ability order for a spell with three or more instances of replicate. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val replicatePayments: List<Int> = emptyList(),
 ) {
     /** Check if any costs were paid */
     val isEmpty: Boolean
@@ -708,7 +719,8 @@ data class AdditionalCostPayment(
                 blightAmount == 0 &&
                 payXLifeAmount == 0 &&
                 distributedCounterRemovals.isEmpty() &&
-                lifeGainRecipient == null
+                lifeGainRecipient == null &&
+                replicatePayments.isEmpty()
 
     companion object {
         val NONE = AdditionalCostPayment()

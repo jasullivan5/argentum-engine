@@ -1150,7 +1150,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "TriggeringPlayer",
                         "zone": "Hand"
                     },
@@ -2778,15 +2778,13 @@
                 {
                     "type": "ModifyStats",
                     "powerModifier": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "artifact Clue"
                     },
                     "toughnessModifier": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "artifact Clue"
                     },
                     "target": {
@@ -3932,7 +3930,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -4130,7 +4130,7 @@
             {
                 "type": "EntersWithDynamicCounters",
                 "count": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "Zombie"
@@ -4881,20 +4881,22 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": {
-                            "cardPredicates": [
-                                "IsCreature",
-                                {
-                                    "type": "CompareNumericProperty",
-                                    "property": "TOUGHNESS",
-                                    "operator": "LTE",
-                                    "amount": {
-                                        "type": "AggregateBattlefield",
-                                        "player": "You",
-                                        "filter": "land Island"
+                        "group": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsCreature",
+                                    {
+                                        "type": "CompareNumericProperty",
+                                        "property": "TOUGHNESS",
+                                        "operator": "LTE",
+                                        "amount": {
+                                            "type": "AggregateBattlefield",
+                                            "player": "You",
+                                            "filter": "land Island"
+                                        }
                                     }
-                                }
-                            ]
+                                ]
+                            }
                         }
                     },
                     "storeAs": "returnAllToHand_gathered"
@@ -5078,8 +5080,9 @@
                     "keyword": "TRAMPLE"
                 },
                 "condition": {
-                    "type": "EnchantedCreatureHasSubtype",
-                    "subtype": "Human"
+                    "type": "EntityMatches",
+                    "entity": "EnchantedPermanent",
+                    "filter": "Human"
                 }
             }
         ],
@@ -5546,7 +5549,7 @@
                                         {
                                             "type": "Compare",
                                             "left": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "TriggeringPlayer",
                                                 "zone": "Hand"
                                             },
@@ -6738,7 +6741,7 @@
                 "powerBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -6747,7 +6750,7 @@
                 "toughnessBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -8061,8 +8064,9 @@
                     "keyword": "FIRST_STRIKE"
                 },
                 "condition": {
-                    "type": "EnchantedCreatureHasSubtype",
-                    "subtype": "Human"
+                    "type": "EntityMatches",
+                    "entity": "EnchantedPermanent",
+                    "filter": "Human"
                 }
             }
         ],
@@ -10416,7 +10420,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t0"
             }
@@ -11664,32 +11676,6 @@
                                 "body": {
                                     "type": "GrantKeyword",
                                     "keyword": "HASTE",
-                                    "target": "IterationEntity"
-                                }
-                            }
-                        },
-                        {
-                            "type": "Gated",
-                            "gate": {
-                                "type": "Gate.WhenCondition",
-                                "condition": {
-                                    "type": "Exists",
-                                    "player": "You",
-                                    "zone": "Battlefield",
-                                    "filter": "creature kw:hexproof"
-                                }
-                            },
-                            "then": {
-                                "type": "ForEach",
-                                "space": {
-                                    "type": "IterationSpace.Group",
-                                    "filter": {
-                                        "baseFilter": "creature ctrl:you"
-                                    }
-                                },
-                                "body": {
-                                    "type": "GrantKeyword",
-                                    "keyword": "HEXPROOF",
                                     "target": "IterationEntity"
                                 }
                             }
@@ -13050,18 +13036,7 @@
                 "id": "Prized Amalgam:2",
                 "trigger": {
                     "type": "ZoneChangeEvent",
-                    "filter": {
-                        "cardPredicates": [
-                            "IsCreature"
-                        ],
-                        "controllerPredicate": {
-                            "type": "ControllerAnd",
-                            "predicates": [
-                                "ControlledByYou",
-                                "OwnedByYou"
-                            ]
-                        }
-                    },
+                    "filter": "creature",
                     "to": "Battlefield"
                 },
                 "binding": "ANY",
@@ -13081,7 +13056,9 @@
                 ],
                 "interveningIf": {
                     "type": "TriggeringEntityWasCast",
-                    "zone": "Graveyard"
+                    "zone": "Graveyard",
+                    "caster": "You",
+                    "zoneOwner": "You"
                 },
                 "descriptionOverride": "Whenever a creature enters, if it entered from your graveyard or you cast it from your graveyard, return this card from your graveyard to the battlefield tapped at the beginning of the next end step."
             }
@@ -13246,7 +13223,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -13638,7 +13623,7 @@
         "spellEffect": {
             "type": "CreateToken",
             "count": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Graveyard",
                 "filter": "instant|sorcery"
@@ -13905,7 +13890,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Hand"
             }
@@ -13913,7 +13898,7 @@
         "toughness": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Hand"
             }
@@ -13965,7 +13950,7 @@
             "power": {
                 "type": "Dynamic",
                 "source": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "Each",
                     "zone": "Hand"
                 }
@@ -13973,7 +13958,7 @@
             "toughness": {
                 "type": "Dynamic",
                 "source": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "Each",
                     "zone": "Hand"
                 }
@@ -16863,14 +16848,16 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            "IsCreature",
-                                            {
-                                                "type": "NotSubtype",
-                                                "subtype": "Horror"
-                                            }
-                                        ]
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                "IsCreature",
+                                                {
+                                                    "type": "NotSubtype",
+                                                    "subtype": "Horror"
+                                                }
+                                            ]
+                                        }
                                     }
                                 },
                                 "storeAs": "returnAllToHand_gathered"
@@ -19367,7 +19354,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },

@@ -1,13 +1,16 @@
 package com.wingedsheep.engine.mechanics.combat
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
+import com.wingedsheep.sdk.scripting.filters.unified.Scope
+import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
-import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
+import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.engine.mechanics.layers.SerializableModification
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.ManaSymbol
 import com.wingedsheep.sdk.model.EntityId
@@ -15,7 +18,6 @@ import com.wingedsheep.sdk.scripting.AttackTax
 import com.wingedsheep.sdk.scripting.BlockTax
 import com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent
 import com.wingedsheep.sdk.scripting.CantAttackOrBlockUnlessPay
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * What a proposed attack or block costs in generic mana before it may be declared — Ghostly Prison,
@@ -44,8 +46,8 @@ object CombatTaxes {
      * [AttackTax] is a per-defender restriction: only permanents controlled by the player being
      * attacked tax, and only for the attackers aimed at them — at that player, or at a planeswalker
      * they control when the tax says "or planeswalkers you control" ([AttackTax.coversPlaneswalkers]).
-     * An attack on a battle is taxed by nobody: no printed tax names battles, and the battle's
-     * controller (who may be the attacker, for a Siege) is certainly not the one taxing it.
+     * A tax covering all defenders instead charges for each attacking creature once, including
+     * those attacking battles.
      */
     fun attackTax(
         state: GameState,
@@ -53,8 +55,29 @@ object CombatTaxes {
         attackers: Map<EntityId, EntityId>,
         projected: ProjectedState,
         predicateEvaluator: PredicateEvaluator
-    ): ManaCost {
-        if (attackers.isEmpty()) return ManaCost.ZERO
+    ): ManaCost = attackCosts(state, cardRegistry, attackers, projected, predicateEvaluator).mana
+
+    data class AttackCosts(
+        val mana: ManaCost,
+        val life: Map<EntityId, Int>,
+        val taxed: Boolean = false,
+        val requiresTapping: Boolean = false,
+    ) {
+        // A player may decline a cost of {0} even to satisfy an attack requirement (CR 508.1d).
+        fun isEmpty(): Boolean = !taxed && mana.isEmpty() && life.isEmpty() && !requiresTapping
+    }
+
+    /** Mana and life charged for the same declaration, by defender and protected planeswalker. */
+    fun attackCosts(
+        state: GameState,
+        cardRegistry: CardRegistry,
+        attackers: Map<EntityId, EntityId>,
+        projected: ProjectedState,
+        predicateEvaluator: PredicateEvaluator
+    ): AttackCosts {
+        if (attackers.isEmpty()) return AttackCosts(ManaCost.ZERO, emptyMap())
+        val life = mutableMapOf<EntityId, Int>()
+        var taxed = false
         // Per taxing player: attackers aimed at them directly, and attackers aimed at a planeswalker
         // they control. Battles fall in neither bucket.
         val attackersAtPlayer = mutableMapOf<EntityId, Int>()
@@ -70,28 +93,45 @@ object CombatTaxes {
 
         // One tax ability held on behalf of [you], the player it protects, with [holder] as its source.
         fun taxFrom(ability: AttackTax, holder: EntityId, you: EntityId): ManaCost {
-            val attackerCount = (attackersAtPlayer[you] ?: 0) +
-                if (ability.coversPlaneswalkers) attackersAtPlaneswalkers[you] ?: 0 else 0
+            val attackerCount = if (ability.coversAllDefenders) attackers.size else
+                (if (ability.coversPlayer) attackersAtPlayer[you] ?: 0 else 0) +
+                    (if (ability.coversPlaneswalkers) attackersAtPlaneswalkers[you] ?: 0 else 0)
             if (attackerCount == 0) return ManaCost.ZERO
+            fun appliesTo(defender: EntityId) = ability.coversAllDefenders || (ability.coversPlayer && defender == you) ||
+                (ability.coversPlaneswalkers && projected.isPlaneswalker(defender) && projected.getController(defender) == you)
             val ctx = EffectContext(sourceId = holder, controllerId = you)
             // Gate on the source's state (e.g. Archangel of Tithes — only while untapped).
             val condition = ability.condition
             if (condition != null && !predicateEvaluator.conditions.evaluate(state, condition, ctx)) return ManaCost.ZERO
-            val taxPerAttacker =
-                maxOf(0, predicateEvaluator.amounts.evaluate(state, ability.amountPerAttacker, ctx, projected))
-            return genericCost(taxPerAttacker * attackerCount) + ability.manaPerAttacker * attackerCount
+            taxed = true
+            if (ability.lifePerAttacker > 0) {
+                for ((attacker, defender) in attackers) {
+                    if (!appliesTo(defender)) continue
+                    val payer = projected.getController(attacker) ?: continue
+                    life[payer] = (life[payer] ?: 0) + ability.lifePerAttacker
+                }
+            }
+            // A variable price can read the particular attacker (e.g. its counters).
+            val amount = ability.amountPerAttacker
+            val generic = if (amount is com.wingedsheep.sdk.scripting.values.DynamicAmount.Fixed) {
+                maxOf(0, predicateEvaluator.amounts.evaluate(state, amount, ctx, projected)) * attackerCount
+            } else attackers.entries.sumOf { (attacker, defender) ->
+                if (!appliesTo(defender)) return@sumOf 0
+                val binding = com.wingedsheep.engine.handlers.CapturedObjectBinding(attacker, state.objectRef(attacker))
+                val bound = ctx.copy(objectReferences = ctx.objectReferences.copy(iteration = binding))
+                maxOf(0, predicateEvaluator.amounts.evaluate(state, amount, bound, projected))
+            }
+            return genericCost(generic) + ability.manaPerAttacker * attackerCount
         }
 
         var totalTax = ManaCost.ZERO
-        for (defenderId in attackersAtPlayer.keys + attackersAtPlaneswalkers.keys) {
-            val defenderPermanents = projected.getBattlefieldControlledBy(defenderId)
-            for (entityId in defenderPermanents) {
-                val container = state.getEntity(entityId) ?: continue
-                val cardDef = container.faceUpCardDefinition(cardRegistry) ?: continue
-                for (ability in cardDef.staticAbilities) {
-                    if (ability !is AttackTax) continue
-                    totalTax += taxFrom(ability, entityId, defenderId)
-                }
+        // A tax covering all defenders can also be held by someone who isn't being attacked.
+        for (entityId in state.getBattlefield()) {
+            val cardDef = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
+            for (ability in cardDef.staticAbilities.withTextChangesOf(state, entityId)) {
+                if (ability !is AttackTax) continue
+                val controller = projected.getController(entityId) ?: continue
+                totalTax += taxFrom(ability, entityId, controller)
             }
         }
 
@@ -101,7 +141,7 @@ object CombatTaxes {
         // defending player taxes exactly like a printed one on a permanent they control, and keeps
         // taxing after the Saga that granted it is gone. A grant held by a permanent taxes for that
         // permanent's controller while it stays on the battlefield.
-        for (grant in state.grantedStaticAbilities) {
+        for (grant in projected.liveStaticGrants) {
             val ability = grant.ability as? AttackTax ?: continue
             val holder = grant.entityId
             val you = when {
@@ -109,51 +149,122 @@ object CombatTaxes {
                 holder in state.getBattlefield() -> projected.getController(holder) ?: continue
                 else -> continue
             }
-            if (!GrantDurationGate.holds(state, holder, grant.sourceId, grant.duration)) continue
             totalTax += taxFrom(ability, holder, you)
         }
 
-        return totalTax + genericCost(
+        return AttackCosts(totalTax + genericCost(
             perCreatureTax(state, attackers.keys, projected) +
                 selfTax(state, cardRegistry, attackers.keys, projected, taxingBlockers = false, predicateEvaluator = predicateEvaluator)
-        )
+        ), life, taxed, CombatTapCosts.requirements(state, cardRegistry, predicateEvaluator, attackers.keys).isNotEmpty())
     }
 
     /**
-     * The generic-mana tax owed for declaring [blockerIds] as blockers, without paying it.
-     *
-     * Unlike [AttackTax], [BlockTax] is a global restriction: every permanent on the battlefield
-     * with one (whose optional condition holds, e.g. "as long as this creature is attacking") taxes
-     * each declared blocker by its per-blocker amount. Multiple sources stack.
+     * The [BlockTax]es in force, each with the player it taxes for. Unlike [AttackTax], one is a
+     * global restriction: any permanent's applies while its condition holds (e.g. "as long as this
+     * creature is attacking"). Read once and priced against as many declarations as needed.
+     */
+    class BlockTaxes internal constructor(
+        private val state: GameState,
+        private val projected: ProjectedState,
+        private val predicateEvaluator: PredicateEvaluator,
+        private val active: List<Active>
+    ) {
+        internal class Active(val tax: BlockTax, val context: EffectContext, val mana: Int)
+
+        fun isEmpty(): Boolean = active.isEmpty()
+
+        /** Even a cost of {0} may be declined (CR 118.5, 509.1c). */
+        fun appliesTo(blockers: Map<EntityId, List<EntityId>>): Boolean =
+            active.any { chargedCount(it, blockers) > 0 }
+
+        /** Generic mana owed for [blockers] (blocker → the attackers it blocks), all one player's. */
+        fun mana(blockers: Map<EntityId, List<EntityId>>): Int =
+            active.sumOf { it.mana * chargedCount(it, blockers) }
+
+        /** Life each player owes for their part of [blockers]; players who owe none are absent. */
+        fun life(blockers: Map<EntityId, List<EntityId>>): Map<EntityId, Int> {
+            val charging = active.filter { it.tax.lifePerBlocker > 0 }
+            if (charging.isEmpty() || blockers.isEmpty()) return emptyMap()
+            val byPlayer = blockers.entries.groupBy { projected.getController(it.key) }
+            return buildMap {
+                for ((player, entries) in byPlayer) {
+                    if (player == null) continue
+                    val own = entries.associate { it.key to it.value }
+                    val owed = charging.sumOf { it.tax.lifePerBlocker * chargedCount(it, own) }
+                    if (owed > 0) put(player, owed)
+                }
+            }
+        }
+
+        // CR 509.1 — each blocking creature counts once, however many attackers it is assigned to.
+        private fun chargedCount(active: Active, blockers: Map<EntityId, List<EntityId>>): Int {
+            val attackers = active.tax.attackers ?: return blockers.size
+            if (attackers.scope == Scope.AttachedTo) {
+                // Only creatures assigned to block this particular attacker pay its Aura's tax.
+                val host = active.context.sourceId?.let { state.getEntity(it)?.get<AttachedToComponent>()?.targetId }
+                    ?: return 0
+                return blockers.values.count { host in it }
+            }
+            val context = PredicateContext.fromEffectContext(active.context)
+            return if (blockers.values.any { blocked ->
+                blocked.any { predicateEvaluator.matches(state, projected, it, attackers.baseFilter, context) }
+            }) blockers.size else 0
+        }
+    }
+
+    fun blockTaxes(
+        state: GameState,
+        cardRegistry: CardRegistry,
+        projected: ProjectedState,
+        predicateEvaluator: PredicateEvaluator
+    ): BlockTaxes = BlockTaxes(state, projected, predicateEvaluator, buildList {
+        // A resolving ability can impose a turn-wide tax even if its source is gone.
+        for (grant in state.grantedStaticAbilities) {
+            val tax = grant.ability as? BlockTax ?: continue
+            if (grant.entityId !in state.turnOrder) continue
+            val context = EffectContext(sourceId = grant.sourceId, controllerId = grant.entityId)
+            if (tax.condition?.let { !predicateEvaluator.conditions.evaluate(state, it, context) } == true) continue
+            add(BlockTaxes.Active(tax, context,
+                predicateEvaluator.amounts.evaluate(state, tax.amountPerBlocker, context, projected).coerceAtLeast(0)))
+        }
+        for (entityId in projected.staticAbilityHolders(state, cardRegistry)) {
+            val cardDef = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
+            for (ability in cardDef.staticAbilities.withTextChangesOf(state, entityId)) {
+                if (ability !is BlockTax || projected.hasLostAllAbilities(entityId)) continue
+                val controllerId = projected.getController(entityId) ?: continue
+                val context = EffectContext(sourceId = entityId, controllerId = controllerId)
+                if (ability.condition?.let { !predicateEvaluator.conditions.evaluate(state, it, context) } == true) continue
+                add(BlockTaxes.Active(ability, context,
+                    maxOf(0, predicateEvaluator.amounts.evaluate(state, ability.amountPerBlocker, context, projected))))
+            }
+        }
+    })
+
+    /**
+     * The generic-mana tax one player owes for declaring [blockers] (blocker → the attackers it
+     * blocks), without paying it: every [BlockTax] that applies, plus the blockers' own.
      */
     fun blockTax(
         state: GameState,
         cardRegistry: CardRegistry,
-        blockerIds: Set<EntityId>,
+        blockers: Map<EntityId, List<EntityId>>,
         projected: ProjectedState,
-        predicateEvaluator: PredicateEvaluator
+        predicateEvaluator: PredicateEvaluator,
+        taxes: BlockTaxes = blockTaxes(state, cardRegistry, projected, predicateEvaluator)
     ): Int {
-        if (blockerIds.isEmpty()) return 0
-        var totalTax = 0
-        for (entityId in state.getBattlefield()) {
-            val container = state.getEntity(entityId) ?: continue
-            val cardDef = container.faceUpCardDefinition(cardRegistry) ?: continue
-            for (ability in cardDef.staticAbilities) {
-                if (ability !is BlockTax) continue
-                val controllerId = projected.getController(entityId) ?: continue
-                val ctx = EffectContext(sourceId = entityId, controllerId = controllerId)
-                val condition = ability.condition
-                if (condition != null && !predicateEvaluator.conditions.evaluate(state, condition, ctx)) {
-                    continue
-                }
-                val taxPerBlocker =
-                    maxOf(0, predicateEvaluator.amounts.evaluate(state, ability.amountPerBlocker, ctx, projected))
-                totalTax += taxPerBlocker * blockerIds.size
-            }
-        }
-        return totalTax + perCreatureTax(state, blockerIds, projected) +
-            selfTax(state, cardRegistry, blockerIds, projected, taxingBlockers = true, predicateEvaluator = predicateEvaluator)
+        if (blockers.isEmpty()) return 0
+        return taxes.mana(blockers) + perCreatureTax(state, blockers.keys, projected) +
+            selfTax(state, cardRegistry, blockers.keys, projected, taxingBlockers = true, predicateEvaluator = predicateEvaluator, blockers = blockers)
     }
+
+    /** The life each player owes for their part of [blockers] ([BlockTax.lifePerBlocker]). */
+    fun blockLifePayments(
+        state: GameState,
+        cardRegistry: CardRegistry,
+        blockers: Map<EntityId, List<EntityId>>,
+        predicateEvaluator: PredicateEvaluator
+    ): Map<EntityId, Int> = if (blockers.isEmpty()) emptyMap() else
+        blockTaxes(state, cardRegistry, state.projectedState, predicateEvaluator).life(blockers)
 
     /**
      * Tax a creature charges for *itself* — [CantAttackOrBlockUnlessPay], Myr Prototype's "can't
@@ -173,7 +284,8 @@ object CombatTaxes {
         creatureIds: Set<EntityId>,
         projected: ProjectedState,
         taxingBlockers: Boolean,
-        predicateEvaluator: PredicateEvaluator
+        predicateEvaluator: PredicateEvaluator,
+        blockers: Map<EntityId, List<EntityId>> = emptyMap()
     ): Int {
         var totalTax = 0
         for (creatureId in creatureIds) {
@@ -185,25 +297,27 @@ object CombatTaxes {
             // attachments (rather than scanning the battlefield) is what keeps this whole tax
             // monotone in the declared set: the charge still depends only on the creature being
             // declared, so dropping a creature drops exactly its own charge.
-            val ownStatics = container.get<CardComponent>()
-                ?.let { cardRegistry.getCard(it.cardDefinitionId) }
-                ?.staticAbilities
-                .orEmpty()
-            val attachedStatics = container.get<AttachmentsComponent>()?.attachedIds.orEmpty()
-                .flatMap { attachmentId ->
-                    state.getEntity(attachmentId)
-                        ?.get<CardComponent>()
-                        ?.let { cardRegistry.getCard(it.cardDefinitionId) }
-                        ?.staticAbilities
-                        .orEmpty()
+            val sources = listOf(creatureId) + container.get<AttachmentsComponent>()?.attachedIds.orEmpty()
+            for (sourceId in sources) {
+                val abilities = state.functioningCardDefinition(sourceId, cardRegistry)?.staticAbilities.orEmpty()
+                    .withTextChangesOf(state, sourceId)
+                for (ability in abilities) {
+                    if (ability !is CantAttackOrBlockUnlessPay || ability.tapUndeclared != null) continue
+                    // "Can't attack unless …" (Brainwash) charges nothing to block.
+                    if (taxingBlockers && !ability.appliesToBlocking) continue
+                    if (!taxingBlockers && !ability.appliesToAttacking) continue
+                    val filter = ability.blockedAttackers
+                    if (taxingBlockers && filter != null) {
+                        val ctx = PredicateContext(controllerId = controllerId, sourceId = creatureId)
+                        if (blockers[creatureId].orEmpty().none {
+                                predicateEvaluator.matches(state, projected, it, filter, ctx)
+                            }) continue
+                    }
+                    // "Your hand" belongs to the tax source's controller, even on an opponent's creature.
+                    val sourceController = projected.getController(sourceId) ?: continue
+                    val sourceContext = EffectContext(sourceId = sourceId, controllerId = sourceController)
+                    totalTax += maxOf(0, predicateEvaluator.amounts.evaluate(state, ability.amount, sourceContext, projected))
                 }
-
-            for (ability in ownStatics + attachedStatics) {
-                if (ability !is CantAttackOrBlockUnlessPay) continue
-                // "Can't attack unless …" (Brainwash) charges nothing to block.
-                if (taxingBlockers && !ability.appliesToBlocking) continue
-                val ctx = EffectContext(sourceId = creatureId, controllerId = controllerId)
-                totalTax += maxOf(0, predicateEvaluator.amounts.evaluate(state, ability.amount, ctx, projected))
             }
         }
         return totalTax

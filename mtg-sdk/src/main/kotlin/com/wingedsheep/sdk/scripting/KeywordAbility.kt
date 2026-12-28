@@ -9,6 +9,7 @@ import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.costs.CostAtom
 import com.wingedsheep.sdk.scripting.costs.PayCost
 import com.wingedsheep.sdk.scripting.effects.WardCost
+import com.wingedsheep.sdk.scripting.text.replaceWords
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.dsl.Effects
@@ -25,6 +26,16 @@ import com.wingedsheep.sdk.dsl.impending
 import com.wingedsheep.sdk.dsl.mobilize
 import com.wingedsheep.sdk.dsl.sneak
 import com.wingedsheep.sdk.dsl.webSlinging
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
+import com.wingedsheep.sdk.scripting.text.TextReplacer
+
+/** How mana may be spent on an optional cost's {X}, independently of the rest of the spell. */
+@Serializable
+enum class XManaPayment {
+    GENERIC,
+    /** Spend only colored mana, at most one of each color. */
+    DISTINCT_COLORS
+}
 
 /**
  * Represents a keyword ability, which may be simple (Flying) or parameterized (Ward {2}).
@@ -44,7 +55,7 @@ import com.wingedsheep.sdk.dsl.webSlinging
  * ```
  */
 @Serializable
-sealed interface KeywordAbility {
+sealed interface KeywordAbility : TextReplaceable<KeywordAbility> {
     val description: String
 
     /**
@@ -62,6 +73,10 @@ sealed interface KeywordAbility {
     @Serializable
     data class Simple(override val keyword: Keyword) : KeywordAbility {
         override val description: String = keyword.displayName
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val new = keyword.replaceWords(replacer)
+            return if (new == keyword) this else Simple(new)
+        }
     }
 
     // =========================================================================
@@ -91,6 +106,7 @@ sealed interface KeywordAbility {
             is WardCost.Life -> "Ward—Pay ${cost.amount} life"
             is WardCost.DynamicLife -> "Ward—Pay life equal to ${cost.amount.description}"
             is WardCost.Discard -> "Ward—Discard ${cost.description}"
+            is WardCost.Blight -> "Ward—${cost.description}"
             is WardCost.Sacrifice -> "Ward—Sacrifice ${cost.description}"
             // Capitalized: "Collect evidence N" is a keyword action, and the printed line reads
             // "Ward—Collect evidence 4."
@@ -100,6 +116,11 @@ sealed interface KeywordAbility {
             // (see WardCost.clause) rather than a prefix this branch supplies.
             is WardCost.Choice -> "Ward—${cost.clause.replaceFirstChar { it.uppercase() }}"
             is WardCost.Composite -> "Ward—${cost.description}"
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newCost = cost.applyTextReplacement(replacer)
+            return if (newCost !== cost) copy(cost = newCost) else this
         }
     }
 
@@ -116,6 +137,7 @@ sealed interface KeywordAbility {
      * - `Protection(ProtectionScope.Subtype("Goblin"))`             — "Protection from Goblins"
      * - `Protection(ProtectionScope.Everything)`                    — "Protection from everything"
      * - `Protection(ProtectionScope.EachOpponent)`                  — "Protection from each opponent" (Rule 702.16e)
+     * - `Protection(ProtectionScope.ManaValue(GTE, 3))`           — "Protection from mana value 3 or greater" (Mistmeadow Skulk)
      * - `Protection(ProtectionScope.Spells)` + `Protection(ProtectionScope.PermanentsCastThisTurn)`
      *   — "Protection from spells and from permanents that were cast this turn" (Emrakul, the World Anew)
      */
@@ -123,19 +145,17 @@ sealed interface KeywordAbility {
     @Serializable
     data class Protection(val scope: ProtectionScope) : KeywordAbility {
         init {
-            // Monocolored exists for hexproof (CR 105.2a); protection from monocolored has no
-            // engine reading, so it fails here rather than printing text nothing enforces.
-            require(scope != ProtectionScope.Monocolored) { "Protection from monocolored is not supported" }
+            // The complement of a color exists for hexproof and "can't be the target of"; protection from
+            // it has no engine reading, so it fails here rather than printing text nothing enforces.
+            require(scope !is ProtectionScope.NonColor) { "Protection from everything but a color is not supported" }
             // A chosen card type is read off the permanent that grants it — a static grant, not a
             // printed keyword (GrantProtectionFromToGroup / GrantProtectionToController).
             require(scope !is ProtectionScope.ChosenCardType) { "Protection from the chosen card type is a granted static" }
             require(scope !is ProtectionScope.ChosenSubtype) { "Protection from the chosen subtype is a granted static" }
             require(scope !is ProtectionScope.ChosenCardName) { "Protection from the chosen card name is a granted static" }
-            // "Each mana value other than the chosen number" (Haktos) hangs off a choice too.
-            require(scope !is ProtectionScope.ManaValueOtherThan) { "Protection from each mana value other than N is a granted static" }
             // "From creatures your opponents control" (Crypsis) is granted, never printed.
-            require(scope !is ProtectionScope.CardType || scope.controller == null) {
-                "Protection from a card type scoped by controller is a granted quality"
+            require(scope !is ProtectionScope.CardType || (scope.controller == null && !scope.spellsOnly)) {
+                "Protection from a card type scoped by controller or to spells is a granted quality"
             }
         }
 
@@ -165,16 +185,20 @@ sealed interface KeywordAbility {
             is ProtectionScope.ActivatedAbilities -> "Protection from activated abilities"
             is ProtectionScope.TriggeredAbilities -> "Protection from triggered abilities"
             is ProtectionScope.ManaValueParity -> "Protection from each ${scope.parity.displayName} mana value"
-            is ProtectionScope.ManaValueOtherThan -> "Protection from each mana value other than ${scope.value}"
+            is ProtectionScope.WithCounter -> "Protection from ${scope.describe()}"
+            is ProtectionScope.ManaValue -> "Protection from ${scope.describe()}"
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newScope = scope.applyTextReplacement(replacer)
+            return if (newScope !== scope) copy(scope = newScope) else this
         }
     }
 
     /**
-     * Hexproof from a quality. Parameterized by [ProtectionScope]; `ProtectionScope.Color`,
-     * `ProtectionScope.Colors`, `ProtectionScope.NonColor`, `ProtectionScope.CardType` and the
-     * source-kind scopes (`Spells`, `PermanentsCastThisTurn`, `RingBearers`, `ActivatedAbilities`,
-     * `TriggeredAbilities`) are engine-supported (the remaining scopes format the oracle text but
-     * have no rules-engine wiring yet).
+     * Hexproof from a quality. Parameterized by [ProtectionScope], and like the granted form accepts
+     * only the scopes the engine enforces ([GrantHexproofFromToGroup.isSupported]); the rest are
+     * rejected rather than printing text nothing enforces.
      *
      * Examples:
      * - `Hexproof(ProtectionScope.Color(Color.WHITE))`    — "Hexproof from white" (Knight of Malice)
@@ -188,10 +212,7 @@ sealed interface KeywordAbility {
     @Serializable
     data class Hexproof(val scope: ProtectionScope) : KeywordAbility {
         init {
-            require(scope !is ProtectionScope.ChosenCardType) { "Hexproof from the chosen card type is not supported" }
-            require(scope !is ProtectionScope.ChosenSubtype) { "Hexproof from the chosen subtype is not supported" }
-            require(scope !is ProtectionScope.ChosenCardName) { "Hexproof from the chosen card name is not supported" }
-            require(scope !is ProtectionScope.ManaValueOtherThan) { "Hexproof from each mana value other than N is not supported" }
+            require(GrantHexproofFromToGroup.isSupported(scope)) { "Hexproof from $scope is not supported" }
         }
 
         override val description: String = when (scope) {
@@ -216,7 +237,13 @@ sealed interface KeywordAbility {
             is ProtectionScope.ActivatedAbilities -> "Hexproof from activated abilities"
             is ProtectionScope.TriggeredAbilities -> "Hexproof from triggered abilities"
             is ProtectionScope.ManaValueParity -> "Hexproof from each ${scope.parity.displayName} mana value"
-            is ProtectionScope.ManaValueOtherThan -> "Hexproof from each mana value other than ${scope.value}"
+            is ProtectionScope.WithCounter -> "Hexproof from ${scope.describe()}"
+            is ProtectionScope.ManaValue -> "Hexproof from ${scope.describe()}"
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newScope = scope.applyTextReplacement(replacer)
+            return if (newScope !== scope) copy(scope = newScope) else this
         }
     }
 
@@ -282,6 +309,11 @@ sealed interface KeywordAbility {
                 else -> "creatures named $name"
             }
 
+        override fun applyTextReplacement(replacer: TextReplacer): BandsWithOther {
+            val newSubtype = subtype?.let(replacer::replaceSubtype)
+            return if (newSubtype != subtype) copy(subtype = newSubtype) else this
+        }
+
         companion object {
             /**
              * The family name. `RemoveKeyword` with it strips every "bands with other" ability
@@ -332,17 +364,27 @@ sealed interface KeywordAbility {
      * meaningful for Crew ("Crew 1. Activate only once each turn." — Luxurious Locomotive). It
      * defaults to false and, with `encodeDefaults = false`, is omitted from the compiled JSON so
      * existing numeric-keyword cards are unaffected.
+     *
+     * [amount] is an N the rules work out instead: "bushido X, where X is the number of attacking
+     * creatures" (Fumiko the Lowblood). [n] is then unused. The engine reads it for bushido, both
+     * for the trigger (as it resolves) and for `EntityNumericProperty.KeywordValue` (Takeno).
      */
     @SerialName("Numeric")
     @Serializable
     data class Numeric(
         override val keyword: Keyword,
         val n: Int,
-        val onceEachTurn: Boolean = false
+        val onceEachTurn: Boolean = false,
+        val amount: DynamicAmount? = null
     ) : KeywordAbility {
         override val description: String = buildString {
-            append("${keyword.displayName} $n")
+            append(if (amount == null) "${keyword.displayName} $n" else "${keyword.displayName} X, where X is ${amount.description}")
             if (onceEachTurn) append(". Activate only once each turn.")
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): Numeric {
+            val newAmount = amount?.applyTextReplacement(replacer)
+            return if (newAmount !== amount) copy(amount = newAmount) else this
         }
     }
 
@@ -394,6 +436,11 @@ sealed interface KeywordAbility {
     data class AffinityForSubtype(val forSubtype: Subtype) : KeywordAbility {
         override val keyword: Keyword = Keyword.AFFINITY
         override val description: String = "Affinity for ${forSubtype.value}s"
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newForSubtype = replacer.replaceSubtype(forSubtype)
+            return if (newForSubtype != forSubtype) copy(forSubtype = newForSubtype) else this
+        }
     }
 
     // =========================================================================
@@ -409,6 +456,14 @@ sealed interface KeywordAbility {
      * - `Cycling(cost = "{2}")`                                                           — "Cycling {2}"
      * - `Cycling(cost = "{2}", searchFilter = Forest, displayPrefix = "Forestcycling")`   — "Forestcycling {2}"
      * - `Cycling(cost = "{1}{U}", searchFilter = BasicLand, displayPrefix = "Basic landcycling")` — "Basic landcycling {1}{U}"
+     * - `Cycling(nonManaCost = PayLife(2))`                                               — "Cycling—Pay 2 life"
+     *
+     * The activation cost is [cost] plus [nonManaCost] (CR 702.29a: "[Cost], Discard this card:
+     * Draw a card"). The mana half stays separate so cost increases, reductions and `{X}` read one
+     * [ManaCost] whatever else is paid; a card that cycles for no mana leaves it at {0}.
+     *
+     * @property nonManaCost A life payment (Street Wraith) or a sacrifice (Edge of Autumn) — the two
+     *   non-mana cycling costs the engine pays. Plain cycling only: no printed typecycling has one.
      *
      * Prefer the [typecycling] / [basicLandcycling] companion factories when constructing
      * typed variants — they hide the filter wiring.
@@ -416,11 +471,35 @@ sealed interface KeywordAbility {
     @SerialName("Cycling")
     @Serializable
     data class Cycling(
-        val cost: ManaCost,
+        val cost: ManaCost = ManaCost.ZERO,
         val searchFilter: GameObjectFilter? = null,
-        val displayPrefix: String = "Cycling"
+        val displayPrefix: String = "Cycling",
+        val nonManaCost: CostAtom? = null
     ) : KeywordAbility {
-        override val description: String = "$displayPrefix $cost"
+        init {
+            require(nonManaCost == null || nonManaCost is CostAtom.PayLife || nonManaCost is CostAtom.Sacrifice) {
+                "A non-mana cycling cost is a life payment or a sacrifice; got ${nonManaCost?.description}"
+            }
+            require(nonManaCost == null || searchFilter == null) {
+                "Typecycling with a non-mana cost isn't supported"
+            }
+            require(searchFilter == null || !cost.hasX) { "Typecycling with an {X} cost isn't supported" }
+        }
+
+        override val description: String = when {
+            nonManaCost == null -> "$displayPrefix $cost"
+            else -> {
+                val clause = nonManaCost.description.replaceFirstChar { it.uppercase() }
+                if (cost.isEmpty()) "$displayPrefix—$clause" else "$displayPrefix—$cost, $clause"
+            }
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newSearchFilter = searchFilter?.applyTextReplacement(replacer)
+            val newNonManaCost = nonManaCost?.applyTextReplacement(replacer)
+            return if (newSearchFilter !== searchFilter || newNonManaCost !== nonManaCost)
+                copy(searchFilter = newSearchFilter, nonManaCost = newNonManaCost) else this
+        }
     }
 
     // =========================================================================
@@ -510,9 +589,13 @@ sealed interface KeywordAbility {
          * kicked cast starts there, and a kicked cast announcing less is rejected. It constrains
          * only casts that pay this cost; an unkicked cast has no X to choose.
          */
-        val minimumXValue: Int = 0
+        val minimumXValue: Int = 0,
+        val xPayment: XManaPayment = XManaPayment.GENERIC
     ) : KeywordAbility {
         init {
+            require(xPayment == XManaPayment.GENERIC || manaCost?.hasX == true) {
+                "A spending restriction on X needs an {X} in the optional cost"
+            }
             require(minimumXValue == 0 || manaCost?.hasX == true) {
                 "A minimum X needs an {X} in the optional cost's mana half; got ${manaCost ?: "no mana cost"}"
             }
@@ -521,7 +604,7 @@ sealed interface KeywordAbility {
             }
             require(!multi || additionalCost == null || additionalCostPaid(2) != null) {
                 "A repeatable optional cost's non-mana half must be an amount that scales " +
-                    "(pay life, pay player counters, discard, exile); got ${additionalCost?.description}"
+                    "(pay life, pay player counters, discard, tap permanents, exile); got ${additionalCost?.description}"
             }
         }
 
@@ -566,6 +649,7 @@ sealed interface KeywordAbility {
                     AdditionalCost.Atom(atom.copy(amount = DynamicAmount.Fixed(it.amount * times)))
                 }
                 is CostAtom.Discard -> AdditionalCost.Atom(atom.copy(count = atom.count * times))
+                is CostAtom.TapPermanents -> AdditionalCost.Atom(atom.copy(count = atom.count * times))
                 is CostAtom.ExileFrom -> if (atom.singleZone) null
                     else AdditionalCost.Atom(atom.copy(count = atom.count * times))
                 else -> null
@@ -594,6 +678,9 @@ sealed interface KeywordAbility {
             // label to hang a "Prefix—cost" shape on: the cards print the additional cost in full
             // (CR 701.59, "As an additional cost to cast this spell, you may collect evidence 6").
             // The unnamed "you may <cost>" additional cost has no keyword either, and prints the same way.
+            declaredSlot == ChoiceSlot.ADDITIONAL_COST_PAID && manaCost != null && additionalCost == null ->
+                "As an additional cost to cast this spell, you may pay $manaCost" +
+                    if (multi) " any number of times." else "."
             declaredSlot == ChoiceSlot.EVIDENCE_COLLECTED || declaredSlot == ChoiceSlot.ADDITIONAL_COST_PAID ->
                 "As an additional cost to cast this spell, you may " +
                     "${additionalCost?.description?.replaceFirstChar { it.lowercase() }}."
@@ -605,6 +692,11 @@ sealed interface KeywordAbility {
             manaCost != null && additionalCost != null -> "$displayPrefix—$manaCost, ${additionalCost.description}"
             additionalCost != null -> "$displayPrefix—${additionalCost.description}"
             else -> "$displayPrefix $manaCost"
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+            return if (newAdditionalCost !== additionalCost) copy(additionalCost = newAdditionalCost) else this
         }
     }
 
@@ -629,6 +721,13 @@ sealed interface KeywordAbility {
         constructor(cost: ManaCost) : this(PayCost.Atom(CostAtom.Mana(cost)))
 
         override val description: String = "Morph ${morphCost.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newMorphCost = morphCost.applyTextReplacement(replacer)
+            val newFaceUpEffect = faceUpEffect?.applyTextReplacement(replacer)
+            return if (newMorphCost !== morphCost || newFaceUpEffect !== faceUpEffect)
+                copy(morphCost = newMorphCost, faceUpEffect = newFaceUpEffect) else this
+        }
     }
 
     // =========================================================================
@@ -677,6 +776,16 @@ sealed interface KeywordAbility {
         constructor(cost: ManaCost) : this(PayCost.Atom(CostAtom.Mana(cost)))
 
         override val description: String = "Disguise ${disguiseCost.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newDisguiseCost = disguiseCost.applyTextReplacement(replacer)
+            val newFaceUpEffect = faceUpEffect?.applyTextReplacement(replacer)
+            val newCostReduction = costReduction?.applyTextReplacement(replacer)
+            return if (newDisguiseCost !== disguiseCost || newFaceUpEffect !== faceUpEffect ||
+                newCostReduction !== costReduction)
+                copy(disguiseCost = newDisguiseCost, faceUpEffect = newFaceUpEffect,
+                    costReduction = newCostReduction) else this
+        }
     }
 
     // =========================================================================
@@ -716,6 +825,13 @@ sealed interface KeywordAbility {
         override val description: String =
             if (additionalCost == null) "Flashback $cost"
             else "Flashback—$cost, ${additionalCost.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+            val newCondition = condition?.applyTextReplacement(replacer)
+            return if (newAdditionalCost !== additionalCost || newCondition !== condition)
+                copy(additionalCost = newAdditionalCost, condition = newCondition) else this
+        }
     }
 
     // =========================================================================
@@ -821,6 +937,11 @@ sealed interface KeywordAbility {
         override val description: String =
             if (additionalCost == null) "Escape—$cost"
             else "Escape—$cost, ${additionalCost.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+            return if (newAdditionalCost !== additionalCost) copy(additionalCost = newAdditionalCost) else this
+        }
     }
 
     // =========================================================================
@@ -884,10 +1005,12 @@ sealed interface KeywordAbility {
     @SerialName("Madness")
     @Serializable
     data class Madness(
-        val cost: ManaCost
+        val cost: ManaCost,
+        val payLife: Int = 0
     ) : KeywordAbility {
+        init { require(payLife >= 0) }
         override val keyword: Keyword = Keyword.MADNESS
-        override val description: String = "Madness $cost"
+        override val description: String = if (payLife == 0) "Madness $cost" else "Madness—$cost, Pay $payLife life"
     }
 
     // =========================================================================
@@ -923,6 +1046,11 @@ sealed interface KeywordAbility {
         override val description: String =
             if (additionalCost == null) "Warp $cost"
             else "Warp—$cost, ${additionalCost.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+            return if (newAdditionalCost !== additionalCost) copy(additionalCost = newAdditionalCost) else this
+        }
     }
 
     // =========================================================================
@@ -944,6 +1072,34 @@ sealed interface KeywordAbility {
     data class Dash(val cost: ManaCost) : KeywordAbility {
         override val keyword: Keyword = Keyword.DASH
         override val description: String = "Dash $cost"
+    }
+
+    // =========================================================================
+    // Prowl
+    // =========================================================================
+
+    /**
+     * Prowl with a mana cost (CR 702.76, Morningtide).
+     * "Prowl [cost]" — you may pay [cost] rather than this spell's mana cost if a player was dealt
+     * combat damage this turn by a source that, at the time it dealt that damage, was under your
+     * control and had any of this spell's creature types (CR 702.76a). It follows the ordinary
+     * alternative-cost rules (601.2b, 601.2f–h): normal timing, one alternative cost per cast. The
+     * engine offers it from the hand only — an engine limit, not the rule's (CR 702.76a names no
+     * zone), the same as [Surge].
+     *
+     * The spell's creature types are its own (a Kindred Rogue sorcery is a Rogue spell; a
+     * changeling spell has every creature type). The engine records the creature types of each
+     * source that deals combat damage to a player, as they were at that moment, on its controller.
+     * The linked "if its prowl cost was paid" riders read `Conditions.ProwlCostWasPaid`, stamped by
+     * the engine on the spell and the permanent it becomes.
+     *
+     * Not [Surge]: the same alternative-cost shape, but a different legality gate (combat damage
+     * by a shared creature type, not another spell cast) and its own rider slot.
+     */
+    @SerialName("Prowl")
+    @Serializable
+    data class Prowl(val cost: ManaCost) : KeywordAbility {
+        override val description: String = "Prowl $cost"
     }
 
     // =========================================================================
@@ -996,6 +1152,11 @@ sealed interface KeywordAbility {
         override val description: String =
             if (additionalCost == null) "Blitz $cost"
             else "Blitz—$cost, ${additionalCost.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+            return if (newAdditionalCost !== additionalCost) copy(additionalCost = newAdditionalCost) else this
+        }
     }
 
     // =========================================================================
@@ -1062,12 +1223,33 @@ sealed interface KeywordAbility {
      * `SuspendCardFromHandHandler` special action) and a suspend granted at runtime to an
      * otherwise-ordinary card (e.g. Taigam, Master Opportunist, via
      * [Effects.Suspend]).
+     *
+     * @property timeCounters The printed N, or null for "Suspend X—{X}…" (Aeon Chronicler), where the
+     *   card gets as many time counters as the X announced for [cost]'s `{X}` (CR 107.3d). Null
+     *   exactly when [cost] contains `{X}`.
+     * @property minimumXValue The floor on that X — "X can't be 0." is `1`. Mirrors
+     *   [Flashback.minimumXValue]; 0 for a fixed suspend.
      */
     @SerialName("Suspend")
     @Serializable
-    data class Suspend(val cost: ManaCost, val timeCounters: Int) : KeywordAbility {
+    data class Suspend(
+        val cost: ManaCost,
+        val timeCounters: Int?,
+        val minimumXValue: Int = 0
+    ) : KeywordAbility {
+        init {
+            require((timeCounters == null) == cost.hasX) {
+                "Suspend takes its time counters from X exactly when its cost contains {X}: $timeCounters, $cost"
+            }
+            require(minimumXValue == 0 || cost.hasX) { "minimumXValue needs an {X} in the suspend cost" }
+        }
+
         override val keyword: Keyword = Keyword.SUSPEND
-        override val description: String = "Suspend $timeCounters—$cost"
+        override val description: String = buildString {
+            append("Suspend ${timeCounters ?: "X"}—$cost")
+            if (minimumXValue == 1) append(". X can't be 0.")
+            else if (minimumXValue > 1) append(". X can't be less than $minimumXValue.")
+        }
     }
 
     // =========================================================================
@@ -1111,6 +1293,7 @@ sealed interface KeywordAbility {
     @SerialName("Partner")
     @Serializable
     data class Partner(val kind: PartnerKind = PartnerKind.Plain) : KeywordAbility {
+        override val keyword: Keyword get() = Keyword.PARTNER
         override val description: String = kind.description
     }
 
@@ -1189,6 +1372,13 @@ sealed interface KeywordAbility {
 
         /** True when the copy carries a printed rider (an exception or a starting loyalty). */
         val hasCopyRiders: Boolean get() = !copyExceptions.isEmpty || copyStartingLoyalty != null
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newCopyExceptions = copyExceptions.applyTextReplacement(replacer)
+            val newCopyStartingLoyalty = copyStartingLoyalty?.applyTextReplacement(replacer)
+            return if (newCopyExceptions !== copyExceptions || newCopyStartingLoyalty !== copyStartingLoyalty)
+                copy(copyExceptions = newCopyExceptions, copyStartingLoyalty = newCopyStartingLoyalty) else this
+        }
     }
 
     // =========================================================================
@@ -1220,6 +1410,11 @@ sealed interface KeywordAbility {
     data class Bestow(val cost: ManaCost, val additionalCost: AdditionalCost? = null) : KeywordAbility {
         override val keyword: Keyword = Keyword.BESTOW
         override val description: String = "Bestow $cost" + (additionalCost?.let { ", ${it.description}" } ?: "")
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+            return if (newAdditionalCost !== additionalCost) copy(additionalCost = newAdditionalCost) else this
+        }
     }
 
     // =========================================================================
@@ -1283,6 +1478,11 @@ sealed interface KeywordAbility {
             cost.cmc == 0 && !cost.hasX -> "Evoke—${additionalCost.description}"
             else -> "Evoke—$cost, ${additionalCost.description}"
         }
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+            return if (newAdditionalCost !== additionalCost) copy(additionalCost = newAdditionalCost) else this
+        }
     }
 
     // =========================================================================
@@ -1323,6 +1523,34 @@ sealed interface KeywordAbility {
 
         /** What may be sacrificed to pay this emerge cost (CR 702.119a/b). */
         val sacrificeFilter: GameObjectFilter get() = from ?: GameObjectFilter.Creature
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newFrom = from?.applyTextReplacement(replacer)
+            return if (newFrom !== from) copy(from = newFrom) else this
+        }
+    }
+
+    /**
+     * [quality] offering (CR 702.48, Patron of the Nezumi's "Rat offering"): you may sacrifice a
+     * [quality] permanent as you cast this spell. If you do, its total cost is reduced by the
+     * sacrificed permanent's mana cost, colored pips included, and you may cast it any time you
+     * could cast an instant.
+     */
+    @SerialName("Offering")
+    @Serializable
+    data class Offering(val quality: String) : KeywordAbility {
+        override val keyword: Keyword = Keyword.OFFERING
+        override val description: String = "$quality offering"
+
+        /** What may be sacrificed. */
+        val sacrificeFilter: GameObjectFilter get() =
+            if (quality.equals(CardType.ARTIFACT.displayName, ignoreCase = true)) GameObjectFilter.Artifact
+            else GameObjectFilter.Permanent.withSubtype(quality)
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newQuality = replacer.replaceCreatureType(quality)
+            return if (newQuality == quality) this else copy(quality = newQuality)
+        }
     }
 
     // =========================================================================
@@ -1438,10 +1666,21 @@ sealed interface KeywordAbility {
     @Serializable
     data class Splice(
         val cost: ManaCost,
-        val onto: Subtype = Subtype.ARCANE,
+        /** A null subtype selects the printed "instant or sorcery" quality. */
+        val onto: Subtype? = Subtype.ARCANE,
+        /** Nonmana payment owed only by the spell this card is spliced onto. */
+        val additionalCost: AdditionalCost? = null,
     ) : KeywordAbility {
         override val keyword: Keyword = Keyword.SPLICE
-        override val description: String = "Splice onto $onto $cost"
+        val quality: String get() = onto?.value ?: "instant or sorcery"
+        override val description: String
+            get() = if (additionalCost == null) "Splice onto $quality $cost"
+                else "Splice onto $quality—" + (if (cost.isEmpty()) "" else "$cost, ") + additionalCost.description
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newAdditionalCost = additionalCost?.applyTextReplacement(replacer)
+            return if (newAdditionalCost === additionalCost) this else copy(additionalCost = newAdditionalCost)
+        }
     }
 
     // =========================================================================
@@ -1637,15 +1876,21 @@ sealed interface KeywordAbility {
     @SerialName("Devour")
     @Serializable
     data class Devour(
-        val multiplier: Int,
+        /** Null is X, the number of permanents devoured in this instance. */
+        val multiplier: Int?,
         val sacrificeFilter: GameObjectFilter = GameObjectFilter.Creature,
         val variant: String = ""
     ) : KeywordAbility {
         override val keyword: Keyword = Keyword.DEVOUR
         override val description: String = if (variant.isBlank()) {
-            "Devour $multiplier"
+            "Devour ${multiplier ?: "X"}"
         } else {
-            "Devour $variant $multiplier"
+            "Devour $variant ${multiplier ?: "X"}"
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): KeywordAbility {
+            val newSacrificeFilter = sacrificeFilter.applyTextReplacement(replacer)
+            return if (newSacrificeFilter !== sacrificeFilter) copy(sacrificeFilter = newSacrificeFilter) else this
         }
     }
 
@@ -1735,31 +1980,41 @@ sealed interface KeywordAbility {
         /**
          * Create plain Cycling with mana cost from string.
          */
-        fun cycling(cost: String): KeywordAbility = Cycling(ManaCost.parse(cost))
+        fun cycling(cost: String): Cycling = Cycling(ManaCost.parse(cost))
+
+        /**
+         * Create plain Cycling with a non-mana cost — `cycling(Costs.PayLife(2))` (Street Wraith),
+         * `cycling(Costs.Sacrifice(GameObjectFilter.Land))` (Edge of Autumn).
+         */
+        fun cycling(cost: AbilityCost): Cycling {
+            val atom = (cost as? AbilityCost.Atom)?.atom
+            requireNotNull(atom) { "A non-mana cycling cost is a single cost atom; got ${cost.description}" }
+            return Cycling(nonManaCost = atom)
+        }
 
         /**
          * Create Typecycling for a subtype (e.g., "Forest", "Sliver"). Display text is
          * "${subtype}cycling $cost"; the search filter is "any card with that subtype".
          */
-        fun typecycling(subtype: String, cost: ManaCost): KeywordAbility = Cycling(
+        fun typecycling(subtype: String, cost: ManaCost): Cycling = Cycling(
             cost = cost,
             searchFilter = GameObjectFilter.Any.withSubtype(subtype),
             displayPrefix = "${subtype}cycling"
         )
 
-        fun typecycling(subtype: String, cost: String): KeywordAbility =
+        fun typecycling(subtype: String, cost: String): Cycling =
             typecycling(subtype, ManaCost.parse(cost))
 
         /**
          * Create Basic landcycling — search the library for any basic land card.
          */
-        fun basicLandcycling(cost: ManaCost): KeywordAbility = Cycling(
+        fun basicLandcycling(cost: ManaCost): Cycling = Cycling(
             cost = cost,
             searchFilter = GameObjectFilter.BasicLand,
             displayPrefix = "Basic landcycling"
         )
 
-        fun basicLandcycling(cost: String): KeywordAbility = basicLandcycling(ManaCost.parse(cost))
+        fun basicLandcycling(cost: String): Cycling = basicLandcycling(ManaCost.parse(cost))
 
         /**
          * Create Plot with mana cost from a string.
@@ -1777,6 +2032,14 @@ sealed interface KeywordAbility {
          * (CR 702.62). E.g. `suspend("{U}", 4)` for "Suspend 4—{U}".
          */
         fun suspend(cost: String, timeCounters: Int): KeywordAbility = Suspend(ManaCost.parse(cost), timeCounters)
+
+        /**
+         * Create printed "Suspend X—[cost]. X can't be 0." (CR 702.62) from a cost containing `{X}`:
+         * the player announces X as they suspend the card and it gets X time counters.
+         * E.g. `suspendX("{X}{3}{U}")` for Aeon Chronicler.
+         */
+        fun suspendX(cost: String, minimumXValue: Int = 1): KeywordAbility =
+            Suspend(ManaCost.parse(cost), timeCounters = null, minimumXValue = minimumXValue)
 
         /**
          * Create Morph with mana cost from string.
@@ -1835,7 +2098,7 @@ sealed interface KeywordAbility {
         /**
          * Create Madness with mana cost from string (e.g., "Madness {R}").
          */
-        fun madness(cost: String): KeywordAbility = Madness(ManaCost.parse(cost))
+        fun madness(cost: String, payLife: Int = 0): KeywordAbility = Madness(ManaCost.parse(cost), payLife)
 
         /** Replace a draw by milling [amount] and returning this graveyard card to hand. */
         fun dredge(amount: Int): KeywordAbility = Dredge(amount)
@@ -1858,6 +2121,10 @@ sealed interface KeywordAbility {
         fun kicker(cost: String, minimumXValue: Int): KeywordAbility =
             OptionalAdditionalCost(manaCost = ManaCost.parse(cost), minimumXValue = minimumXValue)
 
+        /** An X kicker with its own mana spending restriction. */
+        fun kicker(cost: String, xPayment: XManaPayment, minimumXValue: Int = 0): KeywordAbility =
+            OptionalAdditionalCost(manaCost = ManaCost.parse(cost), minimumXValue = minimumXValue, xPayment = xPayment)
+
         fun kicker(cost: ManaCost): KeywordAbility = OptionalAdditionalCost(manaCost = cost)
 
         /**
@@ -1865,6 +2132,10 @@ sealed interface KeywordAbility {
          */
         fun kicker(additionalCost: AdditionalCost): KeywordAbility =
             OptionalAdditionalCost(additionalCost = additionalCost)
+
+        /** A single kicker whose payment includes both mana and a non-mana cost. */
+        fun kicker(cost: String, additionalCost: AdditionalCost): KeywordAbility =
+            OptionalAdditionalCost(manaCost = ManaCost.parse(cost), additionalCost = additionalCost)
 
         /**
          * Create an unnamed optional additional cost — "As an additional cost to cast this spell,
@@ -1996,6 +2267,12 @@ sealed interface KeywordAbility {
         fun surge(cost: String): KeywordAbility = Surge(ManaCost.parse(cost))
 
         /**
+         * Create Prowl with a mana cost from a string (CR 702.76). E.g. `prowl("{2}{U}")` for
+         * "Prowl {2}{U}".
+         */
+        fun prowl(cost: String): KeywordAbility = Prowl(ManaCost.parse(cost))
+
+        /**
          * Create Blitz from a mana cost string and an optional bundled non-mana cost (CR 702.152).
          * E.g. `blitz("{2}{R}")`, or `blitz("{2}{B}{B}", Costs.additional.PayLife(2))` for
          * "Blitz—{2}{B}{B}, Pay 2 life."
@@ -2019,6 +2296,9 @@ sealed interface KeywordAbility {
         /** Create Evoke with mana cost from string, plus an optional non-mana part. */
         fun evoke(cost: String, additionalCost: AdditionalCost? = null): KeywordAbility =
             Evoke(ManaCost.parse(cost), additionalCost)
+
+        /** Offering (CR 702.48): sacrifice a permanent of [subtype] to cast this at instant speed for less. */
+        fun offering(subtype: String): KeywordAbility = Offering(subtype)
 
         /**
          * Create Emerge with mana cost from string (CR 702.119). Prefer the `emerge(cost)` DSL
@@ -2134,8 +2414,18 @@ sealed interface KeywordAbility {
         // `Numeric(Keyword.<X>, n)`; these helpers exist purely for readability.
         fun annihilator(n: Int): KeywordAbility = Numeric(Keyword.ANNIHILATOR, n)
         fun bushido(n: Int): KeywordAbility = Numeric(Keyword.BUSHIDO, n)
+        /** "Bushido X, where X is [amount]" (Fumiko the Lowblood). */
+        fun bushido(amount: DynamicAmount): KeywordAbility = Numeric(Keyword.BUSHIDO, 0, amount = amount)
         fun rampage(n: Int): KeywordAbility = Numeric(Keyword.RAMPAGE, n)
+        /** Absorb N (CR 702.64) — engine-live: the engine prevents the damage from the keyword alone; see [Absorb]. */
         fun absorb(n: Int): KeywordAbility = Numeric(Keyword.ABSORB, n)
+
+        /**
+         * The projected keyword a *granted* "absorb [n]" floats — `ABSORB_<n>` — for
+         * `GrantKeyword(KeywordAbility.grantedAbsorb(1), slivers)` ("All Sliver creatures have
+         * absorb 1", Lymph Sliver). Each grant is its own instance (CR 702.64c); see [Absorb].
+         */
+        fun grantedAbsorb(n: Int): String = Absorb.grantedKeyword(n)
         fun afflict(n: Int): KeywordAbility = Numeric(Keyword.AFFLICT, n)
         fun crew(n: Int, onceEachTurn: Boolean = false): KeywordAbility =
             Numeric(Keyword.CREW, n, onceEachTurn)
@@ -2149,6 +2439,8 @@ sealed interface KeywordAbility {
          * projection keeps one `CREW_<n>` per distinct N and the crew readers take the cheapest.
          */
         fun grantedCrew(n: Int): String = "${Keyword.CREW.name}_$n"
+
+        fun grantedSaddle(n: Int): String = "${Keyword.SADDLE.name}_$n"
 
         /**
          * The projected keyword a *granted* "renown [n]" floats — `RENOWN_<n>` — for

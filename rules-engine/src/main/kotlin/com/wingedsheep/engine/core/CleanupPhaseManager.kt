@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.core
 
+import com.wingedsheep.engine.mechanics.combat.CombatManager
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.handlers.effects.copy.expireCopyLayers
 import com.wingedsheep.engine.handlers.DecisionHandler
 import com.wingedsheep.engine.handlers.effects.DamageUtils
@@ -39,7 +41,6 @@ import com.wingedsheep.engine.state.components.battlefield.ExertedThisTurnCompon
 import com.wingedsheep.engine.state.components.battlefield.DamageUnpreventableThisTurnComponent
 import com.wingedsheep.engine.state.components.combat.PlayerAttackersThisTurnComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.engine.state.components.identity.RoomFaceStatics
 import com.wingedsheep.engine.state.components.identity.CopyOfComponent
 import com.wingedsheep.engine.state.components.identity.PlayWithoutPayingCostComponent
 import com.wingedsheep.engine.state.components.identity.PlayWithAdditionalCostComponent
@@ -47,6 +48,7 @@ import com.wingedsheep.engine.state.components.identity.RevertCopyAtEndOfTurnCom
 import com.wingedsheep.engine.state.components.identity.RevertCopyAtNextEndStepComponent
 import com.wingedsheep.engine.state.components.identity.RevertCopyAtYourNextTurnComponent
 import com.wingedsheep.engine.state.components.identity.TextReplacementComponent
+import com.wingedsheep.engine.state.components.identity.functioningPrintedStatics
 import com.wingedsheep.engine.state.components.player.SkippingCombatPhaseComponent
 import com.wingedsheep.engine.state.components.player.AdditionalPhasesComponent
 import com.wingedsheep.engine.state.components.player.PlayerCountersRemovedThisTurnComponent
@@ -64,6 +66,7 @@ import com.wingedsheep.engine.state.components.player.InAdditionalEndStepCompone
 import com.wingedsheep.engine.state.components.player.CantActivateLoyaltyAbilitiesComponent
 import com.wingedsheep.engine.state.components.player.CantCastSpellsComponent
 import com.wingedsheep.engine.state.components.player.CantSearchLibrariesComponent
+import com.wingedsheep.engine.state.components.player.CantPlayLandsComponent
 import com.wingedsheep.engine.state.components.player.IgnoresStaticEffectsComponent
 import com.wingedsheep.engine.state.components.player.CantCastFromNonHandZonesComponent
 import com.wingedsheep.engine.state.components.player.CantGainLifeComponent
@@ -139,7 +142,6 @@ import com.wingedsheep.engine.state.components.combat.PlayerAttackedPlayersThisT
 import com.wingedsheep.engine.state.components.player.CreatureLeftBattlefieldThisTurnComponent
 import com.wingedsheep.engine.state.components.player.CreatureDeathsThisTurnComponent
 import com.wingedsheep.sdk.scripting.effects.DelayedTriggerExpiry
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Handles all end-of-turn cleanup: discard to hand size, damage removal,
@@ -259,9 +261,7 @@ class CleanupPhaseManager(
         // itself an ability "until your next turn").
         val remainingGrantedActivated = state.grantedActivatedAbilities.filter { grant ->
             !(grant.duration is Duration.UntilYourNextTurn &&
-                state.getEntity(grant.entityId)
-                    ?.get<com.wingedsheep.engine.state.components.identity.ControllerComponent>()
-                    ?.playerId in activeTeam)
+                state.controllerOf(grant.entityId) in activeTeam)
         }
         // Granted *static* abilities (Nahiri, the Unforgiving's "attacks a player each combat if
         // able") are keyed to the granting effect's controller, which may not control the grantee.
@@ -458,10 +458,15 @@ class CleanupPhaseManager(
             !(grant.duration is Duration.UntilYourNextUpkeep &&
                 grant.controllerId in activeTeam)
         }
+        val remainingReplacements = state.grantedReplacementEffects.filterNot { grant ->
+            grant.duration is Duration.UntilYourNextUpkeep && grant.controllerId in activeTeam
+        }
         val floatingChanged = remainingFloating.size != state.floatingEffects.size
         val globalChanged = remainingGlobal.size != state.globalGrantedTriggeredAbilities.size
-        return if (floatingChanged || globalChanged) {
+        val replacementsChanged = remainingReplacements.size != state.grantedReplacementEffects.size
+        return if (floatingChanged || globalChanged || replacementsChanged) {
             state.copy(
+                grantedReplacementEffects = if (replacementsChanged) remainingReplacements else state.grantedReplacementEffects,
                 floatingEffects = if (floatingChanged) remainingFloating else state.floatingEffects,
                 globalGrantedTriggeredAbilities = if (globalChanged) remainingGlobal else state.globalGrantedTriggeredAbilities
             )
@@ -523,11 +528,11 @@ class CleanupPhaseManager(
         val activeTeam = newState.sharedTurnTeam(activePlayer).toHashSet()
         for (entityId in newState.getBattlefield()) {
             val goaded = newState.getEntity(entityId)?.get<GoadedComponent>() ?: continue
-            if (goaded.goaderIds.none { it in activeTeam }) continue
-            val remaining = goaded.goaderIds - activeTeam
+            val remaining = goaded.goaderIds - (activeTeam - goaded.permanentGoaders)
+            if (remaining == goaded.goaderIds) continue
             newState = newState.updateEntity(entityId) { container ->
                 if (remaining.isEmpty()) container.without<GoadedComponent>()
-                else container.with(GoadedComponent(remaining))
+                else container.with(goaded.copy(goaderIds = remaining))
             }
             val creatureName = newState.getEntity(entityId)?.get<CardComponent>()?.name ?: "Creature"
             events += CreatureNoLongerGoadedEvent(
@@ -567,7 +572,8 @@ class CleanupPhaseManager(
     fun expireAffectedControllersNextUntapEffects(
         state: GameState,
         activePlayer: EntityId,
-        skippedUntapStep: Set<EntityId> = emptySet()
+        skippedUntapStep: Set<EntityId> = emptySet(),
+        beforeUntap: Boolean = false
     ): GameState {
         val projected = state.projectedState
         // Both heads untap on the team's turn (CR 805.4), so either head counts as "the
@@ -583,7 +589,7 @@ class CleanupPhaseManager(
         val remaining = state.floatingEffects.mapNotNull { floatingEffect ->
             when (val duration = floatingEffect.duration) {
                 is Duration.UntilAfterAffectedControllersNextUntap ->
-                    if (!controllerJustUntapped(floatingEffect)) floatingEffect
+                    if (duration.beforeUntap != beforeUntap || !controllerJustUntapped(floatingEffect)) floatingEffect
                     else {
                         changed = true
                         if (duration.count == 1) null
@@ -634,7 +640,7 @@ class CleanupPhaseManager(
      * KEPT_UNTIL_END_OF_TURN mana (Brazen Collector) is preserved too, until [cleanupEndOfTurn]
      * downgrades it.
      */
-    fun emptyManaPools(state: GameState): GameState {
+    fun emptyManaPools(state: GameState, events: MutableList<GameEvent> = mutableListOf()): GameState {
         // Runs on every step/phase boundary; almost always every pool is already empty (no mana
         // floated), so skip the battlefield scans below in that common case.
         if (state.turnOrder.all { state.getEntity(it)?.get<ManaPoolComponent>()?.isEmpty != false }) return state
@@ -661,7 +667,7 @@ class CleanupPhaseManager(
                 }
             }
         }
-        return newState
+        return applyManaLoss(state, newState, cardRegistry, dynamicAmountEvaluator.predicates, events)
     }
 
     /**
@@ -671,7 +677,7 @@ class CleanupPhaseManager(
     private fun isManaPoolEmptyingPrevented(state: GameState): Boolean {
         val registry = cardRegistry
         for (entityId in state.getBattlefield()) {
-            val cardDef = state.getEntity(entityId)?.faceUpCardDefinition(registry) ?: continue
+            val cardDef = state.functioningCardDefinition(entityId, registry) ?: continue
             if (cardDef.script.staticAbilities.any { it is PreventManaPoolEmptying }) {
                 return true
             }
@@ -679,25 +685,14 @@ class CleanupPhaseManager(
         return false
     }
 
-    /**
-     * Clean up end-of-turn effects.
-     *
-     * This is called at the end of each turn and handles:
-     * 1. Expiring "until end of turn" floating effects (Giant Growth, etc.)
-     * 2. Emptying mana pools
-     * 3. Resetting per-turn trackers (land drops)
-     */
-    fun cleanupEndOfTurn(state: GameState): GameState {
-        var newState = state
-
-        // 1. Expire floating effects with EndOfTurn duration
+    private fun expireFloatingEffectsAtCleanup(state: GameState): GameState {
         // Read only by EndOfAffectedControllersNextTurn — lazy so ordinary cleanups don't project.
         val activeTeam by lazy {
-            newState.activePlayerId?.let { newState.sharedTurnTeam(it).toHashSet() }.orEmpty()
+            state.activePlayerId?.let { state.sharedTurnTeam(it).toHashSet() }.orEmpty()
         }
-        val projectedForCleanup by lazy { newState.projectedState }
+        val projectedForCleanup by lazy { state.projectedState }
         fun projectedController(entityId: EntityId) = projectedForCleanup.getController(entityId)
-        val remainingEffects = newState.floatingEffects.filter { floatingEffect ->
+        val remainingEffects = state.floatingEffects.filter { floatingEffect ->
             when (floatingEffect.duration) {
                 is Duration.EndOfTurn -> false  // Remove it
                 is Duration.NextUse -> false  // Consumed on use or expired at end of turn
@@ -715,17 +710,19 @@ class CleanupPhaseManager(
                         // `createFloatingEffect`. Fail closed: expire it here like an "until end of
                         // turn" effect rather than stranding a control change permanently.
                         null -> false
-                        else -> !(newState.turnNumber >= floor &&
-                            newState.isActiveTurnFor(floatingEffect.controllerId))
+                        else -> !(state.turnNumber >= floor &&
+                            state.isActiveTurnFor(floatingEffect.controllerId))
                     }
                 }
+                // The next turn's cleanup, whoever's turn it is. No floor: fail closed, as above.
+                is Duration.EndOfNextTurn -> floatingEffect.expiresAfterTurn?.let { state.turnNumber < it } ?: false
                 is Duration.UntilYourNextUpkeep -> true  // Keep until upkeep
                 // Normally expired as that upkeep step ends (expireEndOfYourNextUpkeepEffects).
                 // Backstop: a turn that ended mid-upkeep (CR 724, "end the turn") never left its
                 // upkeep step normally, so drop it at that turn's cleanup instead.
                 is Duration.EndOfYourNextUpkeep -> !(
-                    newState.isActiveTurnFor(floatingEffect.controllerId) &&
-                        (floatingEffect.expiresAfterTurn ?: 0) <= newState.turnNumber
+                    state.isActiveTurnFor(floatingEffect.controllerId) &&
+                        (floatingEffect.expiresAfterTurn ?: 0) <= state.turnNumber
                     )
                 is Duration.EndOfAffectedControllersNextTurn -> {
                     // Ends at the cleanup of the affected entity's controller's next turn: the
@@ -733,7 +730,7 @@ class CleanupPhaseManager(
                     // the affected object's controller (as UntilAfterAffectedControllersNextUntap).
                     when (val floor = floatingEffect.expiresAfterTurn) {
                         null -> false  // Fail closed, as for EndOfYourNextTurn
-                        else -> !(newState.turnNumber >= floor &&
+                        else -> !(state.turnNumber >= floor &&
                             floatingEffect.effect.affectedEntities.any { projectedController(it) in activeTeam })
                     }
                 }
@@ -741,26 +738,29 @@ class CleanupPhaseManager(
                 // then) and dropped at that turn's cleanup. One recorded without a player never
                 // applies, so it fails closed like an "until end of turn" effect.
                 is Duration.DuringAffectedPlayersNextTurn ->
-                    floatingEffect.duringTurnOf != null && !floatingEffect.inAffectedPlayersTurn(newState)
+                    floatingEffect.duringTurnOf != null && !floatingEffect.inAffectedPlayersTurn(state)
                 is Duration.UntilNextEndStep -> true  // Expired on entry to the next end step (performNextEndStepExpiry)
+                is Duration.UntilStepOtherThan -> false  // Hand-only (HandObjectRestrictions); no floating effect carries it
+                is Duration.UntilTurnedFaceDown -> true  // Copy-only: the copy ends in TurnFaceDownExecutor; no floating effect carries it
                 is Duration.Permanent -> true  // Never expires
-                // Event-bounded ("until this card is cast from exile"): never a turn boundary. Only
-                // the activated-ability grant store reads the ending event today (SpellCaster).
-                is Duration.UntilSourceCastFromExile -> true
+                // Event-bounded, never by a turn: SpellCaster ends both as the spell is cast. Only the
+                // activated-ability grant store records the exile object "until this card is cast
+                // from exile" names.
+                is Duration.UntilSourceCastFromExile, Duration.UntilCreatureSpellCast -> true
                 // Cipher's encoding (CR 702.99c) is never a turn boundary; only the triggered-ability
                 // grant store uses it, gated and latched by GrantDurationGate.
                 is Duration.WhileSourceEncodedOnAffected -> true
                 is Duration.WhileSourceOnBattlefield -> {
                     // Keep if source is still on battlefield
                     val sourceId = floatingEffect.sourceId
-                    sourceId != null && newState.getBattlefield().contains(sourceId)
+                    sourceId != null && state.getBattlefield().contains(sourceId)
                 }
                 is Duration.WhileYouControlSource -> {
                     // Keep if source is still on battlefield. The source-controller half is gated
                     // per-frame by StateProjector and physically latched by EndedDurationExpiryCheck,
                     // so end-of-turn cleanup only enforces the battlefield half here.
                     val sourceId = floatingEffect.sourceId
-                    sourceId != null && newState.getBattlefield().contains(sourceId)
+                    sourceId != null && state.getBattlefield().contains(sourceId)
                 }
                 is Duration.WhileSourceTapped,
                 is Duration.WhileSourceTappedAndAffectedPowerAtMostSource,
@@ -769,7 +769,7 @@ class CleanupPhaseManager(
                     // of WhileSourceTappedAndAffectedPowerAtMostSource and the source-controller
                     // half of WhileYouControlSourceAndSourceTapped are gated per-frame by
                     // StateProjector, so cleanup only enforces the source-tapped condition.
-                    GrantDurationGate.sourceTapped(newState, floatingEffect)
+                    GrantDurationGate.sourceTapped(state, floatingEffect)
                 }
                 Duration.WhileSourceAttachedToAffected -> {
                     // Keep if the source (Aura/Equipment) is still on the battlefield. The
@@ -777,32 +777,312 @@ class CleanupPhaseManager(
                     // and latched off by EndedDurationExpiryCheck; cleanup only drops it once the
                     // source itself has left.
                     val sourceId = floatingEffect.sourceId
-                    sourceId != null && newState.getBattlefield().contains(sourceId)
+                    sourceId != null && state.getBattlefield().contains(sourceId)
                 }
                 Duration.WhileSourceAttached -> {
                     // Keep while the source is on the battlefield and attached to something. Only
                     // copy effects use this duration today; they live in CopyHistoryComponent and
                     // are moved/ended by AttachedCopyExpiryCheck, not as floating effects.
                     val sourceId = floatingEffect.sourceId
-                    sourceId != null && newState.getBattlefield().contains(sourceId) &&
-                        newState.getEntity(sourceId)?.has<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>() == true
+                    sourceId != null && state.getBattlefield().contains(sourceId) &&
+                        state.getEntity(sourceId)?.has<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>() == true
                 }
                 Duration.WhileAffectedAttachedToSource -> {
                     // Keep while the host (the source) is on the battlefield; the per-affected
                     // "still attached to it" half is gated per-frame by StateProjector and latched
                     // off by EndedDurationExpiryCheck.
                     val sourceId = floatingEffect.sourceId
-                    sourceId != null && newState.getBattlefield().contains(sourceId)
+                    sourceId != null && state.getBattlefield().contains(sourceId)
                 }
                 is Duration.WhileControlledByController -> true  // Gated at projection by controller; cleared on leaving play
                 is Duration.WhileAffectedHasCounter -> true  // Gated per-frame by StateProjector (counter present); latched off by EndedDurationExpiryCheck when the counter leaves
                 is Duration.WhileAffectedTapped -> true  // Gated per-frame by StateProjector / activation-legality checks; latched off by EndedDurationExpiryCheck when the permanent untaps
+                is Duration.WhileAffectedEnchanted -> true  // Gated per-frame by StateProjector; latched off by EndedDurationExpiryCheck when its last Aura leaves
                 is Duration.UntilAfterAffectedControllersNextUntap -> true  // Expires after affected entity's controller's untap
-                is Duration.UntilPhase -> true  // Handle in phase transitions
-                is Duration.UntilCondition -> true  // Handle condition checking elsewhere
+                is Duration.WhilePlayerHasDesignation -> true  // Ended by DesignationDurations when the title passes on
             }
         }
-        newState = newState.copy(floatingEffects = remainingEffects)
+        return state.copy(floatingEffects = remainingEffects)
+    }
+
+    /**
+     * As the turn passes: what happened "this turn" becomes "last turn" or is forgotten, and "once each
+     * turn" starts over. Not at cleanup, where only effects end (CR 514.2): abilities can still trigger
+     * and be activated there, and another cleanup step of the same turn follows (CR 514.3a).
+     */
+    fun forgetTheTurn(state: GameState): GameState {
+        var newState = state
+        for (playerId in newState.turnOrder) {
+            newState = newState.updateEntity(playerId) { container ->
+                var result = container
+                if (result.has<DamageReceivedThisTurnComponent>()) {
+                    result = result.without<DamageReceivedThisTurnComponent>()
+                }
+                if (result.has<DamageReceivedFromArtifactsThisTurnComponent>()) {
+                    result = result.without<DamageReceivedFromArtifactsThisTurnComponent>()
+                }
+                if (result.has<NonTokenCreaturesDiedThisTurnComponent>()) {
+                    result = result.without<NonTokenCreaturesDiedThisTurnComponent>()
+                }
+                if (result.has<CreaturesDiedThisTurnComponent>()) {
+                    result = result.without<CreaturesDiedThisTurnComponent>()
+                }
+                if (result.has<ArtifactsDiedThisTurnComponent>()) {
+                    result = result.without<ArtifactsDiedThisTurnComponent>()
+                }
+                if (result.has<PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent>()) {
+                    result = result.without<PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent>()
+                }
+                if (result.has<CreatureDeathsThisTurnComponent>()) {
+                    result = result.without<CreatureDeathsThisTurnComponent>()
+                }
+                if (result.has<com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent>()) {
+                    result = result.without<com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent>()
+                }
+                if (result.has<com.wingedsheep.engine.state.components.player.SpellsCounteredThisTurnComponent>()) {
+                    result = result.without<com.wingedsheep.engine.state.components.player.SpellsCounteredThisTurnComponent>()
+                }
+                if (result.has<PermanentLeftBattlefieldThisTurnComponent>()) {
+                    result = result.without<PermanentLeftBattlefieldThisTurnComponent>()
+                }
+                if (result.has<CreatureLeftBattlefieldThisTurnComponent>()) {
+                    result = result.without<CreatureLeftBattlefieldThisTurnComponent>()
+                }
+                if (result.has<OpponentCreaturesExiledThisTurnComponent>()) {
+                    result = result.without<OpponentCreaturesExiledThisTurnComponent>()
+                }
+                if (result.has<PlayerDescendedThisTurnComponent>()) {
+                    result = result.without<PlayerDescendedThisTurnComponent>()
+                }
+                if (result.has<CreatureCardsPutIntoGraveyardThisTurnComponent>()) {
+                    result = result.without<CreatureCardsPutIntoGraveyardThisTurnComponent>()
+                }
+                if (result.has<CardsPutIntoGraveyardByOriginThisTurnComponent>()) {
+                    result = result.without<CardsPutIntoGraveyardByOriginThisTurnComponent>()
+                }
+                if (result.has<CardsPutIntoGraveyardThisTurnComponent>()) {
+                    result = result.without<CardsPutIntoGraveyardThisTurnComponent>()
+                }
+                if (result.has<FlippedCoinsThisTurnComponent>()) {
+                    result = result.without<FlippedCoinsThisTurnComponent>()
+                }
+                if (result.has<PermanentsSacrificedThisTurnComponent>()) {
+                    result = result.without<PermanentsSacrificedThisTurnComponent>()
+                }
+                if (result.has<RedNoncombatDamageDealtThisTurnComponent>()) {
+                    result = result.without<RedNoncombatDamageDealtThisTurnComponent>()
+                }
+                if (result.has<com.wingedsheep.engine.state.components.player.ProwlDamageTypesThisTurnComponent>()) {
+                    result = result.without<com.wingedsheep.engine.state.components.player.ProwlDamageTypesThisTurnComponent>()
+                }
+                if (result.has<com.wingedsheep.engine.state.components.player.DamageSourcesThisTurnComponent>()) {
+                    result = result.without<com.wingedsheep.engine.state.components.player.DamageSourcesThisTurnComponent>()
+                }
+                if (result.has<PermanentEnteredFaceDownThisTurnComponent>()) {
+                    result = result.without<PermanentEnteredFaceDownThisTurnComponent>()
+                }
+                if (result.has<TurnedPermanentFaceUpThisTurnComponent>()) {
+                    result = result.without<TurnedPermanentFaceUpThisTurnComponent>()
+                }
+                if (result.has<InvestigatedThisTurnComponent>()) {
+                    result = result.without<InvestigatedThisTurnComponent>()
+                }
+                if (result.has<com.wingedsheep.engine.state.components.player.CycledThisTurnComponent>()) {
+                    result = result.without<com.wingedsheep.engine.state.components.player.CycledThisTurnComponent>()
+                }
+                if (result.has<LifeGainedThisTurnComponent>()) {
+                    result = result.without<LifeGainedThisTurnComponent>()
+                }
+                if (result.has<LifeGainedAmountThisTurnComponent>()) {
+                    result = result.without<LifeGainedAmountThisTurnComponent>()
+                }
+                if (result.has<LifeLostThisTurnComponent>()) {
+                    result = result.without<LifeLostThisTurnComponent>()
+                }
+                if (result.has<LifeLostAmountThisTurnComponent>()) {
+                    result = result.without<LifeLostAmountThisTurnComponent>()
+                }
+                if (result.has<CardsLeftGraveyardThisTurnComponent>()) {
+                    result = result.without<CardsLeftGraveyardThisTurnComponent>()
+                }
+                if (result.has<PermanentsPutIntoHandFromBattlefieldThisTurnComponent>()) {
+                    result = result.without<PermanentsPutIntoHandFromBattlefieldThisTurnComponent>()
+                }
+                if (result.has<ScriedOrSurveiledThisTurnComponent>()) {
+                    result = result.without<ScriedOrSurveiledThisTurnComponent>()
+                }
+                if (result.has<SurveiledThisTurnComponent>()) {
+                    result = result.without<SurveiledThisTurnComponent>()
+                }
+                result.get<PermanentsEnteredUnderControlThisTurnComponent>()?.let { thisTurn ->
+                    // Roll this turn's entries into the "last turn" record before clearing them.
+                    val turn = newState.turnNumber
+                    val earlier = result.get<com.wingedsheep.engine.state.components.player.PermanentsEnteredUnderControlLastTurnComponent>()
+                        ?.takeIf { it.turnNumber == turn }?.entries.orEmpty()
+                    result = result.without<PermanentsEnteredUnderControlThisTurnComponent>()
+                        .with(
+                            com.wingedsheep.engine.state.components.player.PermanentsEnteredUnderControlLastTurnComponent(
+                                turn, earlier + thisTurn.entries
+                            )
+                        )
+                }
+                if (result.has<PutCounterOnCreatureThisTurnComponent>()) {
+                    result = result.without<PutCounterOnCreatureThisTurnComponent>()
+                }
+                if (result.has<CountersPutOnYourPermanentsThisTurnComponent>()) {
+                    result = result.without<CountersPutOnYourPermanentsThisTurnComponent>()
+                }
+                if (result.has<CountersRemovedFromYourPermanentsThisTurnComponent>()) {
+                    result = result.without<CountersRemovedFromYourPermanentsThisTurnComponent>()
+                }
+                if (result.has<PlayerCountersRemovedThisTurnComponent>()) {
+                    result = result.without<PlayerCountersRemovedThisTurnComponent>()
+                }
+                if (result.has<com.wingedsheep.engine.state.components.player.LibrariesSearchedThisTurnComponent>()) {
+                    result = result.without<com.wingedsheep.engine.state.components.player.LibrariesSearchedThisTurnComponent>()
+                }
+                if (result.has<PlusOneCountersPutOnYourCreaturesThisTurnComponent>()) {
+                    result = result.without<PlusOneCountersPutOnYourCreaturesThisTurnComponent>()
+                }
+                if (result.has<PermanentsWithCountersPutIntoGraveyardThisTurnComponent>()) {
+                    result = result.without<PermanentsWithCountersPutIntoGraveyardThisTurnComponent>()
+                }
+                if (result.has<CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent>()) {
+                    result = result.without<CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent>()
+                }
+                if (result.has<com.wingedsheep.engine.state.components.player.ControlledCardTypesPutIntoGraveyardThisTurnComponent>()) {
+                    result = result.without<com.wingedsheep.engine.state.components.player.ControlledCardTypesPutIntoGraveyardThisTurnComponent>()
+                }
+                if (result.has<CardTypesReturnedToHandFromBattlefieldThisTurnComponent>()) {
+                    result = result.without<CardTypesReturnedToHandFromBattlefieldThisTurnComponent>()
+                }
+                if (result.has<WasDealtCombatDamageThisTurnComponent>()) {
+                    result = result.without<WasDealtCombatDamageThisTurnComponent>()
+                }
+                if (result.has<CombatDamageReceivedThisTurnComponent>()) {
+                    result = result.without<CombatDamageReceivedThisTurnComponent>()
+                }
+                if (result.has<DamageReceivedSourcesThisTurnComponent>()) {
+                    result = result.without<DamageReceivedSourcesThisTurnComponent>()
+                }
+                result
+            }
+        }
+        for ((entityId, container) in newState.entities) {
+            if (container.has<AbilityActivatedThisTurnComponent>() ||
+                container.has<TriggeredAbilityFiredThisTurnComponent>() ||
+                container.has<TriggeredAbilityEffectAppliedThisTurnComponent>() ||
+                container.has<com.wingedsheep.engine.state.components.battlefield.ChosenModesThisTurnComponent>() ||
+                container.has<AbilityResolutionCountThisTurnComponent>() ||
+                container.has<TokenReplacementOfferedThisTurnComponent>() ||
+                container.has<DamageDealtToCreaturesThisTurnComponent>() ||
+                container.has<TargetedByControllerThisTurnComponent>() ||
+                container.has<ReceivedCountersThisTurnComponent>() ||
+                container.has<AttackersDeclaredThisTurnComponent>() ||
+                container.has<PlayerAttackedThisTurnComponent>() ||
+                container.has<PlayerAttackersThisTurnComponent>() ||
+                container.has<PlayerAttackedPlayersThisTurnComponent>() ||
+                container.has<GraveyardPlayPermissionUsedComponent>() ||
+                container.has<com.wingedsheep.engine.state.components.combat.TimesAttackedThisTurnComponent>() ||
+                container.has<WasDealtDamageThisTurnComponent>() ||
+                container.has<BlockedThisTurnComponent>() ||
+                container.has<com.wingedsheep.engine.state.components.combat.FoughtThisTurnComponent>() ||
+                container.has<com.wingedsheep.engine.state.components.identity.TurnedFaceUpThisTurnComponent>() ||
+                container.has<ExertedThisTurnComponent>() ||
+                container.has<com.wingedsheep.engine.state.components.combat.CombatPartnersThisTurnComponent>() ||
+                container.has<DamageDealtByPlayersThisTurnComponent>() ||
+                container.has<DamagedBySourcesThisTurnComponent>() ||
+                container.has<DealtCombatDamageToPlayersThisTurnComponent>() ||
+                container.has<MayCastFromLinkedExileUsedThisTurnComponent>() ||
+                container.has<MayCastWithoutPayingCostUsedThisTurnComponent>() ||
+                container.has<MayCastFromGraveyardUsedThisTurnComponent>() ||
+                container.has<CastFromTopOfLibraryUsesThisTurnComponent>() ||
+                container.has<ExileEntryTurnComponent>()
+            ) {
+                newState = newState.updateEntity(entityId) { it
+                    .without<AbilityActivatedThisTurnComponent>()
+                    .without<TriggeredAbilityFiredThisTurnComponent>()
+                    .without<TriggeredAbilityEffectAppliedThisTurnComponent>()
+                    .without<com.wingedsheep.engine.state.components.battlefield.ChosenModesThisTurnComponent>()
+                    .without<AbilityResolutionCountThisTurnComponent>()
+                    .without<TokenReplacementOfferedThisTurnComponent>()
+                    .without<DamageDealtToCreaturesThisTurnComponent>()
+                    .without<TargetedByControllerThisTurnComponent>()
+                    .without<ReceivedCountersThisTurnComponent>()
+                    .without<AttackersDeclaredThisTurnComponent>()
+                    .without<PlayerAttackedThisTurnComponent>()
+                    .without<PlayerAttackersThisTurnComponent>()
+                    .without<PlayerAttackedPlayersThisTurnComponent>()
+                    .without<GraveyardPlayPermissionUsedComponent>()
+                    .without<com.wingedsheep.engine.state.components.combat.TimesAttackedThisTurnComponent>()
+                    .without<WasDealtDamageThisTurnComponent>()
+                    .without<BlockedThisTurnComponent>()
+                    .without<com.wingedsheep.engine.state.components.combat.FoughtThisTurnComponent>()
+                    .without<com.wingedsheep.engine.state.components.identity.TurnedFaceUpThisTurnComponent>()
+                    .without<ExertedThisTurnComponent>()
+                    .without<com.wingedsheep.engine.state.components.combat.CombatPartnersThisTurnComponent>()
+                    .without<DamageDealtByPlayersThisTurnComponent>()
+                    .without<DamagedBySourcesThisTurnComponent>()
+                    .without<DealtCombatDamageToPlayersThisTurnComponent>()
+                    .without<MayCastFromLinkedExileUsedThisTurnComponent>()
+                    .without<MayCastWithoutPayingCostUsedThisTurnComponent>()
+                    .without<MayCastFromGraveyardUsedThisTurnComponent>()
+                    .without<CastFromTopOfLibraryUsesThisTurnComponent>()
+                    .without<ExileEntryTurnComponent>()
+                }
+            }
+        }
+
+        // Roll "lost life this turn" into "lost life last turn" for every player — unlike
+        // attacking, "last turn" here is the previous turn in the game, whoever's it was. Read off
+        // the incoming `state`: the per-player marker is already stripped above. Backs
+        // TurnTracker.LIFE_LOST_LAST_TURN (Feast on the Fallen).
+        newState = newState.copy(
+            playersWhoLostLifeLastTurn = state.turnOrder
+                .filter { state.getEntity(it)?.has<LifeLostThisTurnComponent>() == true }
+                .toSet()
+        )
+
+        // Roll "attacked this turn" into "attacked last turn" for the *active player only*,
+        // before the this-turn set above is gone. Cleanup runs at the end of every turn, so rolling
+        // for everyone would let an intervening opponent's turn — during which this player declared
+        // no attackers — blank the record and turn "your last turn" into "the previous turn in the
+        // game". Backs StatePredicate.AttackedLastTurn (Goblin Rock Sled, Tangle Kelp).
+        newState.activePlayerId?.let { activePlayerId ->
+            val attackedThisTurn = state.getEntity(activePlayerId)
+                ?.get<PlayerAttackersThisTurnComponent>()
+            newState = newState.updateEntity(activePlayerId) { c ->
+                if (attackedThisTurn == null || attackedThisTurn.attackerIds.isEmpty()) {
+                    c.without<PlayerAttackersLastTurnComponent>()
+                } else {
+                    c.with(
+                        PlayerAttackersLastTurnComponent(
+                            attackerIds = attackedThisTurn.attackerIds,
+                            attackersByDefender = state.getEntity(activePlayerId)
+                                ?.get<PlayerAttackedPlayersThisTurnComponent>()?.attackersByDefender.orEmpty(),
+                            defendingPlayerIds = state.getEntity(activePlayerId)
+                                ?.get<PlayerAttackedPlayersThisTurnComponent>()?.defendingPlayerIds.orEmpty(),
+                            attackers = attackedThisTurn.declaredAs.mapNotNullTo(mutableSetOf()) { it.objectRef }
+                        )
+                    )
+                }
+            }
+        }
+
+        return newState
+    }
+
+    /**
+     * Clean up end-of-turn effects.
+     *
+     * This is called at the end of each turn and handles:
+     * 1. Expiring "until end of turn" floating effects (Giant Growth, etc.)
+     * 2. Emptying mana pools
+     * 3. Resetting per-turn trackers (land drops)
+     */
+    fun cleanupEndOfTurn(state: GameState, events: MutableList<GameEvent> = mutableListOf()): GameState {
+        // Abilities granted "until end of combat" outside combat, with no combat left this turn, end here.
+        var newState = CombatManager.endCombatAbilityGrants(expireFloatingEffectsAtCleanup(state))
 
         // 1a. Expire "yield until end of turn" preferences (backlog §C). Whole-game yields and
         // auto-answers persist; only the per-turn auto-pass opt-in is cleared here at cleanup
@@ -833,7 +1113,9 @@ class CleanupPhaseManager(
             val expired = pool.expireTurnKeptMana()
             if (expired !== pool) newState = newState.updateEntity(playerId) { it.with(expired) }
         }
-        newState = emptyManaPools(newState)
+        newState = emptyManaPools(newState, events)
+        if (newState.barredFromMonarchThisTurn.isNotEmpty()) newState = newState.copy(barredFromMonarchThisTurn = emptySet())
+        if (newState.notedExileManaValues.isNotEmpty()) newState = newState.copy(notedExileManaValues = emptyMap())
 
         // 3. Reset per-turn trackers (land drops reset at start of turn, but clean up here too)
         for (playerId in newState.turnOrder) {
@@ -954,6 +1236,10 @@ class CleanupPhaseManager(
                 if (cantSearch?.removeOn == PlayerEffectRemoval.EndOfTurn) {
                     result = result.without<CantSearchLibrariesComponent>()
                 }
+                val cantPlayLands = result.get<CantPlayLandsComponent>()
+                if (cantPlayLands?.removeOn == PlayerEffectRemoval.EndOfTurn) {
+                    result = result.without<CantPlayLandsComponent>()
+                }
                 val cantCastNonHand = result.get<CantCastFromNonHandZonesComponent>()
                 if (cantCastNonHand?.removeOn == PlayerEffectRemoval.EndOfTurn) {
                     result = result.without<CantCastFromNonHandZonesComponent>()
@@ -1008,294 +1294,23 @@ class CleanupPhaseManager(
                 if (damageBonus?.removeOn == PlayerEffectRemoval.EndOfTurn) {
                     result = result.without<DamageBonusComponent>()
                 }
-                if (result.has<DamageReceivedThisTurnComponent>()) {
-                    result = result.without<DamageReceivedThisTurnComponent>()
-                }
-                if (result.has<DamageReceivedFromArtifactsThisTurnComponent>()) {
-                    result = result.without<DamageReceivedFromArtifactsThisTurnComponent>()
-                }
-                if (result.has<NonTokenCreaturesDiedThisTurnComponent>()) {
-                    result = result.without<NonTokenCreaturesDiedThisTurnComponent>()
-                }
-                if (result.has<CreaturesDiedThisTurnComponent>()) {
-                    result = result.without<CreaturesDiedThisTurnComponent>()
-                }
-                if (result.has<ArtifactsDiedThisTurnComponent>()) {
-                    result = result.without<ArtifactsDiedThisTurnComponent>()
-                }
-                if (result.has<PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent>()) {
-                    result = result.without<PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent>()
-                }
-                if (result.has<CreatureDeathsThisTurnComponent>()) {
-                    result = result.without<CreatureDeathsThisTurnComponent>()
-                }
-                if (result.has<com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent>()) {
-                    result = result.without<com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent>()
-                }
-                if (result.has<com.wingedsheep.engine.state.components.player.SpellsCounteredThisTurnComponent>()) {
-                    result = result.without<com.wingedsheep.engine.state.components.player.SpellsCounteredThisTurnComponent>()
-                }
-                if (result.has<PermanentLeftBattlefieldThisTurnComponent>()) {
-                    result = result.without<PermanentLeftBattlefieldThisTurnComponent>()
-                }
-                if (result.has<CreatureLeftBattlefieldThisTurnComponent>()) {
-                    result = result.without<CreatureLeftBattlefieldThisTurnComponent>()
-                }
-                if (result.has<OpponentCreaturesExiledThisTurnComponent>()) {
-                    result = result.without<OpponentCreaturesExiledThisTurnComponent>()
-                }
-                if (result.has<PlayerDescendedThisTurnComponent>()) {
-                    result = result.without<PlayerDescendedThisTurnComponent>()
-                }
-                if (result.has<CreatureCardsPutIntoGraveyardThisTurnComponent>()) {
-                    result = result.without<CreatureCardsPutIntoGraveyardThisTurnComponent>()
-                }
-                if (result.has<CardsPutIntoGraveyardByOriginThisTurnComponent>()) {
-                    result = result.without<CardsPutIntoGraveyardByOriginThisTurnComponent>()
-                }
-                if (result.has<CardsPutIntoGraveyardThisTurnComponent>()) {
-                    result = result.without<CardsPutIntoGraveyardThisTurnComponent>()
-                }
-                if (result.has<FlippedCoinsThisTurnComponent>()) {
-                    result = result.without<FlippedCoinsThisTurnComponent>()
-                }
-                if (result.has<PermanentsSacrificedThisTurnComponent>()) {
-                    result = result.without<PermanentsSacrificedThisTurnComponent>()
-                }
-                if (result.has<RedNoncombatDamageDealtThisTurnComponent>()) {
-                    result = result.without<RedNoncombatDamageDealtThisTurnComponent>()
-                }
-                if (result.has<com.wingedsheep.engine.state.components.player.DamageSourcesThisTurnComponent>()) {
-                    result = result.without<com.wingedsheep.engine.state.components.player.DamageSourcesThisTurnComponent>()
-                }
-                if (result.has<PermanentEnteredFaceDownThisTurnComponent>()) {
-                    result = result.without<PermanentEnteredFaceDownThisTurnComponent>()
-                }
-                if (result.has<TurnedPermanentFaceUpThisTurnComponent>()) {
-                    result = result.without<TurnedPermanentFaceUpThisTurnComponent>()
-                }
-                if (result.has<InvestigatedThisTurnComponent>()) {
-                    result = result.without<InvestigatedThisTurnComponent>()
-                }
-                if (result.has<com.wingedsheep.engine.state.components.player.CycledThisTurnComponent>()) {
-                    result = result.without<com.wingedsheep.engine.state.components.player.CycledThisTurnComponent>()
-                }
-                if (result.has<LifeGainedThisTurnComponent>()) {
-                    result = result.without<LifeGainedThisTurnComponent>()
-                }
-                if (result.has<LifeGainedAmountThisTurnComponent>()) {
-                    result = result.without<LifeGainedAmountThisTurnComponent>()
-                }
-                if (result.has<LifeLostThisTurnComponent>()) {
-                    result = result.without<LifeLostThisTurnComponent>()
-                }
-                if (result.has<LifeLostAmountThisTurnComponent>()) {
-                    result = result.without<LifeLostAmountThisTurnComponent>()
-                }
-                if (result.has<CardsLeftGraveyardThisTurnComponent>()) {
-                    result = result.without<CardsLeftGraveyardThisTurnComponent>()
-                }
-                if (result.has<PermanentsPutIntoHandFromBattlefieldThisTurnComponent>()) {
-                    result = result.without<PermanentsPutIntoHandFromBattlefieldThisTurnComponent>()
-                }
-                if (result.has<ScriedOrSurveiledThisTurnComponent>()) {
-                    result = result.without<ScriedOrSurveiledThisTurnComponent>()
-                }
-                if (result.has<SurveiledThisTurnComponent>()) {
-                    result = result.without<SurveiledThisTurnComponent>()
-                }
-                result.get<PermanentsEnteredUnderControlThisTurnComponent>()?.let { thisTurn ->
-                    // Roll this turn's entries into the "last turn" record before clearing them.
-                    val turn = newState.turnNumber
-                    val earlier = result.get<com.wingedsheep.engine.state.components.player.PermanentsEnteredUnderControlLastTurnComponent>()
-                        ?.takeIf { it.turnNumber == turn }?.entries.orEmpty()
-                    result = result.without<PermanentsEnteredUnderControlThisTurnComponent>()
-                        .with(
-                            com.wingedsheep.engine.state.components.player.PermanentsEnteredUnderControlLastTurnComponent(
-                                turn, earlier + thisTurn.entries
-                            )
-                        )
-                }
-                if (result.has<PutCounterOnCreatureThisTurnComponent>()) {
-                    result = result.without<PutCounterOnCreatureThisTurnComponent>()
-                }
-                if (result.has<CountersPutOnYourPermanentsThisTurnComponent>()) {
-                    result = result.without<CountersPutOnYourPermanentsThisTurnComponent>()
-                }
                 if (result.has<CountersLockedThisTurnComponent>()) {
                     result = result.without<CountersLockedThisTurnComponent>()
-                }
-                if (result.has<CountersRemovedFromYourPermanentsThisTurnComponent>()) {
-                    result = result.without<CountersRemovedFromYourPermanentsThisTurnComponent>()
-                }
-                if (result.has<PlayerCountersRemovedThisTurnComponent>()) {
-                    result = result.without<PlayerCountersRemovedThisTurnComponent>()
-                }
-                if (result.has<com.wingedsheep.engine.state.components.player.LibrariesSearchedThisTurnComponent>()) {
-                    result = result.without<com.wingedsheep.engine.state.components.player.LibrariesSearchedThisTurnComponent>()
-                }
-                if (result.has<PlusOneCountersPutOnYourCreaturesThisTurnComponent>()) {
-                    result = result.without<PlusOneCountersPutOnYourCreaturesThisTurnComponent>()
-                }
-                if (result.has<PermanentsWithCountersPutIntoGraveyardThisTurnComponent>()) {
-                    result = result.without<PermanentsWithCountersPutIntoGraveyardThisTurnComponent>()
-                }
-                if (result.has<CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent>()) {
-                    result = result.without<CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent>()
-                }
-                if (result.has<CardTypesReturnedToHandFromBattlefieldThisTurnComponent>()) {
-                    result = result.without<CardTypesReturnedToHandFromBattlefieldThisTurnComponent>()
-                }
-                if (result.has<WasDealtCombatDamageThisTurnComponent>()) {
-                    result = result.without<WasDealtCombatDamageThisTurnComponent>()
-                }
-                if (result.has<CombatDamageReceivedThisTurnComponent>()) {
-                    result = result.without<CombatDamageReceivedThisTurnComponent>()
-                }
-                if (result.has<DamageReceivedSourcesThisTurnComponent>()) {
-                    result = result.without<DamageReceivedSourcesThisTurnComponent>()
                 }
                 result
             }
         }
 
-        // 5. Clear per-turn ability activation tracking, damage source tracking, and attack tracking
+        // 5. "This turn" and "until end of turn" on permanents
         for ((entityId, container) in newState.entities) {
-            var needsUpdate = false
-            if (container.has<AbilityActivatedThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<DamageDealtToCreaturesThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<TargetedByControllerThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<ReceivedCountersThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<AttackersDeclaredThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<PlayerAttackedThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<PlayerAttackersThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<PlayerAttackedPlayersThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<GraveyardPlayPermissionUsedComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<TriggeredAbilityFiredThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            // "Do this only once each turn" — the per-turn *effect* budget resets with the turn.
-            if (container.has<TriggeredAbilityEffectAppliedThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<com.wingedsheep.engine.state.components.battlefield.ChosenModesThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<AbilityResolutionCountThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<com.wingedsheep.engine.state.components.combat.TimesAttackedThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<TokenReplacementOfferedThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<WasDealtDamageThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<DamageUnpreventableThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<BlockedThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<ExertedThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<com.wingedsheep.engine.state.components.combat.CombatPartnersThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<DamageDealtByPlayersThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<DamagedBySourcesThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            if (container.has<DealtCombatDamageToPlayersThisTurnComponent>()) {
-                needsUpdate = true
-            }
-            // Saddled lasts "until end of turn" (CR 702.171b)
-            if (container.has<SaddledComponent>()) {
-                needsUpdate = true
-            }
-            // "Creatures that crewed/saddled it this turn" resets each turn
-            if (container.has<CrewSaddleContributorsComponent>()) {
-                needsUpdate = true
-            }
-            if (needsUpdate) {
-                newState = newState.updateEntity(entityId) { c ->
-                    c.without<AbilityActivatedThisTurnComponent>()
-                        .without<DamageDealtToCreaturesThisTurnComponent>()
-                        .without<TargetedByControllerThisTurnComponent>()
-                        .without<ReceivedCountersThisTurnComponent>()
-                        .without<AttackersDeclaredThisTurnComponent>()
-                        .without<PlayerAttackedThisTurnComponent>()
-                        .without<PlayerAttackersThisTurnComponent>()
-                        .without<PlayerAttackedPlayersThisTurnComponent>()
-                        .without<GraveyardPlayPermissionUsedComponent>()
-                        .without<TriggeredAbilityFiredThisTurnComponent>()
-                        .without<TriggeredAbilityEffectAppliedThisTurnComponent>()
-                        .without<com.wingedsheep.engine.state.components.battlefield.ChosenModesThisTurnComponent>()
-                        .without<AbilityResolutionCountThisTurnComponent>()
-                        .without<com.wingedsheep.engine.state.components.combat.TimesAttackedThisTurnComponent>()
-                        .without<TokenReplacementOfferedThisTurnComponent>()
-                        .without<WasDealtDamageThisTurnComponent>()
-                        .without<DamageUnpreventableThisTurnComponent>()
-                        .without<BlockedThisTurnComponent>()
-                        .without<ExertedThisTurnComponent>()
-                        .without<com.wingedsheep.engine.state.components.combat.CombatPartnersThisTurnComponent>()
-                        .without<DamageDealtByPlayersThisTurnComponent>()
-                        .without<DamagedBySourcesThisTurnComponent>()
-                        .without<DealtCombatDamageToPlayersThisTurnComponent>()
-                        .without<SaddledComponent>()
-                        .without<CrewSaddleContributorsComponent>()
-                }
-            }
-        }
-
-        // 5a-ter. Roll "lost life this turn" into "lost life last turn" for every player — unlike
-        // attacking, "last turn" here is the previous turn in the game, whoever's it was. Read off
-        // the incoming `state`: the per-player marker is already stripped above. Backs
-        // TurnTracker.LIFE_LOST_LAST_TURN (Feast on the Fallen).
-        newState = newState.copy(
-            playersWhoLostLifeLastTurn = state.turnOrder
-                .filter { state.getEntity(it)?.has<LifeLostThisTurnComponent>() == true }
-                .toSet()
-        )
-
-        // 5a-bis. Roll "attacked this turn" into "attacked last turn" for the *active player only*,
-        // before the this-turn set above is gone. Cleanup runs at the end of every turn, so rolling
-        // for everyone would let an intervening opponent's turn — during which this player declared
-        // no attackers — blank the record and turn "your last turn" into "the previous turn in the
-        // game". Backs StatePredicate.AttackedLastTurn (Goblin Rock Sled, Tangle Kelp).
-        newState.activePlayerId?.let { activePlayerId ->
-            val attackedThisTurn = state.getEntity(activePlayerId)
-                ?.get<PlayerAttackersThisTurnComponent>()
-                ?.attackerIds
-                .orEmpty()
-            newState = newState.updateEntity(activePlayerId) { c ->
-                if (attackedThisTurn.isEmpty()) {
-                    c.without<PlayerAttackersLastTurnComponent>()
-                } else {
-                    c.with(PlayerAttackersLastTurnComponent(attackedThisTurn))
+            // Saddled lasts "until end of turn" (CR 702.171b), and with it who saddled or crewed it
+            if (container.has<SaddledComponent>() || container.has<CrewSaddleContributorsComponent>() ||
+                container.has<DamageUnpreventableThisTurnComponent>()
+            ) {
+                newState = newState.updateEntity(entityId) { it
+                    .without<SaddledComponent>()
+                    .without<CrewSaddleContributorsComponent>()
+                    .without<DamageUnpreventableThisTurnComponent>()
                 }
             }
         }
@@ -1360,7 +1375,9 @@ class CleanupPhaseManager(
         // used (Chainer, Nightmare Adept's "cast a creature spell from your graveyard this turn").
         if (newState.grantedStaticAbilities.isNotEmpty()) {
             val remainingGrants = newState.grantedStaticAbilities.filter { grant ->
-                grant.duration !is Duration.EndOfTurn && grant.duration !is Duration.NextUse
+                val nextTurnEnded = grant.startsAfterTurn != null &&
+                    state.turnNumber > grant.startsAfterTurn && state.isActiveTurnFor(grant.entityId)
+                !nextTurnEnded && grant.duration !is Duration.EndOfTurn && grant.duration !is Duration.NextUse
             }
             newState = newState.copy(grantedStaticAbilities = remainingGrants)
         }
@@ -1394,9 +1411,6 @@ class CleanupPhaseManager(
         // 9. Expire non-permanent permissions and runtime cast-cost components (end of turn)
         // Skip permanent ones (used by "for as long as it remains exiled" effects)
         // For expiresAfterTurn: keep alive until that turn number's end step
-        // Also clear ExileEntryTurnComponent so "exiled with [granter] this turn" effects
-        // (e.g. Maralen, Fae Ascendant) reset between turns — "this turn" is over once this
-        // cleanup runs, so the stamp has served its purpose either way.
         for ((entityId, container) in newState.entities) {
             val playFree = container.get<PlayWithoutPayingCostComponent>()
             // A turn-keyed waiver (Ignite the Future's "until the end of your next turn") uses the
@@ -1407,23 +1421,11 @@ class CleanupPhaseManager(
                         newState.isActiveTurnFor(playFree.expiryControllerId ?: playFree.controllerId))
                 }
             val removePlayAdditionalCost = container.get<PlayWithAdditionalCostComponent>() != null
-            val removeLinkedExileUsed = container.get<MayCastFromLinkedExileUsedThisTurnComponent>() != null
-            val removeFreeCastUsed = container.get<MayCastWithoutPayingCostUsedThisTurnComponent>() != null
-            val removeGraveyardCastUsed = container.get<MayCastFromGraveyardUsedThisTurnComponent>() != null
-            val removeTopLibraryCastUses = container.get<CastFromTopOfLibraryUsesThisTurnComponent>() != null
-            val removeExileEntryTurn = container.get<ExileEntryTurnComponent>() != null
-            if (removePlayFree || removePlayAdditionalCost || removeLinkedExileUsed || removeFreeCastUsed ||
-                removeGraveyardCastUsed || removeTopLibraryCastUses || removeExileEntryTurn
-            ) {
+            if (removePlayFree || removePlayAdditionalCost) {
                 newState = newState.updateEntity(entityId) { c ->
                     var updated = c
                     if (removePlayFree) updated = updated.without<PlayWithoutPayingCostComponent>()
                     if (removePlayAdditionalCost) updated = updated.without<PlayWithAdditionalCostComponent>()
-                    if (removeLinkedExileUsed) updated = updated.without<MayCastFromLinkedExileUsedThisTurnComponent>()
-                    if (removeFreeCastUsed) updated = updated.without<MayCastWithoutPayingCostUsedThisTurnComponent>()
-                    if (removeGraveyardCastUsed) updated = updated.without<MayCastFromGraveyardUsedThisTurnComponent>()
-                    if (removeTopLibraryCastUses) updated = updated.without<CastFromTopOfLibraryUsesThisTurnComponent>()
-                    if (removeExileEntryTurn) updated = updated.without<ExileEntryTurnComponent>()
                     updated
                 }
             }
@@ -1539,7 +1541,8 @@ class CleanupPhaseManager(
             // (and P/T from the expired floating effect) must be cleared. Permanents with a
             // [DamagePersistsThroughCleanup] static ability (Ancient Adamantoise) are the
             // exception — their marked damage is left in place and accumulates.
-            val battlefield = newState.getBattlefield().toSet()
+            // Phased-out permanents are included (CR 514.2).
+            val battlefield = newState.allBattlefieldEntities().toSet()
             val permanentsWithDamage = newState.entities.filter { (entityId, container) ->
                 entityId in battlefield && container.has<DamageComponent>()
             }.keys
@@ -1581,16 +1584,8 @@ class CleanupPhaseManager(
             cardRegistry: CardRegistry,
             entityId: EntityId,
         ): Boolean {
-            val container = state.getEntity(entityId) ?: return false
-            val cardDef = container.get<CardComponent>()
-                ?.let { cardRegistry.getCard(it.cardDefinitionId) }
-            val printed = cardDef != null &&
-                RoomFaceStatics.activeStaticAbilities(container, cardDef)
-                    .any { it is DamagePersistsThroughCleanup }
-            if (printed) return true
-            return state.grantedStaticAbilities.any {
-                it.entityId == entityId && it.ability is DamagePersistsThroughCleanup
-            }
+            return state.functioningPrintedStatics(entityId, cardRegistry).any { it is DamagePersistsThroughCleanup } ||
+                state.projectedState.liveStaticGrantsOn(entityId).any { it is DamagePersistsThroughCleanup }
         }
     }
 }

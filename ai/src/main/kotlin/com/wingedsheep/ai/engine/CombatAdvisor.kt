@@ -6,8 +6,10 @@ import com.wingedsheep.ai.engine.advisor.CardAdvisorRegistry
 import com.wingedsheep.ai.engine.budget.DecisionBudget
 import com.wingedsheep.ai.engine.evaluation.BoardEvaluator
 import com.wingedsheep.ai.engine.evaluation.LifeDifferential
+import com.wingedsheep.ai.engine.evaluation.ShieldedDamage
 import com.wingedsheep.ai.engine.evaluation.ThreatAssessment
 import com.wingedsheep.ai.insight.CombatPlanTrace
+import com.wingedsheep.engine.mechanics.AbsorbInstances
 import com.wingedsheep.engine.core.DeclareAttackers
 import com.wingedsheep.engine.core.DeclareBlockers
 import com.wingedsheep.engine.core.GameAction
@@ -406,7 +408,11 @@ class CombatAdvisor(
 
         // An attacker cap on the defenders (a tapped Mirri, Dueling Grounds) can make the seed
         // itself illegal, and local search gives up on an illegal starting plan — trim it first.
-        val seedMap = legalizeAttackerPlan(state, playerId, seed.attackers, mandatory.toSet()).toMutableMap()
+        val seedMap = legalizeAttackerPlan(
+            state, playerId,
+            AttackRequirementRepair.withJoiningAttackers(state, cardRegistry, playerId, seed.attackers, validAttackers, canAttack),
+            mandatory.toSet(),
+        ).toMutableMap()
 
         // ── Local search: try add/remove mutations via simulation ──
         // Only run if we're at DECLARE_ATTACKERS (simulation needs to submit DeclareAttackers).
@@ -526,8 +532,6 @@ class CombatAdvisor(
             return DeclareBlockers(playerId, emptyMap())
         }
 
-        val myLife = state.lifeTotal(playerId)
-
         // Build mandatory blocker base (preserved across all plans)
         val saved = legalAction.proposedBlockerAssignments.orEmpty()
         val mandatoryMap = saved.toMutableMap()
@@ -536,6 +540,11 @@ class CombatAdvisor(
         val laterChoosers = if (SharedTeamBlockChoices.requiresSeparateChoices(state, playerId))
             team.drop(team.indexOf(playerId) + 1).toSet() else emptySet()
         val partialChoice = laterChoosers.isNotEmpty()
+        // Under a "0 life doesn't lose" shield no damage looks lethal by life. The rescue at the end
+        // simulates what else it does; where that doesn't run, the board has to say.
+        val simulatesOutcome = useSimulation && !partialChoice
+        val myLife = if (simulatesOutcome) LifeDifferential.expendableLife(state, playerId)
+            else playersAtRisk(state, playerId, attackers).minOf { ShieldedDamage.toKill(state, it, cardRegistry) }
         val possiblePartners = if (partialChoice) state.getBattlefield().filter {
             projected.getController(it) in laterChoosers && projected.isCreature(it) &&
                 !projected.isBattle(it) && !projected.cantBlock(it) &&
@@ -566,7 +575,7 @@ class CombatAdvisor(
         }
 
         // ── Phase 2: Improve via local search (if not nested) ──
-        var bestMap = if (useSimulation && !partialChoice) {
+        var bestMap = if (simulatesOutcome) {
             improveViaLocalSearch(
                 state, projected, playerId, attackers, validBlockers,
                 mandatoryBlockerIds, seedMap, budget, myLife, trace
@@ -662,6 +671,19 @@ class CombatAdvisor(
                 assignedBlockers.clear()
                 assignedBlockers.addAll(plan.keys)
             }
+        }
+
+        // ── Rescue under a "0 life doesn't lose" shield: the passes above count life, and with one of
+        // these no damage looks lethal to them. It still can be (Phyrexian Unlife's poison, Lich's
+        // sacrifices, Transcendence's 20 life), so the simulation is asked instead. ──
+        if (simulatesOutcome && myLife == LifeDifferential.LIFE_BEYOND_DAMAGE &&
+            evaluateBlockingPlan(state, playerId, bestMap)?.lethal == true
+        ) {
+            val survival = damageMinimisingPlan(state, projected, attackers, validBlockers, mandatoryMap)
+            if (stackChumpsOnTramplers) {
+                stackOnTramplers(state, projected, attackers, validBlockers, survival, myLife = 1)
+            }
+            if (evaluateBlockingPlan(state, playerId, survival)?.lethal == false) bestMap = survival
         }
 
         // ── Block tax: a plan we cannot pay for is a plan we would only decline (see
@@ -760,6 +782,13 @@ class CombatAdvisor(
             if (legal(without)) current = without
         }
         return current
+    }
+
+    /** Whoever [attackers] can lose [playerId] the game through: them, or where a team loses together, each member attacked. */
+    private fun playersAtRisk(state: GameState, playerId: EntityId, attackers: List<EntityId>): List<EntityId> {
+        if (!state.format.playersWinLoseAsTeam) return listOf(playerId)
+        val team = state.teamOf(playerId)
+        return attackers.mapNotNull { defenderOf(state, it) }.filter { it in team }.distinct().ifEmpty { listOf(playerId) }
     }
 
     /** Saved proposals inform the plan but remain choices owned by the earlier teammate. */
@@ -1195,7 +1224,7 @@ class CombatAdvisor(
                 for (j in i + 1 until sorted.size) {
                     val b1 = sorted[i]
                     val b2 = sorted[j]
-                    val combinedPower = (projected.getPower(b1) ?: 0) + (projected.getPower(b2) ?: 0)
+                    val combinedPower = CombatMath.hitOn(state, projected, b1, attacker) + CombatMath.hitOn(state, projected, b2, attacker)
                     if (combinedPower < aToughness) continue
 
                     if (aHasFirstStrike) {
@@ -1210,8 +1239,8 @@ class CombatAdvisor(
                         val b1HasFS = Keyword.FIRST_STRIKE.name in b1Keywords || Keyword.DOUBLE_STRIKE.name in b1Keywords
                         val b2HasFS = Keyword.FIRST_STRIKE.name in b2Keywords || Keyword.DOUBLE_STRIKE.name in b2Keywords
                         val survivingPower =
-                            (if (b1Survives || b1HasFS) projected.getPower(b1) ?: 0 else 0) +
-                            (if (b2Survives || b2HasFS) projected.getPower(b2) ?: 0 else 0)
+                            (if (b1Survives || b1HasFS) CombatMath.hitOn(state, projected, b1, attacker) else 0) +
+                            (if (b2Survives || b2HasFS) CombatMath.hitOn(state, projected, b2, attacker) else 0)
                         if (survivingPower < aToughness) continue
                     }
 
@@ -1256,8 +1285,8 @@ class CombatAdvisor(
                     if (found) break
                     for (k in j + 1 until sorted.size) {
                         val b1 = sorted[i]; val b2 = sorted[j]; val b3 = sorted[k]
-                        val combinedPower = (projected.getPower(b1) ?: 0) +
-                            (projected.getPower(b2) ?: 0) + (projected.getPower(b3) ?: 0)
+                        val combinedPower = CombatMath.hitOn(state, projected, b1, attacker) +
+                            CombatMath.hitOn(state, projected, b2, attacker) + CombatMath.hitOn(state, projected, b3, attacker)
                         if (combinedPower < aToughness) continue
 
                         if (aHasFirstStrike) {
@@ -1266,7 +1295,7 @@ class CombatAdvisor(
                                     Keyword.FIRST_STRIKE.name in projected.getKeywords(blocker) ||
                                     Keyword.DOUBLE_STRIKE.name in projected.getKeywords(blocker)
                             }
-                            val survivingPower = survivors.sumOf { projected.getPower(it) ?: 0 }
+                            val survivingPower = survivors.sumOf { CombatMath.hitOn(state, projected, it, attacker) }
                             if (survivingPower < aToughness) continue
                         }
 
@@ -1349,7 +1378,7 @@ class CombatAdvisor(
         val lethal = killable.map { b ->
             if (deathtouch) 1
             else ((projected.getToughness(b) ?: 0) - (state.getEntity(b)?.get<DamageComponent>()?.amount ?: 0)).coerceAtLeast(1)
-        }
+        }.zip(killable) { needed, b -> needed + AbsorbInstances.total(state, projected, b) }
         val values = killable.map { tradeValue(state, projected, it) }
         var best = 0.0
         for (mask in 1 until (1 shl killable.size)) {
@@ -1376,19 +1405,18 @@ class CombatAdvisor(
     ): List<EntityId>? {
         val aKeywords = projected.getKeywords(attacker)
         if (Keyword.DEATHTOUCH.name in aKeywords || Keyword.INDESTRUCTIBLE.name in aKeywords) return null
-        val aPower = projected.getPower(attacker) ?: 0
         val aToughness = projected.getToughness(attacker) ?: 0
         if (aToughness <= 0) return null
         // Damage each survivor deals to the attacker; deathtouch makes any of it lethal.
         val survivors = availableBlockersFor(state, projected, attacker, validBlockers, assignedBlockers)
             .filter { blocker ->
                 val bKeywords = projected.getKeywords(blocker)
-                (Keyword.INDESTRUCTIBLE.name in bKeywords || (projected.getToughness(blocker) ?: 0) > aPower) &&
-                    (projected.getPower(blocker) ?: 0) > 0 &&
+                (Keyword.INDESTRUCTIBLE.name in bKeywords || (projected.getToughness(blocker) ?: 0) > CombatMath.hitOn(state, projected, attacker, blocker)) &&
+                    CombatMath.hitOn(state, projected, blocker, attacker) > 0 &&
                     CombatMath.blockerDealsDamage(state, projected, attacker, blocker)
             }
             .associateWith { blocker ->
-                val power = projected.getPower(blocker) ?: 0
+                val power = CombatMath.hitOn(state, projected, blocker, attacker)
                 if (Keyword.DEATHTOUCH.name in projected.getKeywords(blocker)) maxOf(power, aToughness) else power
             }
         if (survivors.size < 2) return null
@@ -1547,7 +1575,7 @@ class CombatAdvisor(
             val ourDamageThrough = if (myAttackers.isNotEmpty()) {
                 CombatMath.calculateDamageThroughOptimalBlocking(scored, postProjected, myAttackers, opponentBlockers, cardRegistry = cardRegistry)
             } else 0
-            val opponentLife = scored.lifeTotal(opponentId)
+            val opponentLife = LifeDifferential.expendableLife(scored, opponentId)
 
             // Small bonus for blocking plans that preserve our attack potential.
             // Nudges the AI toward blocks that keep our counter-attack alive.
@@ -1567,7 +1595,7 @@ class CombatAdvisor(
         }.keys
 
         // Life is one way to lose this combat; commander damage (CR 903.10a) is another.
-        val lethal = current.lifeTotal(playerId) <= 0 || current.getEntity(playerId)?.has<PlayerLostComponent>() == true
+        val lethal = LifeDifferential.expendableLife(current, playerId) <= 0 || current.getEntity(playerId)?.has<PlayerLostComponent>() == true
         return BlockPlanOutcome(baseScore + counterAttackBonus, losingBlockers, lethal)
     }
 
@@ -1646,7 +1674,7 @@ class CombatAdvisor(
         myBlockers: List<EntityId>,
         chumpBlocks: Boolean = true,
         stackOnTramplers: Boolean = false,
-        life: Int = state.lifeTotal(playerId),
+        life: Int,
         commanderDamageThisCombat: (EntityId) -> Int = { 0 },
     ): Int {
         // Next turn's board: a creature leaving at this turn's end step attacks and blocks nobody.
@@ -1800,7 +1828,7 @@ class CombatAdvisor(
             val blockers = plan.filterValues { attacker in it }.keys
                 .filter { CombatMath.blockerDealsDamage(state, projected, attacker, it) }
             blockers.any { CombatMath.wouldKillInCombat(state, projected, it, attacker) } ||
-                (blockers.isNotEmpty() && blockers.sumOf { projected.getPower(it) ?: 0 } >= (projected.getToughness(attacker) ?: 0) &&
+                (blockers.isNotEmpty() && blockers.sumOf { CombatMath.hitOn(state, projected, it, attacker) } >= (projected.getToughness(attacker) ?: 0) &&
                     Keyword.INDESTRUCTIBLE.name !in projected.getKeywords(attacker))
         }.toSet()
         return deadBlockers to deadAttackers
@@ -1828,7 +1856,7 @@ class CombatAdvisor(
         if (ourAttackers.isEmpty()) return false
         val theirBlockers = CombatMath.getOpponentUntappedCreatures(state, projected, opponent)
             .filter { it !in deadAttackers && it !in attackers }
-        return CombatMath.isLethalAttack(state, projected, ourAttackers, theirBlockers, state.lifeTotal(opponent), cardRegistry)
+        return CombatMath.isLethalAttack(state, projected, ourAttackers, theirBlockers, LifeDifferential.expendableLife(state, opponent), cardRegistry)
     }
 
     /**
@@ -1943,15 +1971,8 @@ class CombatAdvisor(
 
     /** What a blocked trampler still pushes through its blockers in [plan]. */
     private fun trampleSpill(projected: ProjectedState, attacker: EntityId, plan: Map<EntityId, List<EntityId>>): Int {
-        val keywords = projected.getKeywords(attacker)
-        val blockers = plan.filterValues { attacker in it }.keys
-        val lethalToBlockers = if (Keyword.DEATHTOUCH.name in keywords) {
-            blockers.size
-        } else {
-            blockers.sumOf { projected.getToughness(it) ?: 0 }
-        }
-        val hits = if (stackChumpsOnTramplers && Keyword.DOUBLE_STRIKE.name in keywords) 2 else 1
-        return (hits * (projected.getPower(attacker) ?: 0) - lethalToBlockers).coerceAtLeast(0)
+        val hits = if (stackChumpsOnTramplers) CombatMath.combatHits(projected, attacker) else 1
+        return CombatMath.trampleSpill(projected, attacker, plan.filterValues { attacker in it }.keys, hits)
     }
 
     /**
@@ -2217,10 +2238,10 @@ class CombatAdvisor(
             postProjected.isCreature(entityId) &&
                 postCombat.getEntity(entityId)?.has<TappedComponent>() != true
         }
-        val myLife = postCombat.lifeTotal(playerId)
+        val myLife = LifeDifferential.expendableLife(postCombat, playerId)
         val stackOnTramplers = crackBackStress != null
         val nextTurnDamage = incomingNextTurnDamage(
-            postCombat, postProjected, playerId, myBlockers, stackOnTramplers = stackOnTramplers,
+            postCombat, postProjected, playerId, myBlockers, stackOnTramplers = stackOnTramplers, life = myLife,
         ).let { onBoard ->
             // The creatures alone let us survive it; the abilities beside them may not. A swing
             // back one visible activation makes lethal is priced as lethal — a merely bigger one
@@ -2233,13 +2254,14 @@ class CombatAdvisor(
                     answeredProjected.isCreature(id) && !answeredProjected.cantBlock(id) &&
                         answered.getEntity(id)?.has<TappedComponent>() != true
                 }
-                incomingNextTurnDamage(answered, answeredProjected, playerId, blockers, stackOnTramplers = true)
+                incomingNextTurnDamage(answered, answeredProjected, playerId, blockers, stackOnTramplers = true, life = myLife)
             }
             if (stressed != null && stressed >= myLife) stressed else onBoard
         }
         val lifeLost = if (priceCrackBackAsLife && crackBackWithoutChumps && nextTurnDamage < myLife) {
             val withoutChumps = incomingNextTurnDamage(
                 postCombat, postProjected, playerId, myBlockers, chumpBlocks = false, stackOnTramplers = stackOnTramplers,
+                life = myLife,
             )
             maxOf(nextTurnDamage, minOf(withoutChumps, myLife - 1))
         } else {
@@ -2249,8 +2271,12 @@ class CombatAdvisor(
         // Penalty for plans that hand the opponent a crack-back. See [priceCrackBackAsLife] for
         // why the flat version is a cliff and what replaces it.
         val crackBackPenalty = if (priceCrackBackAsLife) {
-            val after = myLife - lifeLost
-            -(LifeDifferential.lifeValue(myLife) - LifeDifferential.lifeValue(after)) * lifeWeight
+            // Priced on the life we have: [myLife] is out of all proportion under a shield, where 0
+            // life is the bottom of the scale and only a commander's damage is still a loss.
+            fun valueOf(life: Int, lost: Boolean) = if (life <= 0 && !lost) 0.0 else LifeDifferential.lifeValue(life)
+            val lifeNow = postCombat.lifeTotal(playerId)
+            val before = valueOf(lifeNow, lost = myLife <= 0)
+            -(before - valueOf(lifeNow - lifeLost, lost = nextTurnDamage >= myLife)) * lifeWeight
         } else if (nextTurnDamage >= myLife) {
             -3.0
         } else {
@@ -2357,7 +2383,7 @@ class CombatAdvisor(
         }
         if (ourAttackers.isEmpty()) return 0.0
         val urgency = state.getOpponents(playerId).maxOfOrNull { opponent ->
-            val life = state.lifeTotal(opponent)
+            val life = LifeDifferential.expendableLife(state, opponent)
             if (life <= 0) return@maxOfOrNull 1.0
             val blockers = projected.getBattlefieldControlledBy(opponent).filter {
                 projected.isCreature(it) && !projected.cantBlock(it) && untapsInTime(state, projected, it)
@@ -2596,7 +2622,7 @@ class CombatAdvisor(
         val dealing = bodies.filter { CombatMath.blockerDealsDamage(state, projected, attacker, it) }
         val kills = Keyword.INDESTRUCTIBLE.name !in projected.getKeywords(attacker) && (
             dealing.any { CombatMath.wouldKillInCombat(state, projected, it, attacker) } ||
-                (dealing.isNotEmpty() && dealing.sumOf { projected.getPower(it) ?: 0 } >= (projected.getToughness(attacker) ?: 0))
+                (dealing.isNotEmpty() && dealing.sumOf { CombatMath.hitOn(state, projected, it, attacker) } >= (projected.getToughness(attacker) ?: 0))
             )
         return lost - if (kills) CombatMath.creatureValue(state, projected, attacker) else 0.0
     }

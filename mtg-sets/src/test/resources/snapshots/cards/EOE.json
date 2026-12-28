@@ -217,11 +217,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -240,33 +241,6 @@
                     "id": "t0"
                 },
                 "descriptionOverride": "When this creature enters, exile up to one target non-Assassin creature until this creature leaves the battlefield."
-            },
-            {
-                "id": "All-Fates Stalker:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                },
-                "descriptionOverride": "Return the exiled card to the battlefield under its owner's control."
             }
         ]
     },
@@ -1604,7 +1578,7 @@
                     "from": "Battlefield"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -2551,7 +2525,7 @@
                 "binding": "ATTACHED",
                 "effect": {
                     "type": "MoveToZone",
-                    "target": "EnchantedCreature",
+                    "target": "TriggeringEntity",
                     "destination": "Graveyard",
                     "byDestruction": true
                 }
@@ -2562,7 +2536,7 @@
                 "binding": "ATTACHED",
                 "effect": {
                     "type": "MoveToZone",
-                    "target": "EnchantedCreature",
+                    "target": "TriggeringEntity",
                     "destination": "Graveyard",
                     "byDestruction": true
                 }
@@ -3344,29 +3318,29 @@
     "oracleText": "Create X tokens that are copies of target artifact or creature you control. Those tokens gain haste until end of turn. Sacrifice them at the beginning of the next end step.",
     "script": {
         "spellEffect": {
-            "type": "CreateTokenCopyOfTarget",
-            "target": {
-                "type": "BoundVariable",
-                "name": "t0"
-            },
-            "count": "XValue",
-            "triggeredAbilities": [
+            "type": "Composite",
+            "effects": [
                 {
-                    "id": "Devastating Onslaught:1",
-                    "trigger": {
-                        "type": "StepEvent",
-                        "step": "END",
-                        "player": "Each"
+                    "type": "CreateTokenCopyOfTarget",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
                     },
-                    "binding": "ANY",
-                    "effect": {
-                        "type": "SacrificeTarget",
-                        "target": "Self"
+                    "count": "XValue",
+                    "sacrificeAtStep": "END"
+                },
+                {
+                    "type": "ForEach",
+                    "space": {
+                        "type": "IterationSpace.Collection",
+                        "collection": "createdTokens"
+                    },
+                    "body": {
+                        "type": "GrantKeyword",
+                        "keyword": "HASTE",
+                        "target": "IterationEntity"
                     }
                 }
-            ],
-            "addedKeywords": [
-                "HASTE"
             ]
         },
         "targetRequirements": [
@@ -3552,7 +3526,7 @@
                     "to": "Graveyard"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -4034,17 +4008,19 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            "IsCreature"
-                                        ],
-                                        "statePredicates": [
-                                            {
-                                                "type": "HasCounter",
-                                                "counterType": "PLUS_ONE_PLUS_ONE"
-                                            }
-                                        ],
-                                        "controllerPredicate": "ControlledByYou"
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                "IsCreature"
+                                            ],
+                                            "statePredicates": [
+                                                {
+                                                    "type": "HasCounter",
+                                                    "counterType": "PLUS_ONE_PLUS_ONE"
+                                                }
+                                            ],
+                                            "controllerPredicate": "ControlledByYou"
+                                        }
                                     },
                                     "player": "You"
                                 },
@@ -6724,11 +6700,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -6736,32 +6713,6 @@
                         "baseFilter": "creature ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Hardlight Containment:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ],
@@ -10203,7 +10154,7 @@
     "script": {
         "replacementEffects": [
             {
-                "type": "ReplaceTokenCreationWithAttachedCopy",
+                "type": "ReplaceTokenCreationWithCopy",
                 "attachmentVerb": "enchanted"
             }
         ],
@@ -10334,11 +10285,13 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            "IsCreature",
-                                            "ManaValueIsOdd"
-                                        ]
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                "IsCreature",
+                                                "ManaValueIsOdd"
+                                            ]
+                                        }
                                     }
                                 },
                                 "storeAs": "destroyAll_gathered"
@@ -10406,11 +10359,13 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            "IsCreature",
-                                            "ManaValueIsEven"
-                                        ]
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                "IsCreature",
+                                                "ManaValueIsEven"
+                                            ]
+                                        }
                                     }
                                 },
                                 "storeAs": "destroyAll_gathered"
@@ -10936,7 +10891,7 @@
                         "type": "PlayerRef",
                         "player": "EachOpponent"
                     },
-                    "damageSource": "EnchantedCreature"
+                    "damageSource": "TriggeringEntity"
                 }
             }
         ],
@@ -11689,7 +11644,7 @@
                     {
                         "type": "Compare",
                         "left": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         },
@@ -13067,11 +13022,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -13079,32 +13035,6 @@
                         "baseFilter": "nonland permanent mv<=2 ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Seam Rip:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -13617,7 +13547,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -13643,7 +13575,7 @@
                                     "count": {
                                         "type": "Divide",
                                         "numerator": {
-                                            "type": "Count",
+                                            "type": "AggregateZone",
                                             "player": {
                                                 "type": "ContextPlayer",
                                                 "index": 0
@@ -14036,7 +13968,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "creature",
+                                    "group": {
+                                        "baseFilter": "creature"
+                                    },
                                     "player": "You"
                                 },
                                 "storeAs": "gathered0"
@@ -14163,7 +14097,10 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "TopOfLibrary",
-                        "count": "YourLifeTotal",
+                        "count": {
+                            "type": "LifeTotal",
+                            "player": "You"
+                        },
                         "player": {
                             "type": "BoundVariable",
                             "name": "t0"
@@ -19097,7 +19034,10 @@
                         }
                     ]
                 },
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             }
         ],
         "staticAbilities": [
@@ -19253,14 +19193,12 @@
                                 "type": "BoundVariable",
                                 "name": "t0"
                             },
-                            "destination": "Battlefield"
-                        },
-                        {
-                            "type": "AddCreatureType",
-                            "subtype": "Skeleton",
-                            "target": {
-                                "type": "BoundVariable",
-                                "name": "t0"
+                            "destination": "Battlefield",
+                            "fromZone": "Graveyard",
+                            "entersWith": {
+                                "addedSubtypes": [
+                                    "Skeleton"
+                                ]
                             }
                         },
                         {
@@ -19382,16 +19320,18 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        {
-                                            "type": "CompareNumericProperty",
-                                            "property": "TOUGHNESS",
-                                            "operator": "LTE",
-                                            "amount": "XValue"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "CompareNumericProperty",
+                                                "property": "TOUGHNESS",
+                                                "operator": "LTE",
+                                                "amount": "XValue"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"

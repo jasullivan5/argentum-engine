@@ -6,6 +6,7 @@ import com.wingedsheep.engine.core.GameEvent as EngineGameEvent
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils
+import com.wingedsheep.engine.handlers.effects.ZoneEntryOptions
 import com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.state.GameState
@@ -83,7 +84,7 @@ class ExileLibraryUntilManaValueExecutor(private val zones: ZoneTransitionServic
             )
 
             for (cardId in exiledForPlayer) {
-                val result = ZoneMovementUtils.moveCardToZone(zones, currentState, cardId, Zone.EXILE)
+                val result = ZoneMovementUtils.moveCardToZone(zones, currentState, cardId, Zone.EXILE, ZoneEntryOptions(exiledBy = context.controllerId))
                 if (result.outcome is Outcome.Done) {
                     currentState = result.state
                     allEvents.addAll(result.events)
@@ -107,6 +108,7 @@ class ExileLibraryUntilManaValueExecutor(private val zones: ZoneTransitionServic
             Player.You -> listOf(context.controllerId)
             Player.EachOpponent -> state.getOpponents(context.controllerId)
             Player.EachOtherPlayer -> state.getOtherPlayers(context.controllerId)
+            Player.EachTeammate -> state.getTeammates(context.controllerId)
             Player.TargetOpponent -> listOfNotNull(
                 TargetResolutionUtils.resolvePlayerRef(player, context, state)
             )

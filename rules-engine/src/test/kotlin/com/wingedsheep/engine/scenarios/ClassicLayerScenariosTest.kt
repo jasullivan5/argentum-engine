@@ -410,14 +410,9 @@ class ClassicLayerScenariosTest : FunSpec({
             projected.hasSubtype(tropIsland, "Forest") shouldBe false
         }
 
-        test("Urborg first, then Blood Moon — Blood Moon is later, nonbasics become Mountains then gain Swamp") {
-            // Both are Layer 4. They form a dependency cycle (shared entities) which is
-            // broken by timestamp: Urborg (ts1) → Blood Moon (ts2).
-            // Urborg adds Swamp first, then Blood Moon replaces all land subtypes with Mountain.
-            // Net result: nonbasic lands are Mountains (Blood Moon overwrites Urborg's Swamp).
-            // Urborg itself is also nonbasic, so it becomes a Mountain too.
-            // Note: In real MTG, Blood Moon would remove Urborg's ability entirely (Rule 305.7),
-            // but the engine doesn't yet model ability removal from land-type replacement.
+        test("Urborg first, then Blood Moon — Urborg loses its ability before it applies") {
+            // Blood Moon makes Urborg a Mountain, which takes its ability away (CR 305.7), so
+            // Urborg's effect depends on Blood Moon's and never applies, whatever the timestamps.
             val driver = createDriver(BlankUrborg, BlankBloodMoon, TestNonbasicLand)
             driver.init()
             val p = driver.activePlayer!!
@@ -429,14 +424,14 @@ class ClassicLayerScenariosTest : FunSpec({
             driver.addContinuousEffects(bloodMoon, BloodMoonEffects)
 
             val tropIsland = driver.putPermanentOnBattlefield(p, "Tropical Island")
+            val plains = driver.putPermanentOnBattlefield(p, "Plains")
 
             val projected = projector.project(driver.state)
 
-            // Urborg (ts1) adds Swamp to everything first, then Blood Moon (ts2) replaces
-            // nonbasic land subtypes with Mountain. SetBasicLandTypes overwrites the Swamp.
             projected.hasSubtype(urborg, "Mountain") shouldBe true
+            projected.hasSubtype(urborg, "Swamp") shouldBe false
+            projected.hasSubtype(plains, "Swamp") shouldBe false
 
-            // Tropical Island: Urborg adds Swamp, then Blood Moon replaces with Mountain
             projected.hasSubtype(tropIsland, "Mountain") shouldBe true
             projected.hasSubtype(tropIsland, "Island") shouldBe false
         }
@@ -589,20 +584,23 @@ class ClassicLayerScenariosTest : FunSpec({
             cardPredicates = listOf(CardPredicate.IsArtifact, CardPredicate.IsNoncreature)
         )
 
+        // One ability's effect, so its parts share a group and affect the same objects (CR 613.6).
         val MarchOfTheMachinesEffects = listOf(
             // Layer 4: Noncreature artifacts become creatures
             ContinuousEffectData(
                 modification = Modification.AddType("CREATURE"),
                 affectsFilter = AffectsFilter.Generic(
                     GroupFilter(baseFilter = noncreatureArtifactFilter)
-                )
+                ),
+                groupId = "march"
             ),
             // Layer 7b: Set P/T (simplified to 0/0 for test — real card uses CMC)
             ContinuousEffectData(
                 modification = Modification.SetPowerToughness(0, 0),
                 affectsFilter = AffectsFilter.Generic(
                     GroupFilter(baseFilter = noncreatureArtifactFilter)
-                )
+                ),
+                groupId = "march"
             )
         )
 
@@ -1048,7 +1046,7 @@ class ClassicLayerScenariosTest : FunSpec({
     // then GrantKeyword re-adds the keyword.
     // =========================================================================
 
-    context("Scenario 8: Ability removal + keyword grant dependency") {
+    context("Scenario 8: Ability removal + keyword grant timestamps") {
 
         /** 3/3 with flying, first strike, and trample */
         val LoadedCreature = CardDefinition.creature(
@@ -1114,7 +1112,7 @@ class ClassicLayerScenariosTest : FunSpec({
             // Base flying, first strike, trample removed by Ability Drain
             projected.hasKeyword(angel, Keyword.FIRST_STRIKE) shouldBe false
             projected.hasKeyword(angel, Keyword.TRAMPLE) shouldBe false
-            // Flying re-granted by Mass Flying (dependency: drain first, then grant)
+            // Flying re-granted by Mass Flying (drain first, then the newer grant)
             projected.hasKeyword(angel, Keyword.FLYING) shouldBe true
         }
 
@@ -1139,10 +1137,9 @@ class ClassicLayerScenariosTest : FunSpec({
             projected.hasKeyword(angel, Keyword.VIGILANCE) shouldBe true
         }
 
-        test("dependency overrides timestamp: grant BEFORE drain still works") {
-            // Mass Flying enters BEFORE Ability Drain.
-            // Without dependency, pure timestamp would apply grant first, then drain removes.
-            // With dependency, drain is applied first regardless → grant still works.
+        test("a grant older than the drain is lost with the printed abilities") {
+            // The drain doesn't change what Mass Flying applies to or does, so neither effect depends
+            // on the other (CR 613.8a) and timestamps order them (CR 613.7): grant, then removal.
             val driver = createDriver(LoadedCreature, AbilityDrain, MassFlying)
             driver.init()
             val p = driver.activePlayer!!
@@ -1154,8 +1151,7 @@ class ClassicLayerScenariosTest : FunSpec({
 
             val projected = projector.project(driver.state)
 
-            // Dependency overrides timestamp: drain applied first, then grant
-            projected.hasKeyword(angel, Keyword.FLYING) shouldBe true
+            projected.hasKeyword(angel, Keyword.FLYING) shouldBe false
             projected.hasKeyword(angel, Keyword.FIRST_STRIKE) shouldBe false
         }
     }
