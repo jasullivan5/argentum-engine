@@ -43,4 +43,12 @@ val Tatterkite = card("Tatterkite") {
         ruling("2008-05-01", "You can't pay a cost that includes putting a counter on Tatterkite. For example, if Tatterkite is the only creature you control, you can't cast Scarscale Ritual because you can't pay the additional cost.")
         ruling("2008-05-01", "If Tatterkite would enter with counters on it, it enters but doesn't have those counters. For example, if an effect grants it persist and then it's destroyed, it returns to the battlefield without a -1/-1 counter on it.")
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "9505f124-f152-48ce-b0d3-097abdda8e3e",
+        metadata = definition.metadata.copy(
+            scryfallId = "dfaf852c-b8a9-44d4-b2cd-3f1e071a8be9",
+            releaseDate = "2008-05-02",
+        ),
+    )
 }

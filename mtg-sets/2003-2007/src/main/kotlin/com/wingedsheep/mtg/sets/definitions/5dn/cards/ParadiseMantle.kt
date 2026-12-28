@@ -34,4 +34,12 @@ val ParadiseMantle = card("Paradise Mantle") {
         artist = "Greg Hildebrandt"
         imageUri = "https://cards.scryfall.io/normal/front/1/2/1252e9e2-2dd5-4bd6-aa56-f0a0ba056a77.jpg?1783944376"
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "c1121b83-1ba2-473d-89c9-e3bbd4529072",
+        metadata = definition.metadata.copy(
+            scryfallId = "1252e9e2-2dd5-4bd6-aa56-f0a0ba056a77",
+            releaseDate = "2004-06-04",
+        ),
+    )
 }

@@ -69,4 +69,12 @@ val SavageConception = card("Savage Conception") {
                 "to affect it while it's still in the graveyard."
         )
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "494050f4-0a55-415d-9ae9-feb17e61c4e1",
+        metadata = definition.metadata.copy(
+            scryfallId = "b88ab58b-918b-478a-8c6b-a213e2bc87ab",
+            releaseDate = "2008-07-25",
+        ),
+    )
 }

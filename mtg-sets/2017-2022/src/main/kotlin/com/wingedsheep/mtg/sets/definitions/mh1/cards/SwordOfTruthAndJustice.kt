@@ -7,11 +7,11 @@ import com.wingedsheep.sdk.dsl.Filters
 import com.wingedsheep.sdk.dsl.Triggers
 import com.wingedsheep.sdk.dsl.card
 import com.wingedsheep.sdk.model.Rarity
+import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.GrantProtection
 import com.wingedsheep.sdk.scripting.ModifyStats
 import com.wingedsheep.sdk.scripting.events.Recipient
-import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
-import com.wingedsheep.sdk.scripting.targets.TargetObject
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
 
 val SwordOfTruthAndJustice = card("Sword of Truth and Justice") {
     manaCost = "{3}"
@@ -36,13 +36,13 @@ val SwordOfTruthAndJustice = card("Sword of Truth and Justice") {
     triggeredAbility {
         trigger = Triggers.attached.dealsCombatDamage(Recipient.AnyPlayer)
         effect = Effects.Pipeline {
-            val creature = selectTarget(
-                TargetObject(filter = TargetFilter.CreatureYouControl),
-                nonTargeting = true,
-                prompt = "Choose a creature you control to get a +1/+1 counter"
-            )
-            run(Effects.AddCounters(CounterType.PLUS_ONE_PLUS_ONE, 1, creature.asTarget))
-        } then Effects.Proliferate()
+            val creatures = gather(GameObjectFilter.Creature.youControl())
+            ifNotEmpty(creatures) {
+                val chosen = chooseExactly(1, from = creatures)
+                run(Effects.ForEachInCollection(chosen, Effects.AddCounters(CounterType.PLUS_ONE_PLUS_ONE, 1, EffectTarget.IterationEntity)))
+            }
+            run(Effects.Proliferate())
+        }
     }
 
     equipAbility("{2}")
@@ -61,4 +61,12 @@ val SwordOfTruthAndJustice = card("Sword of Truth and Justice") {
         ruling("2023-02-04", "If a permanent ever has both +1/+1 counters and -1/-1 counters on it at the same time, they're removed in pairs as a state-based action so that the permanent has only one of those kinds of counters on it.")
         ruling("2023-02-04", "You don't have to choose every permanent or player that has a counter, only the ones you want to add another counter to. Since \"any number\" includes zero, you don't have to choose any permanents at all, and you don't have to choose any players at all.")
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "7a8baaf9-e21f-41a0-9f15-80764f6e5e68",
+        metadata = definition.metadata.copy(
+            scryfallId = "2be8d24e-1370-4e85-90f2-66b6d6e9c4a4",
+            releaseDate = "2019-06-14",
+        ),
+    )
 }

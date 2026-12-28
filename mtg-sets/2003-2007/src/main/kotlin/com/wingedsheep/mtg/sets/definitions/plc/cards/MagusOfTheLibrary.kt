@@ -55,4 +55,12 @@ val MagusOfTheLibrary = card("Magus of the Library") {
         imageUri = "https://cards.scryfall.io/normal/front/8/9/899db99b-df27-4848-a23d-5c645deae450.jpg?1783943140"
         ruling("2004-10-04", "You may tap multiples of these in response to each other because the requirement for 7 cards is checked only at the time the ability is announced and not again when it resolves.")
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "69266cb7-50eb-43d2-96d6-fc3c85be49f7",
+        metadata = definition.metadata.copy(
+            scryfallId = "899db99b-df27-4848-a23d-5c645deae450",
+            releaseDate = "2007-02-02",
+        ),
+    )
 }

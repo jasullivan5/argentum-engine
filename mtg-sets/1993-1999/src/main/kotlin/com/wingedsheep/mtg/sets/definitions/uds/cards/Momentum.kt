@@ -45,4 +45,12 @@ val Momentum = card("Momentum") {
         imageUri = "https://cards.scryfall.io/normal/front/1/0/10bd11a2-7cab-4d3f-b52b-f5bb66fbbec6.jpg?1783946061"
         ruling("2004-10-04", "Putting on a counter is optional. If you forget, you can't go back later even if it is something you usually do.")
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "80875914-df4c-4b05-8c4d-658ff477c956",
+        metadata = definition.metadata.copy(
+            scryfallId = "10bd11a2-7cab-4d3f-b52b-f5bb66fbbec6",
+            releaseDate = "1999-06-07",
+        ),
+    )
 }
