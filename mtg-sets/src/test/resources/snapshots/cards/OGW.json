@@ -1744,7 +1744,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "nonland permanent"
+                        "group": {
+                            "baseFilter": "nonland permanent"
+                        }
                     },
                     "storeAs": "returnAllToHand_gathered"
                 },
@@ -3683,7 +3685,28 @@
                     }
                 },
                 {
-                    "type": "BecomeCreature",
+                    "type": "SetCreatureSubtypes",
+                    "subtypes": [
+                        "Elephant"
+                    ],
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "duration": "EndOfTurn"
+                },
+                {
+                    "type": "ChangeColor",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t0"
+                    },
+                    "colors": [
+                        "GREEN"
+                    ]
+                },
+                {
+                    "type": "SetBaseStats",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -3696,12 +3719,7 @@
                         "type": "Fixed",
                         "amount": 3
                     },
-                    "creatureTypes": [
-                        "Elephant"
-                    ],
-                    "colors": [
-                        "GREEN"
-                    ]
+                    "duration": "EndOfTurn"
                 }
             ]
         },
@@ -4760,11 +4778,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -4772,32 +4791,6 @@
                         "baseFilter": "creature|enchantment ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Isolation Zone:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -5493,7 +5486,7 @@
                             "amount": 7
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -5502,7 +5495,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -8766,13 +8759,13 @@
                     ],
                     "imageUri": "https://cards.scryfall.io/normal/front/d/b/db67bc06-b6c9-49a0-beef-4d35842497cb.jpg?1783937859",
                     "dynamicPower": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
                     },
                     "dynamicToughness": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"

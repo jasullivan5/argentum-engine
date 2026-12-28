@@ -37,11 +37,11 @@ class GameObjectFilterCompositionTest : DescribeSpec({
             exception.message shouldContain "withControllerPredicate"
         }
 
-        it("rejects a right-hand side whose anyOf union would be silently dropped") {
+        it("preserves the union on either side of a shared restriction") {
             val union = GameObjectFilter.Artifact or GameObjectFilter.Creature.tapped()
-            shouldThrow<IllegalArgumentException> {
-                GameObjectFilter.Creature and union
-            }
+            val gate = GameObjectFilter.Any.youControl()
+            (gate and union) shouldBe union.youControl()
+            (union and gate) shouldBe union.youControl()
         }
     }
 
@@ -120,7 +120,7 @@ class GameObjectFilterCompositionTest : DescribeSpec({
                     ControllerPredicate.OwnedByYou,
                     ControllerPredicate.Not(ControllerPredicate.ControlledByYou),
                 )
-            ).description shouldBe "you own and not you control"
+            ).description shouldBe "you own and you don't control"
         }
     }
 })

@@ -30,7 +30,11 @@ class DealDamagePerEntityInZoneExecutor(private val zones: ZoneTransitionService
         context: EffectContext
     ): EffectResult {
         // Count how many of the tracked entities are still in the specified zone
-        val stillInZone = effect.entityIds.count { entityId ->
+        // (bound as ids when a delayed trigger captured them, else read from the running pipeline)
+        val tracked = effect.entityIds.ifEmpty {
+            effect.collectionName?.let { context.pipeline.storedCollections[it] }.orEmpty()
+        }
+        val stillInZone = tracked.count { entityId ->
             state.zones.any { (zoneKey, entities) ->
                 zoneKey.zoneType == effect.zone && entityId in entities
             }
@@ -55,6 +59,6 @@ class DealDamagePerEntityInZoneExecutor(private val zones: ZoneTransitionService
         val targets = if (effect.target is EffectTarget.PlayerRef) context.resolvePlayerTargets(effect.target, state)
             else listOfNotNull(context.resolveTarget(effect.target, state))
         return DamageReplacementChain.deal(zones, state,
-            targets.map { DamageReplacementChain.Instance(sourceId, it, totalDamage, sourceRef = damageSourceRef) }, effect, context)
+            targets.map { DamageReplacementChain.Instance(sourceId, it, totalDamage, sourceRef = damageSourceRef) }, context.causeControllerId, effect, context)
     }
 }

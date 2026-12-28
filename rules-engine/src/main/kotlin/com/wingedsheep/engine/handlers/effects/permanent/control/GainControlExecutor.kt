@@ -7,7 +7,9 @@ import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.mechanics.layers.Layer
 import com.wingedsheep.engine.mechanics.layers.SerializableModification
 import com.wingedsheep.engine.mechanics.layers.addFloatingEffect
+import com.wingedsheep.engine.mechanics.layers.isSourceKeyed
 import com.wingedsheep.engine.mechanics.sba.permanent.EndedDurationExpiryCheck
+import com.wingedsheep.engine.mechanics.monarch.DesignationDurations
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.SummoningSicknessComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
@@ -57,12 +59,20 @@ class GainControlExecutor : EffectExecutor<GainControlEffect> {
             return EffectResult.success(state)
         }
 
+        if (targetId !in state.getBattlefield() && targetId !in state.stack) return EffectResult.success(state)
+        if (!DesignationDurations.begins(state, effect.duration, context)) return EffectResult.success(state)
+
         val newControllerId = context.controllerId
 
         // Use projected controller so floating-effect-based control changes are respected
         val currentControllerId = state.projectedState.getController(targetId)
             ?: targetContainer.get<ControllerComponent>()?.playerId
-        if (currentControllerId == newControllerId) return EffectResult.success(state)
+        // Controlling it already makes this a no-op only when nothing can take that control away: a
+        // permanent held "until end of turn" (Threaten) and then gained for good (Brand) stays.
+        val alreadyControls = currentControllerId == newControllerId
+        if (alreadyControls && targetContainer.get<ControllerComponent>()?.playerId == newControllerId &&
+            state.floatingEffects.none { it.effect.layer == Layer.CONTROL && targetId in it.effect.affectedEntities }
+        ) return EffectResult.success(state)
 
         // "for as long as that Aura is attached to it" (Eriette): the control effect's duration
         // tracks the *attachment* (the Aura/Equipment), not the card whose ability granted control.
@@ -73,9 +83,10 @@ class GainControlExecutor : EffectExecutor<GainControlEffect> {
                 context.copy(sourceId = context.triggeringEntityId ?: context.sourceId)
             } else context
 
-        // Remove any previous Layer.CONTROL floating effects from the same source on the same target
+        // Remove any previous Layer.CONTROL floating effects from the same source on the same target,
+        // unless one of them may be what gives this player control for longer than the new one.
         val filteredEffects = state.floatingEffects.filter { floating ->
-            !(floating.sourceId == floatingContext.sourceId &&
+            alreadyControls || !(floating.sourceId == floatingContext.sourceId &&
               floating.effect.layer == Layer.CONTROL &&
               targetId in floating.effect.affectedEntities)
         }
@@ -99,6 +110,9 @@ class GainControlExecutor : EffectExecutor<GainControlEffect> {
             return EffectResult.success(state)
         }
 
+        // Control didn't change hands, so nothing that follows from a change of controller does.
+        if (alreadyControls) return EffectResult.success(stateWithControlEffect)
+
         // Ordinary control changes make the creature unable to attack/tap this turn. Old Man of
         // the Sea's duration is the long-lived exception in this engine: keeping the source tapped
         // preserves the stolen creature as usable under the new controller.
@@ -109,7 +123,7 @@ class GainControlExecutor : EffectExecutor<GainControlEffect> {
         }
 
         val newState = stateWithSickness
-            .let { clearRingBearerOnControlChange(it, targetId, newControllerId) }
+            .let { afterControlChange(it, targetId, newControllerId) }
 
         val events = listOf(
             ControlChangedEvent(
@@ -149,16 +163,8 @@ class GainControlExecutor : EffectExecutor<GainControlEffect> {
         Duration.WhileAffectedAttachedToSource,
         Duration.WhileControlledByController,
         Duration.WhileAffectedTapped,
+        Duration.WhileAffectedEnchanted,
         is Duration.WhileAffectedHasCounter -> true
-        else -> false
-    }
-
-    private fun Duration.isSourceKeyed(): Boolean = when (this) {
-        is Duration.WhileSourceOnBattlefield,
-        is Duration.WhileSourceTapped,
-        is Duration.WhileSourceTappedAndAffectedPowerAtMostSource,
-        is Duration.WhileYouControlSource,
-        is Duration.WhileYouControlSourceAndSourceTapped -> true
         else -> false
     }
 
@@ -197,7 +203,9 @@ class GainControlExecutor : EffectExecutor<GainControlEffect> {
             spell: SpellOnStackComponent,
             newControllerId: EntityId
         ): GameState = state.updateEntity(spellId) { container ->
-            val updated = container.with(spell.copy(casterId = newControllerId))
+            val updated = container.with(
+                spell.copy(casterId = newControllerId, originalCasterId = spell.castBy)
+            )
             if (updated.has<ControllerComponent>()) updated.with(ControllerComponent(newControllerId)) else updated
         }
     }

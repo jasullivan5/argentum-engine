@@ -990,7 +990,8 @@
                         "dynamicToughness": {
                             "type": "Fixed",
                             "amount": 2
-                        }
+                        },
+                        "templateSource": "KEYWORD"
                     },
                     "descriptionOverride": "Put 2 +1/+1 counter(s) on this creature. If you don't, create a 2/2 white Spirit creature token."
                 },
@@ -1256,7 +1257,7 @@
                 "effect": {
                     "type": "CreateToken",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -1272,7 +1273,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create X, where X is the number of creature cards in your graveyard tapped and attacking 1/1 red Warrior creature tokens. Sacrifice those tokens at the beginning of the next end step."
             }
@@ -1958,7 +1960,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create 2 tapped and attacking 1/1 red Warrior creature tokens. Sacrifice those tokens at the beginning of the next end step."
             }
@@ -2156,7 +2159,21 @@
                             "requirement": {
                                 "type": "TargetObject",
                                 "filter": {
-                                    "baseFilter": "creature Dragon white ctrl:you"
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "HasSubtype",
+                                                "subtype": "Dragon"
+                                            },
+                                            {
+                                                "type": "HasColor",
+                                                "color": "WHITE",
+                                                "fixedColor": true
+                                            }
+                                        ],
+                                        "controllerPredicate": "ControlledByYou"
+                                    }
                                 }
                             },
                             "storeAs": "target0",
@@ -2177,7 +2194,21 @@
                             "requirement": {
                                 "type": "TargetObject",
                                 "filter": {
-                                    "baseFilter": "creature Dragon blue ctrl:you"
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "HasSubtype",
+                                                "subtype": "Dragon"
+                                            },
+                                            {
+                                                "type": "HasColor",
+                                                "color": "BLUE",
+                                                "fixedColor": true
+                                            }
+                                        ],
+                                        "controllerPredicate": "ControlledByYou"
+                                    }
                                 }
                             },
                             "storeAs": "target2",
@@ -2198,7 +2229,21 @@
                             "requirement": {
                                 "type": "TargetObject",
                                 "filter": {
-                                    "baseFilter": "creature Dragon black ctrl:you"
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "HasSubtype",
+                                                "subtype": "Dragon"
+                                            },
+                                            {
+                                                "type": "HasColor",
+                                                "color": "BLACK",
+                                                "fixedColor": true
+                                            }
+                                        ],
+                                        "controllerPredicate": "ControlledByYou"
+                                    }
                                 }
                             },
                             "storeAs": "target4",
@@ -2219,7 +2264,21 @@
                             "requirement": {
                                 "type": "TargetObject",
                                 "filter": {
-                                    "baseFilter": "creature Dragon red ctrl:you"
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "HasSubtype",
+                                                "subtype": "Dragon"
+                                            },
+                                            {
+                                                "type": "HasColor",
+                                                "color": "RED",
+                                                "fixedColor": true
+                                            }
+                                        ],
+                                        "controllerPredicate": "ControlledByYou"
+                                    }
                                 }
                             },
                             "storeAs": "target6",
@@ -2240,7 +2299,21 @@
                             "requirement": {
                                 "type": "TargetObject",
                                 "filter": {
-                                    "baseFilter": "creature Dragon green ctrl:you"
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "HasSubtype",
+                                                "subtype": "Dragon"
+                                            },
+                                            {
+                                                "type": "HasColor",
+                                                "color": "GREEN",
+                                                "fixedColor": true
+                                            }
+                                        ],
+                                        "controllerPredicate": "ControlledByYou"
+                                    }
                                 }
                             },
                             "storeAs": "target8",
@@ -3257,7 +3330,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create 3 tapped and attacking 1/1 red Warrior creature tokens. Sacrifice those tokens at the beginning of the next end step."
             }
@@ -3292,7 +3366,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature|enchantment"
+                                "group": {
+                                    "baseFilter": "creature|enchantment"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -3504,7 +3580,8 @@
                             "dynamicToughness": {
                                 "type": "Fixed",
                                 "amount": 1
-                            }
+                            },
+                            "templateSource": "KEYWORD"
                         },
                         "descriptionOverride": "Put 1 +1/+1 counter(s) on this creature. If you don't, create a 1/1 white Spirit creature token."
                     }
@@ -4123,7 +4200,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create a tapped and attacking 1/1 red Warrior creature token. Sacrifice it at the beginning of the next end step."
             }
@@ -4683,7 +4761,8 @@
                         "dynamicToughness": {
                             "type": "Fixed",
                             "amount": 3
-                        }
+                        },
+                        "templateSource": "KEYWORD"
                     },
                     "descriptionOverride": "Put 3 +1/+1 counter(s) on this creature. If you don't, create a 3/3 white Spirit creature token."
                 },
@@ -5996,7 +6075,8 @@
                         "dynamicToughness": {
                             "type": "Fixed",
                             "amount": 1
-                        }
+                        },
+                        "templateSource": "KEYWORD"
                     },
                     "descriptionOverride": "Put 1 +1/+1 counter(s) on this creature. If you don't, create a 1/1 white Spirit creature token."
                 },
@@ -7199,7 +7279,7 @@
                 },
                 "binding": "ANY",
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -7347,7 +7427,7 @@
                 "count": 1,
                 "selfOnly": true,
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             }
@@ -7531,7 +7611,8 @@
                         "dynamicToughness": {
                             "type": "Fixed",
                             "amount": 2
-                        }
+                        },
+                        "templateSource": "KEYWORD"
                     },
                     "descriptionOverride": "Put 2 +1/+1 counter(s) on this creature. If you don't, create a 2/2 white Spirit creature token."
                 },
@@ -7582,7 +7663,8 @@
                         "dynamicToughness": {
                             "type": "Fixed",
                             "amount": 2
-                        }
+                        },
+                        "templateSource": "KEYWORD"
                     },
                     "descriptionOverride": "Put 2 +1/+1 counter(s) on this creature. If you don't, create a 2/2 white Spirit creature token."
                 },
@@ -7644,7 +7726,10 @@
                         }
                     ]
                 },
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             }
         ]
     },
@@ -8344,7 +8429,8 @@
                         "dynamicToughness": {
                             "type": "Fixed",
                             "amount": 1
-                        }
+                        },
+                        "templateSource": "KEYWORD"
                     },
                     "descriptionOverride": "Put 1 +1/+1 counter(s) on this creature. If you don't, create a 1/1 white Spirit creature token."
                 },
@@ -8901,7 +8987,8 @@
                                 "Spirit"
                             ],
                             "dynamicPower": "XValue",
-                            "dynamicToughness": "XValue"
+                            "dynamicToughness": "XValue",
+                            "templateSource": "KEYWORD"
                         },
                         "descriptionOverride": "Put X +1/+1 counter(s) on this creature. If you don't, create a X/X white Spirit creature token."
                     },
@@ -8956,9 +9043,8 @@
                                 "source": {
                                     "type": "TopOfLibrary",
                                     "count": {
-                                        "type": "Count",
+                                        "type": "AggregateBattlefield",
                                         "player": "You",
-                                        "zone": "Battlefield",
                                         "filter": "land"
                                     },
                                     "isMill": true
@@ -9000,7 +9086,7 @@
                     "type": "AddDynamicCounters",
                     "counterType": "PLUS_ONE_PLUS_ONE",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "land"
@@ -10019,11 +10105,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -10037,32 +10124,6 @@
             },
             {
                 "id": "Mardu Siegebreaker:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
-            },
-            {
-                "id": "Mardu Siegebreaker:3",
                 "trigger": "AttackEvent",
                 "effect": {
                     "type": "Composite",
@@ -10905,7 +10966,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create a tapped and attacking 1/1 red Warrior creature token. Sacrifice it at the beginning of the next end step."
             },
@@ -12087,7 +12149,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create a tapped and attacking 1/1 red Warrior creature token. Sacrifice it at the beginning of the next end step."
             },
@@ -13757,7 +13820,8 @@
                         "dynamicToughness": {
                             "type": "Fixed",
                             "amount": 2
-                        }
+                        },
+                        "templateSource": "KEYWORD"
                     },
                     "descriptionOverride": "Put 2 +1/+1 counter(s) on this creature. If you don't, create a 2/2 white Spirit creature token."
                 },
@@ -14337,7 +14401,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create a tapped and attacking 1/1 red Warrior creature token. Sacrifice it at the beginning of the next end step."
             }
@@ -14666,7 +14731,8 @@
                                 "dynamicToughness": {
                                     "type": "Fixed",
                                     "amount": 1
-                                }
+                                },
+                                "templateSource": "KEYWORD"
                             },
                             "descriptionOverride": "Put 1 +1/+1 counter(s) on this creature. If you don't, create a 1/1 white Spirit creature token."
                         }
@@ -15129,7 +15195,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create a tapped and attacking 1/1 red Warrior creature token. Sacrifice it at the beginning of the next end step."
             }
@@ -15153,9 +15220,8 @@
                 "effect": {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "creature"
                     },
                     "target": {
@@ -15314,11 +15380,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -15326,32 +15393,6 @@
                         "baseFilter": "artifact|creature ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Static Snare:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ],
@@ -15425,7 +15466,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Library"
                                     },
@@ -15599,11 +15640,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -15611,32 +15653,6 @@
                         "baseFilter": "nonland permanent ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Stormplain Detainment:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -15813,7 +15829,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature",
+                        "group": {
+                            "baseFilter": "creature"
+                        },
                         "player": {
                             "type": "BoundVariable",
                             "name": "t0"
@@ -17045,7 +17063,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -17163,7 +17181,10 @@
                         }
                     ]
                 },
-                "interveningIf": "TriggeringEntityWasCast",
+                "interveningIf": {
+                    "type": "TriggeringEntityWasCast",
+                    "caster": "You"
+                },
                 "descriptionOverride": "Whenever a creature you control enters, if you cast it, destroy that creature, then create a 2/2 black Zombie Druid creature token."
             }
         ],
@@ -18330,7 +18351,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create a tapped and attacking 1/1 red Warrior creature token. Sacrifice it at the beginning of the next end step."
             },
@@ -18498,7 +18520,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create 2 tapped and attacking 1/1 red Warrior creature tokens. Sacrifice those tokens at the beginning of the next end step."
             }
@@ -18779,11 +18802,12 @@
                                     "type": "CounterCount",
                                     "counterType": null
                                 }
-                            }
+                            },
+                            "templateSource": "KEYWORD"
                         },
-                        "descriptionOverride": "Put this creature's the number of counters +1/+1 counter(s) on that creature. If you don't, create a this creature's the number of counters/this creature's the number of counters white Spirit creature token."
+                        "descriptionOverride": "Put the number of counters on this permanent +1/+1 counter(s) on that creature. If you don't, create a the number of counters on this permanent/the number of counters on this permanent white Spirit creature token."
                     },
-                    "descriptionOverride": "Put this creature's the number of counters +1/+1 counter(s) on that creature. If you don't, create a this creature's the number of counters/this creature's the number of counters white Spirit creature token."
+                    "descriptionOverride": "Put the number of counters on this permanent +1/+1 counter(s) on that creature. If you don't, create a the number of counters on this permanent/the number of counters on this permanent white Spirit creature token."
                 },
                 "descriptionOverride": "Whenever another nontoken creature you control enters, it endures X, where X is the number of counters on this creature."
             }
@@ -19482,7 +19506,10 @@
                         }
                     ]
                 },
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             }
         ]
     },
@@ -19617,7 +19644,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create a tapped and attacking 1/1 red Warrior creature token. Sacrifice it at the beginning of the next end step."
             }
@@ -19676,7 +19704,8 @@
                     "imageUri": "https://cards.scryfall.io/normal/front/7/e/7edc0515-a130-45a7-aa09-0e23bba41587.jpg?1742506712",
                     "tapped": true,
                     "attacking": true,
-                    "sacrificeAtStep": "END"
+                    "sacrificeAtStep": "END",
+                    "templateSource": "KEYWORD"
                 },
                 "descriptionOverride": "Whenever this creature attacks, create 2 tapped and attacking 1/1 red Warrior creature tokens. Sacrifice those tokens at the beginning of the next end step."
             }
@@ -19685,7 +19714,14 @@
             {
                 "type": "ConditionalStaticAbility",
                 "ability": {
-                    "type": "CantBeSacrificed",
+                    "type": "GrantStaticAbility",
+                    "ability": {
+                        "type": "CantBeSacrificed",
+                        "filter": {
+                            "baseFilter": "permanent",
+                            "scope": "Self"
+                        }
+                    },
                     "filter": {
                         "baseFilter": "token Warrior ctrl:you"
                     }

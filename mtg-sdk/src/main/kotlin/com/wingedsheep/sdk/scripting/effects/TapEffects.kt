@@ -1,9 +1,10 @@
 package com.wingedsheep.sdk.scripting.effects
 
+import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.targets.selfNounToken
-import com.wingedsheep.sdk.scripting.text.TextReplacer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -86,9 +87,14 @@ data class TapUntapCollectionEffect(
 @Serializable
 data class PhaseOutEffect(
     val target: EffectTarget = EffectTarget.Self,
-    val cantPhaseIn: Duration? = null
+    val cantPhaseIn: Duration? = null,
+    /** When supplied, phase this entire collection out simultaneously in place of [target]. */
+    val collectionName: String? = null
 ) : Effect {
     init {
+        require(collectionName == null || target == EffectTarget.Self) {
+            "PhaseOutEffect phases out either its target or a collection, not both"
+        }
         require(cantPhaseIn == null || cantPhaseIn is Duration.WhileYouControlSource ||
             cantPhaseIn == Duration.EndOfYourNextTurn) {
             "PhaseOutEffect.cantPhaseIn supports WhileYouControlSource and EndOfYourNextTurn, not $cantPhaseIn"
@@ -96,7 +102,8 @@ data class PhaseOutEffect(
     }
 
     override val description: String = buildString {
-        append("${target.description} phases out")
+        if (collectionName == null) append("${target.description} phases out")
+        else append("Those permanents phase out")
         when (cantPhaseIn) {
             null -> {}
             is Duration.WhileYouControlSource -> append(". It can't phase in ${cantPhaseIn.description}")
@@ -108,8 +115,8 @@ data class PhaseOutEffect(
 /**
  * Phase a target permanent out **indefinitely**, linked to the effect's source: it stays phased
  * out (it does not phase in at its controller's untap step) until the source leaves the
- * battlefield, at which point a [PhaseInLinkedToSourceEffect] on the source's leaves trigger phases
- * it back in. The structural analogue of `ExileUntilLeavesEffect`, but with phasing (Oubliette).
+ * battlefield, and phases in immediately then, without using the stack. The structural analogue of
+ * [MoveUntilSourceLeavesEffect], but with phasing (Oubliette, Out of Time).
  *
  * @property tapOnPhaseIn Tap the permanent when it phases back in (Oubliette: "Tap that creature as
  *   it phases in this way").
@@ -118,7 +125,12 @@ data class PhaseOutEffect(
 @Serializable
 data class PhaseOutUntilLeavesEffect(
     val target: EffectTarget = EffectTarget.ContextTarget(0),
-    val tapOnPhaseIn: Boolean = false
+    val tapOnPhaseIn: Boolean = false,
+    /**
+     * The source prints its own "when this … leaves the battlefield, that permanent phases in"
+     * ([PhaseInLinkedToSourceEffect]), so the permanent waits for that ability to resolve (The Pandorica).
+     */
+    val returnsByAbility: Boolean = false
 ) : Effect {
     override val description: String = buildString {
         append("${target.description} phases out until this leaves the battlefield")
@@ -128,11 +140,29 @@ data class PhaseOutUntilLeavesEffect(
 
 /**
  * Phase in every permanent that was phased out "until source leaves" by the effect's source
- * (matched on the stored source link). Paired with [PhaseOutUntilLeavesEffect] on the source's
- * leaves-battlefield trigger (Oubliette).
+ * (matched on the stored source link). For a source that prints this as an ability of its own, paired
+ * with [PhaseOutUntilLeavesEffect.returnsByAbility] (The Pandorica).
  */
 @SerialName("PhaseInLinkedToSource")
 @Serializable
 data object PhaseInLinkedToSourceEffect : Effect {
     override val description: String = "phase in the permanents this phased out"
+}
+
+/**
+ * Apply the simultaneous phasing event to every permanent matching [filter], whoever controls it:
+ * phased-out ones phase in, and those with phasing phase out. PhaseOutEffect acts on
+ * visible targets only. PhaseInLinkedToSourceEffect can only restore a specific source's group.
+ */
+@SerialName("PerformPhasing")
+@Serializable
+data class PerformPhasingEffect(val filter: GameObjectFilter) : Effect {
+    override val description: String =
+        "All phased-out ${filter.description}s phase in and all ${filter.description}s with phasing " +
+            "phase out simultaneously"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter !== filter) copy(filter = newFilter) else this
+    }
 }

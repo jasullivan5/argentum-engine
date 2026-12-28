@@ -10,7 +10,7 @@
  * (localStorage). Server validation reuses POST /api/decks/validate.
  */
 import { memo, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
   useDeckLibrary,
   commandersOf,
@@ -72,7 +72,7 @@ import {
 import {
   canCrown,
   canPairAsCommanders,
-  commanderIdentityOf,
+  deckIdentityOf,
   isWithinIdentity,
   toggleCommanderDesignation,
 } from './commanderPairing'
@@ -754,8 +754,10 @@ export function DeckbuilderPage() {
   // whenever the designation changes; the chip in the search bar turns it off.
   const designatedCommanderCards = useCommanderCards(commanders, catalogIndex)
   const catalogIdentity = useMemo(
-    () => (isCommanderFormat && designatedCommanderCards.length > 0 ? commanderIdentityOf(designatedCommanderCards) : null),
-    [isCommanderFormat, designatedCommanderCards],
+    () => (isCommanderFormat && designatedCommanderCards.length > 0
+      ? deckIdentityOf(designatedCommanderCards, Object.keys(deckCards).flatMap((name) => catalogIndex[name] ?? []))
+      : null),
+    [isCommanderFormat, designatedCommanderCards, deckCards, catalogIndex],
   )
   const [restrictToIdentity, setRestrictToIdentity] = useState(true)
   const commandersKey = commanders.join('\n')
@@ -3499,9 +3501,10 @@ const DeckRow = memo(function DeckRow({
   const isCommanderRow = showCommanderControls && commanders.includes(entry.name)
   const commander = commanders[0] ?? null
   // Crown eligibility is a hint off the server's own `canBeCommander` flag (legendary creatures,
-  // and cards that say they can be your commander — not planeswalkers in general), plus a
-  // legendary Background as the partner of a "Choose a Background" commander. The server's
-  // validation is the authoritative gate, pairs included (INVALID_COMMANDER_PAIR).
+  // Vehicles and Spacecraft with power and toughness, and cards that say they can be your
+  // commander — not planeswalkers in general), plus a legendary Background as the partner of a
+  // "Choose a Background" commander. The server's validation is the authoritative gate, pairs
+  // included (INVALID_COMMANDER_PAIR).
   const canBeCommander = !!entry.card && canCrown(entry.card, isCommanderRow, commanderCards)
   // Whether a crown click would add this card as the partner of the single commander.
   const firstCommanderCard = commanderCards.length === 1 && commanders.length === 1 ? commanderCards[0] : undefined
@@ -3658,7 +3661,7 @@ const DeckRow = memo(function DeckRow({
             unknown
               ? 'Card not implemented'
               : !canBeCommander
-              ? 'Only legendary creatures, or cards that say they can be your commander, can be commanders. A Background joins a "Choose a Background" commander.'
+              ? 'Only legendary creatures, Vehicles and Spacecraft with power and toughness, or cards that say they can be your commander, can be commanders. A Background joins a "Choose a Background" commander.'
               : isCommanderRow
               ? 'Commander — click to unset'
               : pairsAsPartner

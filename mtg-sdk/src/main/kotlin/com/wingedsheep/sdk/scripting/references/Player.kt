@@ -4,6 +4,14 @@ import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+/** Seating around the table. Left is turn order. The numeric note leaves zero for no choice. */
+@Serializable
+enum class SeatDirection(val label: String, val note: Int) {
+    LEFT("Left", 1), RIGHT("Right", 2);
+
+    val opposite: SeatDirection get() = if (this == LEFT) RIGHT else LEFT
+}
+
 /**
  * Unified player reference type.
  *
@@ -20,6 +28,24 @@ sealed interface Player {
     // Static Player References
     // =============================================================================
 
+    /**
+     * The next active player on one side of [from], optionally passing over teammates.
+     * [EachStartingWithYou] enumerates the whole table and [AnOpponent] knows neither
+     * a seat nor a direction. This names just one player relative to any single seat.
+     */
+    @SerialName("Neighbor")
+    @Serializable
+    data class Neighbor(
+        val direction: SeatDirection,
+        val from: Player = You,
+        val opponentsOnly: Boolean = false,
+    ) : Player {
+        init { require(!from.isPlural) }
+        override val description: String =
+            "the nearest " + (if (opponentsOnly) "opponent" else "player") +
+                " to ${from.possessive} ${direction.label.lowercase()}"
+    }
+
     /** The controller of the ability/effect */
     @SerialName("You")
     @Serializable
@@ -30,9 +56,9 @@ sealed interface Player {
     /**
      * A genuinely non-targeted "an opponent" — used only where the printed text has a
      * single opponent act without targeting them (a chooser: "an opponent chooses a
-     * creature type", "choose ... an opponent"). The engine currently resolves this to
-     * the controller's first opponent in turn order; the proper multiplayer flow (the
-     * controller picks which opponent) is tracked in `backlog/multiplayer.md`.
+     * creature type", "choose ... an opponent"). As an as-enters chooser the
+     * controller picks which opponent. An effect takes the first opponent in turn order, so "an
+     * opponent gains control of …" runs `Effects.ChooseOpponent()` and names [ChosenOpponent].
      *
      * Do NOT use this for:
      * - "target opponent" → [TargetOpponent]
@@ -115,6 +141,22 @@ sealed interface Player {
     @Serializable
     data object EachOtherPlayer : Player {
         override val description: String = "each other player"
+    }
+
+    /**
+     * Each of your teammates still in the game, in turn order — "each of your teammates" (Imperial
+     * Mask). Never includes you, and names nobody when you have no teammates, so every two-player and
+     * free-for-all game makes it empty.
+     *
+     * The closest neighbours don't take the axis: [EachOtherPlayer] is your teammates *and* your
+     * opponents, and [EachOpponent] is never a teammate (CR 102.3). Like both, a
+     * plural reference: it fans out in effect, loop and counting slots and has no single-player
+     * resolution.
+     */
+    @SerialName("EachTeammate")
+    @Serializable
+    data object EachTeammate : Player {
+        override val description: String = "each of your teammates"
     }
 
     /** All players */
@@ -279,6 +321,7 @@ sealed interface Player {
      * [com.wingedsheep.sdk.scripting.targets.TargetOpponent.restriction]. It only resolves
      * inside that restriction-evaluation context (where `EffectContext.candidatePlayerId`
      * is set) — at effect-execution time there is no candidate, so it resolves to nothing.
+     * In the condition of a `PlayersCantCastSpells` it is the player who would cast the spell.
      * Reach it through the `Conditions.candidate*` facade rather than constructing it by hand.
      *
      * Inside an object filter's dynamic cap (`manaValueAtMostDynamic`, `powerAtMostDynamic`, …)
@@ -339,6 +382,26 @@ sealed interface Player {
     }
 
     /**
+     * The player targeted by the ability linked to this one (CR 607.1) — the one printed beside it
+     * that sets [com.wingedsheep.sdk.scripting.TriggeredAbility.linksTargetedPlayer]. "When this
+     * creature leaves the battlefield, **that player** gains 6 life" (Laquatus's Champion) names
+     * whoever its enters ability targeted, whether that ability resolved, was countered or is still
+     * on the stack; if its target was changed, the new one. Only the source's own stay on the
+     * battlefield counts (CR 400.7). Nobody when the linked ability never targeted anyone.
+     *
+     * A linked ability that was copied may have targeted several players; then this is each of them,
+     * once, in APNAP order. An effect that takes only one player needs a `ForEachPlayer` around it.
+     *
+     * [ChosenPlayer] is chosen as the permanent enters and is forgotten when it leaves;
+     * [TargetPlayer] is the resolving ability's own target.
+     */
+    @SerialName("TargetedByLinkedAbility")
+    @Serializable
+    data object TargetedByLinkedAbility : Player {
+        override val description: String = "that player"
+    }
+
+    /**
      * The player enchanted by the source Aura — read from the source's
      * [com.wingedsheep.engine.state.components.battlefield.AttachedToComponent] target id when it
      * is a player. Used by "enchant player" Auras (Grievous Wound) for both the payoff target
@@ -379,7 +442,9 @@ sealed interface Player {
      * Distinct from [ControllerOfSource], which stays the enchantment's controller inside such a
      * loop, and from [ControllerOf], which reads the effect's first *chosen target*. A
      * `CantAttackUnless` condition binds the creature being checked, so there it is the player
-     * attacking with it (Angelic Arbiter). Null outside a ForEach-over-entities or that check.
+     * attacking with it (Angelic Arbiter). A `CantBlockUnless` condition binds the attacker to be
+     * blocked, so there it is the attacking player (Mogg Toady). Null outside a
+     * ForEach-over-entities or those checks.
      */
     @SerialName("ControllerOfIterationEntity")
     @Serializable
@@ -429,7 +494,7 @@ sealed interface Player {
         val entity: EffectTarget.SingleEntity = EffectTarget.ContextTarget(0),
     ) : Player {
         override val description: String
-            get() = if (entity == EffectTarget.TriggeringEntity) "that creature's owner" else "its owner"
+            get() = if (entity == EffectTarget.TriggeringEntity) "$targetDescription's owner" else "its owner"
     }
 
     /**
@@ -444,13 +509,13 @@ sealed interface Player {
      * `controllerId` set to that candidate, so `You` inside the loop means "the player being
      * tested". A comparison against the ability's *own* controller then has no reference left to
      * reach for — the shape of "for each opponent who has more cards in hand **than you**"
-     * (Wojek Investigator), which is `CountPlayersWith(EachOpponent, Compare(Count(You, HAND),
-     * GT, Count(ControllerOfSource, HAND)))`.
+     * (Wojek Investigator), which is `CountPlayersWith(EachOpponent, Compare(DynamicAmounts.count(You, HAND),
+     * GT, DynamicAmounts.count(ControllerOfSource, HAND)))`.
      *
      * Outside such a loop, prefer [You]. Note the pairing with [OwnerOfSource]: that one reads the
-     * source's *owner* (right when control and ownership diverge and the card says "its owner");
-     * this one follows control, so a stolen permanent's ability compares against whoever controls
-     * it now, as "you" always does.
+     * source's *owner* (right when control and ownership diverge and the card says "its owner").
+     * Inside a loop over players this is the controller of the resolving spell or ability, even if
+     * its source has changed controllers since; elsewhere it reads the source's controller.
      */
     @SerialName("ControllerOfSource")
     @Serializable
@@ -545,6 +610,15 @@ sealed interface Player {
         override val description: String = "the granting permanent's controller"
     }
 
+    /** A list-only reference needs a player loop when each player receives a separate effect. */
+    val isPlural: Boolean
+        get() = when (this) {
+            Each, EachOpponent, EachOtherPlayer, EachDefendingPlayer, EachAttackedPlayer,
+            EachTargetedPlayer, ActivePlayerFirst, EachStartingWithYou, EachStartingWithNextOpponent,
+            OwnersOfLinkedExile, is InCollection -> true
+            else -> false
+        }
+
     // =============================================================================
     // Possessive Forms (for descriptions)
     // =============================================================================
@@ -570,13 +644,14 @@ sealed interface Player {
             EachStartingWithNextOpponent -> "each player's"
             EachOpponent -> "each opponent's"
             EachOtherPlayer -> "each other player's"
+            EachTeammate -> "each of your teammates'"
             Any -> "a player's"
             is ContextPlayer -> "that player's"
-            is BoundVariable -> "$description's"
+            is BoundVariable, is Neighbor -> "$description's"
             Candidate -> "that player's"
             TriggeringPlayer -> "that player's"
             ChosenOpponent -> "the chosen player's"
-            ChosenPlayer -> "that player's"
+            ChosenPlayer, TargetedByLinkedAbility -> "that player's"
             EnchantedPlayer -> "enchanted player's"
             is ControllerOf -> "its controller's"
             is OwnerOf -> "$description's"

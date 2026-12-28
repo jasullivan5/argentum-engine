@@ -45,6 +45,12 @@ enum class ChoiceSlot {
      */
     CARD_NAME,
 
+    /** A second independently chosen name (Null Chamber). */
+    SECOND_CARD_NAME,
+    THIRD_CARD_NAME,
+    /** Bit set of numbers revealed for earlier rounds of a guessing game. */
+    REVEALED_NUMBERS,
+
     /**
      * A card type chosen as the object entered (e.g. Arachne, Psionic Weaver "choose a card type
      * other than creature"). Stored as a
@@ -237,6 +243,16 @@ enum class ChoiceSlot {
     SURGE_CAST,
 
     /**
+     * Whether the spell's **prowl cost was paid** (CR 702.76a) — it was cast for its
+     * [Prowl][com.wingedsheep.sdk.scripting.KeywordAbility.Prowl] cost rather than its mana cost.
+     * Stamped by the engine from the alternative cost the spell was cast for, never declared by the
+     * player. Read back through [com.wingedsheep.sdk.dsl.Conditions.ProwlCostWasPaid] for the
+     * Morningtide "if its prowl cost was paid, …" riders (Latchkey Faerie, Morsel Theft), from the
+     * spell while it resolves and from the permanent a permanent spell becomes.
+     */
+    PROWL_CAST,
+
+    /**
      * Whether the spell was cast through its **own priced cast-from-zone permission** —
      * [com.wingedsheep.sdk.scripting.MayCastSelfFromZones.alternativeManaCost], "You may cast this
      * card from your graveyard by paying {W}{U}{B}{R}{G} rather than paying its mana cost" (CR 118.9).
@@ -360,6 +376,9 @@ enum class ChoiceSlot {
      * spell" payoffs.
      */
     ADDITIONAL_COST_PAID,
+
+    /** Repetitions of the second of two repeatable mana costs, included in ADDITIONAL_COST_PAID. */
+    SECOND_ADDITIONAL_COST_PAID,
 
     /**
      * Whether the spell's **buyback** cost was paid when cast (CR 702.27a — "You may pay an

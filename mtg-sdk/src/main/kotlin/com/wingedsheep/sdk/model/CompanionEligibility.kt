@@ -1,8 +1,7 @@
 package com.wingedsheep.sdk.model
 
-import com.wingedsheep.sdk.core.ManaCost
-
 import com.wingedsheep.sdk.core.CardType
+import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.scripting.CompanionCondition
 import com.wingedsheep.sdk.scripting.GameObjectFilter
@@ -112,11 +111,7 @@ object CompanionEligibility {
         val typeLine = card.typeLine
         // CR 709.4b: off the stack a split card's mana cost is its halves' costs combined, and an
         // effect reading its symbols sees each half's symbols ({1}{R} // {1}{U} holds {1} twice).
-        val manaCost = if (card.isSplit && card.cardFaces.isNotEmpty()) {
-            ManaCost(card.cardFaces.flatMap { it.manaCost.symbols })
-        } else {
-            card.manaCost
-        }
+        val manaCost = card.manaCost
         // CR 202.3e / the companion rulings: X in a card's mana cost counts as 0 off the stack.
         val manaValue = manaCost.cmc
         return when (predicate) {
@@ -150,9 +145,9 @@ object CompanionEligibility {
             CardPredicate.IsMulticolored -> card.colors.size > 1
             CardPredicate.IsMonocolored -> card.colors.size == 1
             is CardPredicate.HasExactlyColors -> card.colors.size == predicate.count
-            is CardPredicate.HasSubtype -> typeLine.hasSubtype(predicate.subtype)
-            is CardPredicate.NotSubtype -> !typeLine.hasSubtype(predicate.subtype)
-            is CardPredicate.HasAnyOfSubtypes -> predicate.subtypes.any { typeLine.hasSubtype(it) }
+            is CardPredicate.HasSubtype -> hasPrintedSubtype(card, predicate.subtype)
+            is CardPredicate.NotSubtype -> !hasPrintedSubtype(card, predicate.subtype)
+            is CardPredicate.HasAnyOfSubtypes -> predicate.subtypes.any { hasPrintedSubtype(card, it) }
             is CardPredicate.NameEquals -> card.name == predicate.name
             is CardPredicate.HasKeyword -> predicate.keyword in card.keywords
             is CardPredicate.NotKeyword -> predicate.keyword !in card.keywords
@@ -173,6 +168,11 @@ object CompanionEligibility {
             else -> false
         }
     }
+
+    /** Changeling makes a card every creature type wherever it is, a deck included (CR 702.73a). */
+    private fun hasPrintedSubtype(card: CardDefinition, subtype: Subtype): Boolean =
+        card.typeLine.hasSubtype(subtype) ||
+            (Keyword.CHANGELING in card.keywords && subtype.value in Subtype.ALL_CREATURE_TYPES)
 
     private fun more(count: Int): String = if (count > MAX_NAMED) " and ${count - MAX_NAMED} more" else ""
 

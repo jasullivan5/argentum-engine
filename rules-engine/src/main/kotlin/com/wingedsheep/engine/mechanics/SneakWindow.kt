@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.mechanics
 
+import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.state.components.identity.functioningPrintedStatics
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.combat.AttackingComponent
 import com.wingedsheep.engine.state.components.combat.BlockedComponent
@@ -67,22 +69,22 @@ object SneakWindow {
      * The granted sneak cost from any active `GraveyardCreaturesHaveSneak` static the player
      * controls (Ninja Teen level 3: "Creature cards in your graveyard have sneak {3}{B}"), or null.
      * Read from each permanent's active class-level static abilities so an inactive class level
-     * doesn't grant it.
+     * doesn't grant it. A [cardId] in a graveyard whose cards lost all abilities after the granter's
+     * effect began (Yixlid Jailer, CR 613.7) isn't reached by it; null asks about the grant alone.
      */
     fun graveyardSneakGrantCost(
         state: GameState,
         playerId: EntityId,
-        cardRegistry: com.wingedsheep.engine.registry.CardRegistry
+        cardRegistry: com.wingedsheep.engine.registry.CardRegistry,
+        cardId: EntityId? = null
     ): com.wingedsheep.sdk.core.ManaCost? {
+        val owner = cardId?.let { state.getEntity(it)?.get<CardComponent>()?.ownerId } ?: playerId
         for (permId in state.getBattlefield()) {
-            val container = state.getEntity(permId) ?: continue
+            if (cardId != null && state.projectedState.graveyardGrantFromLost(cardId, permId)) continue
             // Projected controller — a control-changing effect on the granting permanent must move
             // the grant with it (CR 613), consistent with unblockedAttackers above.
-            if (state.projectedState.getController(permId) != playerId) continue
-            val defId = container.get<com.wingedsheep.engine.state.components.identity.CardComponent>()?.cardDefinitionId ?: continue
-            val def = cardRegistry.getCard(defId) ?: continue
-            val classLevel = container.get<com.wingedsheep.engine.state.components.battlefield.ClassLevelComponent>()?.currentLevel
-            def.script.effectiveStaticAbilities(classLevel)
+            if (state.projectedState.getController(permId) != owner) continue
+            state.functioningPrintedStatics(permId, cardRegistry)
                 .filterIsInstance<com.wingedsheep.sdk.scripting.GraveyardCreaturesHaveSneak>()
                 .firstOrNull()?.let { return it.cost }
         }
@@ -102,12 +104,12 @@ object SneakWindow {
         cardRegistry: com.wingedsheep.engine.registry.CardRegistry
     ): com.wingedsheep.sdk.core.ManaCost? {
         // Printed Sneak. Ninjutsu is not a cast (CR 702.49a) — it is a hand-activated ability.
-        cardDef.keywordAbilities
+        cardDef.takeUnless { state.projectedState.hasLostAbilitiesInGraveyard(cardId) }?.keywordAbilities.orEmpty()
             .filterIsInstance<com.wingedsheep.sdk.scripting.KeywordAbility.Sneak>()
             .firstOrNull()
             ?.let { return it.cost }
-        if (cardDef.typeLine.isCreature && cardId in state.getGraveyard(playerId)) {
-            return graveyardSneakGrantCost(state, playerId, cardRegistry)
+        if (cardDef.typeLine.isCreature && GraveyardPlay.contains(state, playerId, cardId)) {
+            return graveyardSneakGrantCost(state, playerId, cardRegistry, cardId)
         }
         return null
     }

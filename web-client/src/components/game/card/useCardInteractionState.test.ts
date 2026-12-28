@@ -63,13 +63,46 @@ function combat(overrides: Record<string, unknown>) {
 }
 
 describe('selectCardInteraction', () => {
+  it('locks other counter sources while allowing another kind on the same permanent', () => {
+    const state = store({
+      counterDistributionState: {
+        actionInfo: { additionalCostInfo: { counterRemovalSingleObject: true } },
+        creatures: [{ entityId: id('golem') }, { entityId: id('vision') }],
+        distribution: { golem: { time: 0, charge: 1 }, vision: { time: 0 } },
+      },
+    })
+    expect(selectCardInteraction(state, input('golem')).counterDistFull).toBe(false)
+    expect(selectCardInteraction(state, input('vision')).counterDistFull).toBe(true)
+  })
+
+  it('reports a counter removal as full only for a candidate of a fixed total that is allocated', () => {
+    const dist = (n: number, requiredTotal?: number) => store({
+      counterDistributionState: {
+        creatures: [{ entityId: id('golem'), name: 'Golem', availableCounters: 2 }],
+        distribution: { golem: { time: 0 }, vision: { time: n } },
+        ...(requiredTotal != null ? { requiredTotal } : {}),
+      },
+    })
+    expect(selectCardInteraction(dist(1, 1), input('golem')).counterDistFull).toBe(true)
+    expect(selectCardInteraction(dist(0, 1), input('golem')).counterDistFull).toBe(false)
+    expect(selectCardInteraction(dist(1, 1), input('bears')).counterDistFull).toBe(false)
+    // An X cost has no fixed total to fill.
+    expect(selectCardInteraction(dist(1), input('golem')).counterDistFull).toBe(false)
+  })
+
   it('answers targeting membership for long lists, not just short ones', () => {
     const valid = many('t')
     const s = store({ targetingState: { action: { type: 'CastSpell', cardId: id('bolt') }, validTargets: valid, selectedTargets: [valid[30]] } })
     expect(selectCardInteraction(s, input('t30'))).toMatchObject({ isInTargetingMode: true, isValidTarget: true, isSelectedTarget: true, isBeingCast: false })
     expect(selectCardInteraction(s, input('t5'))).toMatchObject({ isValidTarget: true, isSelectedTarget: false })
     expect(selectCardInteraction(s, input('elsewhere'))).toMatchObject({ isValidTarget: false, isSelectedTarget: false })
-    expect(selectCardInteraction(s, input('bolt')).isBeingCast).toBe(true)
+    expect(selectCardInteraction(s, input('bolt'))).toMatchObject({ isBeingCast: true, isBeingCycled: false })
+  })
+
+  it('tells a card being cycled from one being cast', () => {
+    const s = store({ targetingState: { action: { type: 'CycleCard', cardId: id('edge') }, validTargets: [id('forest')], selectedTargets: [] } })
+    expect(selectCardInteraction(s, input('edge'))).toMatchObject({ isBeingCast: true, isBeingCycled: true })
+    expect(selectCardInteraction(s, input('forest')).isBeingCycled).toBe(false)
   })
 
   it('leaves a card whose answers did not change shallow-equal, so it is not re-rendered', () => {

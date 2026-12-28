@@ -64,6 +64,8 @@ data class LegalAction(
      * picks it. For multi-requirement abilities, see [TargetInfo.xConstrainsPower].
      */
     val xConstrainsTargetPower: Boolean = false,
+    /** Keep only creatures with projected power at most the announced X. */
+    val xConstrainsTargetPowerAtMost: Boolean = false,
     /**
      * True when the (single) target requirement's max-count is dynamically driven by the
      * chosen X (i.e. [TargetRequirement.dynamicMaxCount] is [DynamicAmount.XValue]).
@@ -135,6 +137,12 @@ data class LegalAction(
     val hasXCost: Boolean = false,
     val maxAffordableX: Int? = null,
     val minX: Int = 0,
+    /**
+     * The caster also pays the announced X in life: the spell's mana cost has an `{X}` and it says
+     * "as an additional cost to cast this spell, pay X life" (Bond of Agony). There is one X to
+     * choose, and [maxAffordableX] is already capped at the life they can pay.
+     */
+    val xAlsoPaidInLife: Boolean = false,
     /**
      * Non-null when the caster may pay "any amount of mana" as an additional cost to cast this
      * spell (an `AdditionalManaForEntryCounters` static — Chorus of the Conclave). The value is an
@@ -225,7 +233,7 @@ data class LegalAction(
      */
     val totalDamageByX: Map<Int, Int>? = null,
     val minDamagePerTarget: Int? = null,
-    /** What the division divides when it isn't damage — "+1/+1 counter" for a counter division. Null means damage. */
+    /** What the division divides when it isn't damage — "+1/+1 counter" for a counter division, "damage prevention" for a divided shield. Null means damage. */
     val distributionUnit: String? = null,
     /**
      * Which target requirement (index into the spell's requirements) the division is among, when it
@@ -274,7 +282,10 @@ data class LegalAction(
     override val holdPriority: Boolean = false,
 
     // Why this action would currently do nothing (see [PriorityAction.inertReason])
-    override val inertReason: String? = null
+    override val inertReason: String? = null,
+
+    // An activated ability that can be activated in no other step (see [PriorityAction.onlyThisStep])
+    override val onlyThisStep: Boolean = false
 ) : PriorityAction {
     /** [PriorityAction]'s name for [affordable]. The DTO calls the same thing `isAffordable`. */
     override val isAffordableAction: Boolean get() = affordable
@@ -381,6 +392,8 @@ data class TargetInfo(
      * after X selection (Ent-Draught Basin).
      */
     val xConstrainsPower: Boolean = false,
+    /** Keep only creatures with projected power at most the announced X. */
+    val xConstrainsPowerAtMost: Boolean = false,
     /**
      * True when this requirement's max-count is dynamically driven by the chosen X
      * (`TargetRequirement.dynamicMaxCount == DynamicAmount.XValue`). The client should
@@ -405,13 +418,29 @@ data class TargetInfo(
      * ([com.wingedsheep.engine.mechanics.targeting.OnePerCategoryTargets]).
      */
     val distinctCategories: Map<EntityId, List<String>>? = null,
+    /** At least one of these across all filled slots with a requirement, if any are filled. */
+    val requiredTargets: List<EntityId>? = null,
 ) {
     /**
      * How many of [candidates] can be chosen together: one per [exclusiveGroups] pool that still
      * holds a candidate ("… with different mana values", one per owner), else every candidate.
      */
-    fun distinctPickCount(candidates: List<EntityId> = validTargets): Int =
-        exclusiveGroups?.count { group -> group.any { it in candidates } } ?: candidates.size
+    fun distinctPickCount(candidates: List<EntityId> = validTargets): Int {
+        // For "X target cards from a single graveyard" the largest legal pool caps X.
+        val pools = selectionGroups ?: return countDistinctPicks(candidates)
+        val eligible = candidates.toSet()
+        return pools.maxOfOrNull { countDistinctPicks(it.filter(eligible::contains)) } ?: 0
+    }
+
+    private fun countDistinctPicks(candidates: List<EntityId>): Int {
+        val groups = exclusiveGroups ?: return candidates.size
+        // Greedy over the candidates, so exact for disjoint pools (one per owner / value) and a lower
+        // bound when they overlap ("… that share no creature types", never an X count today). A
+        // candidate in no pool always counts.
+        val taken = mutableListOf<EntityId>()
+        candidates.forEach { id -> if (groups.none { pool -> id in pool && taken.any { it in pool } }) taken += id }
+        return taken.size
+    }
 
     /**
      * The most targets this requirement can take under any one choice of the earlier slots: a
@@ -430,7 +459,7 @@ data class TargetInfo(
  */
 fun List<TargetInfo>.surfacedRequirements(): List<TargetInfo>? =
     takeIf { size > 1 || any { it.differentControllers || it.selectionGroups != null || it.exclusiveGroups != null ||
-        it.distinctCategories != null } }
+        it.distinctCategories != null || it.requiredTargets != null } }
 
 /**
  * Information about a creature that can be tapped for Convoke.
@@ -487,8 +516,8 @@ data class TapForPowerCreatureData(
      */
     val power: Int,
     /**
-     * Whether this creature could legally be declared as an attacker in the current state — the
-     * per-creature attack restrictions of CR 508.1a evaluated by
+     * Whether this creature has a legal defender it could attack in the current state, under
+     * the individual attack restrictions of CR 508.1 evaluated by
      * [com.wingedsheep.engine.mechanics.combat.rules.AttackAvailability]. Tapping a creature to pay
      * a Crew / Saddle / Teamwork cost takes it out of combat (CR 508.1a: an attacker must be
      * untapped), so the client sorts its auto-pick to spend the creatures that weren't going to
@@ -554,10 +583,9 @@ data class AdditionalCostData(
      * copies, grouped by name, largest group first; a mixed-name payment is rejected at payment.
      */
     val discardSameName: Boolean = false,
-    /**
-     * For a [discardSameName] cost, [validDiscardTargets] split into its name groups: the cards one
-     * payment may take together, so the client narrows the picks to the first pick's name.
-     */
+    /** Take at most one card from each name group. */
+    val discardDistinctNames: Boolean = false,
+    /** Name groups to stay within ([discardSameName]) or pick once from ([discardDistinctNames]). */
     val discardSelectionGroups: List<List<EntityId>>? = null,
     /**
      * Upper bound for a variable discard ("discard X cards", Channeled Force): the caster picks
@@ -670,6 +698,8 @@ data class AdditionalCostData(
      * remove across all matching permanents.
      */
     val distributedCounterRemovalTotal: Int = 0,
+    /** All counter kinds in this payment must come from the same object. */
+    val counterRemovalSingleObject: Boolean = false,
 
     /**
      * Combined battlefield + graveyard candidate pool for an [AbilityCost.Craft] sub-cost

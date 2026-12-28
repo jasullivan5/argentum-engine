@@ -9,6 +9,7 @@ import com.wingedsheep.engine.state.components.battlefield.AbilityActivatedThisT
 import com.wingedsheep.engine.state.components.battlefield.HasBecomeTappedComponent
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.battlefield.EntryTapStateComponent
+import com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent
 import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.battlefield.UntapCountComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
@@ -16,6 +17,7 @@ import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.CounterType
+import com.wingedsheep.sdk.scripting.ReplaceUntapWithCounterRemoval
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.TapReason
 
@@ -117,6 +119,9 @@ fun tap(
     // CR 701.26a: only untapped permanents can be tapped, so tapping an already-tapped
     // permanent is not a transition — no event.
     if (original.has<TappedComponent>()) return TapOutcome(state, null)
+    if (reason != TapReason.ATTACK && state.projectedState.hasKeyword(entityId, AbilityFlag.CANT_TAP_EXCEPT_TO_ATTACK)) {
+        return TapOutcome(state, null)
+    }
     val (faceUpState, turnedFaceUp) = FaceUpInstead.turnFaceUp(state, entityId)
     @Suppress("NAME_SHADOWING")
     val state = faceUpState
@@ -182,6 +187,7 @@ fun tapForMana(
         },
         tapperId,
         activationSourceSnapshot(state, sourceId),
+        tappedForMana = true,
     )
     return stamped to listOfNotNull(
         outcome.turnedFaceUp, tapEvent, permanentTappedForManaEvent(state, sourceId, tapperId, producedColors),
@@ -202,9 +208,11 @@ fun permanentTappedForManaEvent(
     tapperId: EntityId,
     producedColors: Set<Color> = emptySet(),
 ): PermanentTappedForManaEvent? {
-    val name = state.getEntity(sourceId)?.get<CardComponent>()?.name ?: return null
+    val source = state.getEntity(sourceId) ?: return null
+    val name = source.get<CardComponent>()?.name ?: return null
     return PermanentTappedForManaEvent(
         tapperId = tapperId, permanentId = sourceId, permanentName = name, producedColors = producedColors,
+        lastKnown = if (sourceId in state.getBattlefield()) null else source.get<LastKnownPermanentComponent>()?.snapshot,
     )
 }
 
@@ -286,6 +294,7 @@ fun untapOrConsumeStun(
     // Rule 122.1d: a stun counter replaces becoming untapped by removing itself.
     val stunCounters = container.get<CountersComponent>()?.getCount(CounterType.STUN) ?: 0
     if (stunCounters > 0) {
+        if (!state.projectedState.canRemoveCounters(entityId, CounterType.STUN)) return state to emptyList()
         val newState = state.updateEntity(entityId) { c ->
             val counters = c.get<CountersComponent>() ?: CountersComponent()
             c.with(counters.withRemoved(CounterType.STUN, 1))
@@ -294,6 +303,22 @@ fun untapOrConsumeStun(
     }
 
     val cardName = nameVisibleToAll(state, entityId, container.get<CardComponent>()?.name ?: "Permanent")
+
+    // Only the untap-step caller supplies a projection. An explicit "untap" spell
+    // leaves these counters in place, and removing them does not produce an untap event.
+    if (projected != null && state.activePlayerId?.let { projected.getController(entityId) in state.sharedTurnTeam(it) } == true) {
+        val replacement = projected.getStaticAbilities(entityId)
+            .filterIsInstance<ReplaceUntapWithCounterRemoval>().firstOrNull()
+        val counters = container.get<CountersComponent>()
+        if (replacement != null && counters != null) {
+            val type = replacement.counterType
+            val count = counters.getCount(type)
+            if (count > 0) {
+                val updated = state.updateEntity(entityId) { it.with(counters.withRemoved(type, count)) }
+                return updated to listOf(CountersRemovedEvent(entityId, type, count, cardName))
+            }
+        }
+    }
 
     // Granted "remove a +1/+1 counter to untap" replacement (untap-step path only).
     if (projected != null && projected.hasKeyword(entityId, AbilityFlag.REMOVE_COUNTER_TO_UNTAP)) {

@@ -128,7 +128,10 @@ internal class ChoicePriors(private val cardRegistry: CardRegistry) {
         val weights = HashMap<String, Double>()
         for (player in players) {
             for (card in hiddenCards(state, player) + battlefieldCards(state, player)) {
-                weights.merge(card.name, card.manaCost.cmc + 1.0, Double::plus)
+                // A split card is named by one half (CR 201.4b), each worth its own mana value.
+                val halves = cardRegistry.getCard(card.cardDefinitionId)?.takeIf { it.isSplit }?.cardFaces
+                if (halves == null) weights.merge(card.name, card.manaCost.cmc + 1.0, Double::plus)
+                else halves.forEach { weights.merge(it.name, it.manaCost.cmc + 1.0, Double::plus) }
             }
         }
         return weights
@@ -176,7 +179,8 @@ internal class ChoicePriors(private val cardRegistry: CardRegistry) {
     private fun ownColorDemand(state: GameState, playerId: EntityId): Map<Color, Double> {
         val demand = HashMap<Color, Double>()
         for (card in hiddenCards(state, playerId)) {
-            card.manaCost.colorCount.forEach { (color, pips) -> demand.merge(color, pips.toDouble(), Double::plus) }
+            val pipsPerCast = cardRegistry.getCard(card.cardDefinitionId)?.pipsPerCast ?: card.manaCost.colorCount
+            pipsPerCast.forEach { (color, pips) -> demand.merge(color, pips.toDouble(), Double::plus) }
         }
         val projected = state.projectedState
         val supply = HashMap<Color, Int>()

@@ -10,7 +10,9 @@ import com.wingedsheep.sdk.model.CardScript
 import com.wingedsheep.sdk.scripting.AbilityCost
 import com.wingedsheep.sdk.scripting.CompositeStaticAbility
 import com.wingedsheep.sdk.scripting.ConditionalStaticAbility
+import com.wingedsheep.sdk.scripting.conditions.AllConditions
 import com.wingedsheep.sdk.scripting.conditions.Condition
+import com.wingedsheep.sdk.scripting.conditions.EntityMatches
 import com.wingedsheep.sdk.scripting.conditions.Exists
 import com.wingedsheep.sdk.scripting.conditions.PermanentTypeEnteredBattlefieldThisTurn
 import com.wingedsheep.sdk.scripting.CanAttackDespiteDefender
@@ -21,16 +23,20 @@ import com.wingedsheep.sdk.scripting.CascadeMayPutOntoBattlefield
 import com.wingedsheep.sdk.scripting.FreeCyclingCosts
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.GrantActivatedAbility
+import com.wingedsheep.sdk.scripting.GrantCyclingToCardsInHand
 import com.wingedsheep.sdk.scripting.GrantDynamicStats
 import com.wingedsheep.sdk.scripting.GrantFlashToSpellType
 import com.wingedsheep.sdk.scripting.GrantKeyword
 import com.wingedsheep.sdk.scripting.GrantKeywordToOwnSpells
 import com.wingedsheep.sdk.scripting.GrantProtection
+import com.wingedsheep.sdk.scripting.GrantProtectionFromToGroup
 import com.wingedsheep.sdk.scripting.GrantTriggeredAbility
 import com.wingedsheep.sdk.scripting.GrantWard
 import com.wingedsheep.sdk.scripting.KeywordAbility
 import com.wingedsheep.sdk.scripting.ModifySpellCost
 import com.wingedsheep.sdk.scripting.ModifyStats
+import com.wingedsheep.sdk.scripting.PlayersCantCastSpells
+import com.wingedsheep.sdk.scripting.PlayersCantPlayLands
 import com.wingedsheep.sdk.scripting.SpellCostTarget
 import com.wingedsheep.sdk.scripting.StaticAbility
 import com.wingedsheep.sdk.scripting.TriggerBinding
@@ -41,6 +47,8 @@ import com.wingedsheep.sdk.scripting.effects.CanAttackDespiteDefenderThisTurnEff
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.effects.ForEachEffect
 import com.wingedsheep.sdk.scripting.effects.GainControlEffect
+import com.wingedsheep.sdk.scripting.effects.Gate
+import com.wingedsheep.sdk.scripting.effects.GatedEffect
 import com.wingedsheep.sdk.scripting.effects.ReflexiveTriggerEffect
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.targets.TargetObject
@@ -60,8 +68,23 @@ import java.util.IdentityHashMap
  * "noncreature spell" Monastery Mentor watches, the "artifact spells" Etherium Sculptor discounts,
  * the "creature with power 4 or greater" a ferocious trigger wants — and how many such cards make it
  * fully fed ([wanted]).
+ *
+ * [alongside] are further kinds wanted *together* with [filter]: "if you control an Urza's Mine and an
+ * Urza's Power-Plant" does nothing until both are there. Each kind fills an equal part of the ask.
  */
-data class CardAsk(val filter: GameObjectFilter, val wanted: Double)
+data class CardAsk(
+    val filter: GameObjectFilter,
+    val wanted: Double,
+    val alongside: List<GameObjectFilter> = emptyList(),
+) {
+    /** Every kind of card this asks for, all of them wanted. */
+    val kinds: List<GameObjectFilter> get() = listOf(filter) + alongside
+
+    /** Asks only for kinds of land ([PrintedFilter.namesLandKind]). */
+    val namesLandKinds: Boolean get() = kinds.all(PrintedFilter::namesLandKind)
+
+    val description: String get() = kinds.joinToString(" and ") { it.description }
+}
 
 /**
  * Reads the [CardAsk]s off a card's structure. Where [SynergyAxes] knows a fixed set of resources,
@@ -81,6 +104,10 @@ data class CardAsk(val filter: GameObjectFilter, val wanted: Double)
  *    artifacts you control", "+1/+1 for each Equipment you control" — and the permanents that pay
  *    for a spell: improvise (printed, or granted to your spells) and affinity ask for artifacts.
  *
+ *  - **lands a mana ability needs or counts** — "If you control an Urza's Mine and an Urza's
+ *    Power-Plant, add {C}{C}{C} instead" asks for both ([CardAsk.alongside]), and "add {C} for each
+ *    Locus on the battlefield" for ours.
+ *
  * Not read: effects and targets ("destroy target artifact" asks the *opponent* for artifacts),
  * anything scoped to an opponent's objects, a shrinking static ("all creatures get -1/-1"), a
  * filter every plain creature or spell matches ([PrintedFilter.isNarrow]: that is just "a deck"),
@@ -93,6 +120,7 @@ internal object CardAsks {
 
     fun of(card: CardDefinition): List<CardAsk> {
         val asks = LinkedHashMap<GameObjectFilter, Double>()
+        val landSets = LinkedHashSet<CardAsk>()
         var fedByAnyDeck = false
         // [broadFeedsAnyDeck] false: a broad filter is no ask, but doesn't mark the card fed by any
         // deck either — counting "creatures you control" beside Gonti's artifact trigger still
@@ -122,6 +150,10 @@ internal object CardAsks {
             // "As long as you control a red or white permanent, …" (Battle Brawler, the Runemarks) is
             // switched on only by the deck's own permanents of that kind, like an intervening "if".
             script.staticAbilities.flatMap(::conditionsOf).forEach { controlCheck(it)?.let(::addPayers) }
+            // "As long as enchanted creature is blue, it gets +1/+1 and has shroud" (Clout of the
+            // Dominus, Edge of the Divinity, Helm of the Ghastlord): a buff switched on by the host's
+            // colour or type pays off only on the deck's own creatures of that kind.
+            script.staticAbilities.filter(::buffsHost).flatMap(::conditionsOf).forEach { hostCheck(it)?.let(::addPayers) }
             for (static in script.staticAbilities.flatMap(::unwrap)) {
                 // A group static reaching only the permanent its source is attached to
                 // (Warmonger's Chariot's "equipped creature with defender") pays off one host at a
@@ -137,6 +169,16 @@ internal object CardAsks {
                 // "You may pay {0} rather than pay cycling costs" (New Perspectives) is fuelled
                 // only by the deck's own cycling cards.
                 if (static is FreeCyclingCosts) asks.merge(CYCLING, DeckSynergy.FEEDERS_WANTED, ::minOf)
+                // "You may pay {0} rather than pay the echo cost for permanents you control"
+                // (Thick-Skinned Goblin) is fuelled only by the deck's own echo permanents.
+                if (static is com.wingedsheep.sdk.scripting.FreeKeywordCosts) {
+                    asks.merge(GameObjectFilter.Any.withKeyword(static.keyword), DeckSynergy.FEEDERS_WANTED, ::minOf)
+                }
+                // "Each [filter] card in your hand has cycling {1}{U}" (Rhet-Tomb Mystic) is fuelled by
+                // the deck's own cards of that kind; a creature type is [CreatureTypeSynergy]'s to read.
+                if (static is GrantCyclingToCardsInHand && static.players != Player.EachOpponent) {
+                    add(static.filter, DeckSynergy.FEEDERS_WANTED, spells = false)
+                }
                 // "As you cascade, you may put a land card from among the exiled cards onto the
                 // battlefield tapped" (Averna, the Chaos Bloom) does something only when the deck's
                 // own cascade cards cascade.
@@ -164,6 +206,7 @@ internal object CardAsks {
                     (targetRequirement(leaf.target, slot.targets) as? TargetObject)?.let { addPayers(it.filter.baseFilter) }
                 }
             }
+            script.activatedAbilities.filter { it.isManaAbility }.mapNotNullTo(landSets) { landSet(it.effect) }
             // An ability paid for by sacrificing a narrow kind of permanent — Auratog's
             // enchantment, Atog's artifact — is fuelled only by the deck's cards of that kind. A
             // broad sacrifice (a creature, a land) is a sac outlet, which [SynergyAxes] reads, and
@@ -192,7 +235,16 @@ internal object CardAsks {
         // A card that also cashes in something every deck has — Shalai's "other creatures you
         // control have hexproof" beside its planeswalkers — is never short of fuel.
         if (fedByAnyDeck) return emptyList()
-        return asks.map { (filter, wanted) -> CardAsk(filter, wanted) }
+        return asks.map { (filter, wanted) -> CardAsk(filter, wanted) } + landSets
+    }
+
+    /** The kinds of land a mana ability's bonus needs all at once (the Urza lands), or null. */
+    private fun landSet(effect: Effect): CardAsk? {
+        val gate = (effect as? GatedEffect)?.gate as? Gate.WhenCondition ?: return null
+        fun flatten(condition: Condition): List<Condition> =
+            if (condition is AllConditions) condition.conditions.flatMap(::flatten) else listOf(condition)
+        val kinds = flatten(gate.condition).map { controlCheck(it) ?: return null }
+        return CardAsk(kinds.first(), DeckSynergy.FEEDERS_WANTED, kinds.drop(1)).takeIf { it.namesLandKinds }
     }
 
     /**
@@ -227,7 +279,8 @@ internal object CardAsks {
 
     /**
      * Whether a sacrifice cost over [filter] can only take permanents that aren't creatures —
-     * "Sacrifice a land" (Hammer of Purphoros), "sacrifice a noncreature artifact". Such a cost is
+     * "Sacrifice a land" (Hammer of Purphoros), "sacrifice a noncreature artifact", "sacrifice a
+     * Food" (Gilded Goose). Such a cost is
      * no outlet for a death deck: what it eats doesn't die. (A land creature such as Dryad Arbor
      * is the rare exception; a static reading takes the printed filter at its word.)
      */
@@ -235,8 +288,19 @@ internal object CardAsks {
         if (filter.anyOf.isNotEmpty()) return false
         val predicates = filter.cardPredicates
         return CardPredicate.IsCreature !in predicates &&
-            (CardPredicate.IsNoncreature in predicates || CardPredicate.IsLand in predicates)
+            (CardPredicate.IsNoncreature in predicates || CardPredicate.IsLand in predicates || predicates.any(::namesInertArtifacts))
     }
+
+    /** "Food", "Clue or Treasure": usually a noncreature token. A Gingerbrute is the rare exception, as Dryad Arbor is above. */
+    private fun namesInertArtifacts(predicate: CardPredicate): Boolean = when (predicate) {
+        is CardPredicate.HasSubtype -> predicate.subtype.value in INERT_ARTIFACT_TYPES
+        is CardPredicate.HasAnyOfSubtypes ->
+            predicate.subtypes.isNotEmpty() && predicate.subtypes.all { it.value in INERT_ARTIFACT_TYPES }
+        else -> false
+    }
+
+    /** Every artifact type but the ones crewing or stationing turns into creatures. */
+    private val INERT_ARTIFACT_TYPES: Set<String> = Subtype.ALL_ARTIFACT_TYPES - setOf("Vehicle", "Spacecraft")
 
     /** Whether [atom] sacrifices something that can be a creature — a cost a death deck can feed. */
     internal fun sacrificesCreatures(atom: CostAtom): Boolean =
@@ -255,6 +319,20 @@ internal object CardAsks {
         else -> null
     }
 
+    /** "As long as enchanted / equipped creature is [filter]", as "<filter> you control". */
+    private fun hostCheck(condition: Condition): GameObjectFilter? =
+        (condition as? EntityMatches)
+            ?.takeIf {
+                it.entity is EffectTarget.EnchantedPermanent || it.entity is EffectTarget.EnchantedCreature ||
+                    it.entity is EffectTarget.EquippedCreature
+            }
+            ?.filter?.takeIf { it.controllerPredicate == null }?.youControl()
+
+    /** Whether [ability] is a conditional bonus to its host — a positive stat change on it. */
+    private fun buffsHost(ability: StaticAbility): Boolean =
+        ability is ConditionalStaticAbility &&
+            unwrap(ability).any { it is ModifyStats && it.powerBonus + it.toughnessBonus > 0 }
+
     /** "If you control a [filter]" ([Exists] on your battlefield, not negated), as "<filter> you control". */
     private fun controlCheck(condition: Condition?): GameObjectFilter? =
         (condition as? Exists)
@@ -263,7 +341,7 @@ internal object CardAsks {
 
     /**
      * The kinds of permanent [roots] (a card's scripts and stats) count among yours — a [DynamicAmount.AggregateBattlefield]
-     * count or a battlefield [DynamicAmount.Count] over [Player.You], or a
+     * count over [Player.You], or a
      * [PermanentTypeEnteredBattlefieldThisTurn] check on your own — each as "<filter> you
      * control". Walked reflectively, like [GraveyardSynergy], so an amount is found wherever an
      * effect, cost, condition or static holds it.
@@ -274,14 +352,16 @@ internal object CardAsks {
         fun visit(node: Any?) {
             if (node == null || node is String || node is Number || node is Boolean || node is Enum<*>) return
             if (seen.put(node, Unit) != null) return
+            if (readsFromRestrictedSeat(node)) return
             when (node) {
                 is DynamicAmount.AggregateBattlefield ->
-                    if (node.player == Player.You && node.aggregation == Aggregation.COUNT && node.counterType == null) {
-                        node.filter.takeIf { it.controllerPredicate == null }?.let { found += it.youControl() }
-                    }
-                is DynamicAmount.Count ->
-                    if (node.player == Player.You && node.zone == Zone.BATTLEFIELD) {
-                        node.filter.takeIf { it.controllerPredicate == null }?.let { found += it.youControl() }
+                    if (node.aggregation == Aggregation.COUNT && node.counterType == null) {
+                        if (node.player == Player.You) {
+                            node.filter.takeIf { it.controllerPredicate == null }?.let { found += it.youControl() }
+                        }
+                        // "For each Locus on the battlefield" (Cloudpost) counts ours too, and "for each
+                        // Gate you control" may carry its controller on the filter (Gatebreaker Ram).
+                        if (countsOurs(node) && PrintedFilter.namesLandKind(node.filter)) found += node.filter.youControl()
                     }
                 // "If a planeswalker entered the battlefield under your control this turn" (Oath of
                 // Chandra, Oath of Liliana): paid off only by the deck's own permanents of that type.
@@ -300,6 +380,24 @@ internal object CardAsks {
         }
         roots.forEach(::visit)
         return found.toList()
+    }
+
+    private fun countsOurs(count: DynamicAmount.AggregateBattlefield): Boolean = when (count.player) {
+        Player.You -> count.filter.controllerPredicate.let { it == null || it == ControllerPredicate.ControlledByYou }
+        Player.Each -> count.filter.controllerPredicate == null
+        else -> false
+    }
+
+    /**
+     * A prohibition whose condition is read from the *restricted player's* seat
+     * (`conditionFromCaster`): its `Player.You` is that opponent, not us, so a count inside it
+     * (Ward of Bones's "each opponent who controls more creatures than you") is no ask of our deck.
+     * Shared with [SynergyAxes]' reflective walks.
+     */
+    fun readsFromRestrictedSeat(node: Any): Boolean = when (node) {
+        is PlayersCantCastSpells -> node.conditionFromCaster
+        is PlayersCantPlayLands -> node.conditionFromCaster
+        else -> false
     }
 
     private val AURAS: GameObjectFilter = GameObjectFilter.Enchantment.withSubtype(Subtype.AURA.value)
@@ -398,6 +496,7 @@ internal object CardAsks {
             is GrantActivatedAbility -> ability.filter
             is GrantWard -> ability.filter
             is GrantProtection -> ability.filter
+            is GrantProtectionFromToGroup -> ability.filter
             is CantBeBlocked -> ability.filter
             // "Creatures with defender you control can attack as though they didn't have defender",
             // "as long as equipped creature has defender, it can attack …" (Warmonger's Chariot):
@@ -428,7 +527,7 @@ internal object CardAsks {
     }
 
     private fun opponents(filter: GameObjectFilter): Boolean =
-        filter.controllerPredicate in OPPONENT_SCOPES || filter.anyOf.any(::opponents)
+        filter.controllerPredicate in OPPONENT_SCOPES || CardIntentAnalyzer.someoneElsesOrOwned(filter.controllerPredicate) || filter.anyOf.any(::opponents)
 
     private fun namesCreatureType(filter: GameObjectFilter): Boolean = namesSubtypeIn(filter, CREATURE_TYPES)
 
@@ -454,8 +553,6 @@ internal object CardAsks {
     )
 
     private val OPPONENT_SCOPES: Set<ControllerPredicate> = setOf(
-        ControllerPredicate.ControlledByOpponent,
-        ControllerPredicate.OwnedByOpponent,
         ControllerPredicate.ControlledByDefendingPlayer,
         ControllerPredicate.ControlledByTargetOpponent,
     )

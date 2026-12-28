@@ -8,6 +8,7 @@ import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.Outcome
 import com.wingedsheep.engine.core.ProgramCursor
 import com.wingedsheep.engine.core.ProgramOrigin
+import com.wingedsheep.engine.event.StateTriggerPoller
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PipelineOutputs
 import com.wingedsheep.engine.handlers.mergeOutputs
@@ -52,9 +53,15 @@ import kotlin.reflect.KClass
  *
  * @param effectExecutor how a leaf runs: the registry's `execute`, which labels it
  *   ([originFor]) and leaves the resolution depth alone — the context already carries it.
+ * @param stateTriggerPoller asked after each leaf, because a state trigger triggers as soon as the
+ *   game state matches, even if a later instruction of the same resolution changes it back
+ *   (CR 603.8). What it finds waits in [GameState.pendingTriggers] for the settle boundary.
+ * @param moveInstructions which adjacent moves are one instruction.
  */
 class EffectProgramInterpreter(
-    private val effectExecutor: (GameState, Effect, EffectContext) -> EffectResult
+    private val effectExecutor: (GameState, Effect, EffectContext) -> EffectResult,
+    private val stateTriggerPoller: StateTriggerPoller,
+    private val moveInstructions: MoveInstructions,
 ) {
 
     /**
@@ -156,6 +163,8 @@ class EffectProgramInterpreter(
         private fun execute(start: List<Int>, descend: Boolean): EffectResult {
             var path = start
             var descending = descend
+            // Resuming starts at the leaf that paused, which has finished now.
+            if (!descend) pollStateTriggers()
             while (true) {
                 if (descending) {
                     val parent = scopes.lastOrNull()
@@ -183,13 +192,22 @@ class EffectProgramInterpreter(
                         // An empty composite has finished as soon as it starts.
                         leave(aborted = false)?.let { return it }
                     } else {
-                        when (runLeaf(node, path)) {
+                        // Adjacent damage steps, or moves, of one sentence are one leaf, finished at the last of
+                        // them. In a cost-then-payoff sequence every move is a step of its own.
+                        val inner = scopes.last().composite
+                        val steps = damageInstructionAt(inner.effects, path.last()).ifEmpty {
+                            if (inner.stopOnError) emptyList() else moveInstructions.at(state, inner.effects, path.last(), context)
+                        }
+                        val leaf = if (steps.size < 2) node else CompositeEffect(steps)
+                        if (steps.size > 1) path = path.dropLast(1) + (path.last() + steps.size - 1)
+                        when (runLeaf(leaf, path)) {
                             LeafOutcome.EXIT -> return exitResult
                             LeafOutcome.ABANDON_SCOPE -> {
+                                pollStateTriggers()
                                 path = scopes.last().path
                                 leave(aborted = true)?.let { return it }
                             }
-                            LeafOutcome.CONTINUE -> {}
+                            LeafOutcome.CONTINUE -> pollStateTriggers()
                         }
                     }
                 }
@@ -213,8 +231,7 @@ class EffectProgramInterpreter(
             val inner = scopes.last()
             val cursor = ProgramCursor(inner.prefix + CursorStep.Child(path.last(), inner.delta))
             val frame = EffectProgram(root, origin, cursor, context)
-            val leafContext = if (continuesDamageInstruction(leaf, path)) context.copy(continuesDamageInstruction = true) else context
-            val result = effectExecutor(state.pushContinuation(frame), leaf, leafContext)
+            val result = effectExecutor(state.pushContinuation(frame), leaf, context)
             if (result.outcome is Outcome.Paused) {
                 // The frame waits beneath the leaf's own frames.
                 exitResult = EffectResult.propagatePause(result.state, events + result.events)
@@ -239,27 +256,27 @@ class EffectProgramInterpreter(
             if (result.outcome !is Outcome.Done) {
                 // A failed instruction is skipped (do as much as possible) unless its composite is
                 // a cost-then-payoff sequence, which it abandons. The moves it made before failing
-                // still happened, so they stay followable either way.
-                context = context.authorizeObjectMoves(result.events)
-                return if (scopes.last().composite.stopOnError) LeafOutcome.ABANDON_SCOPE else LeafOutcome.CONTINUE
+                // still happened, so they stay followable either way; a skipped one also hands on
+                // what it stored (a loop whose third pass failed, the first two).
+                if (scopes.last().composite.stopOnError) {
+                    context = context.authorizeObjectMoves(result.events)
+                    return LeafOutcome.ABANDON_SCOPE
+                }
+                context = context.foldResult(result)
+                return LeafOutcome.CONTINUE
             }
             context = context.foldResult(result)
             return LeafOutcome.CONTINUE
         }
 
         /**
-         * "Deals 4 damage to target creature and 2 damage to that creature's controller" is one
-         * damage instruction authored as two adjacent damage steps: a damage step directly after
-         * a damage step with the same source in the same sequence continues it. A step is a damage
-         * effect or a simultaneous damage loop ("2 damage to each creature and each player",
-         * Volcanic Fallout's two loops).
+         * Queue the state triggers the state after a leaf sets off, unless that state is still
+         * inside one event: a replacement's addition to it.
          */
-        private fun continuesDamageInstruction(leaf: Effect, path: List<Int>): Boolean {
-            val damage = simultaneousDamageOf(leaf) ?: return false
-            val index = path.lastOrNull() ?: return false
-            if (index == 0) return false
-            val previous = simultaneousDamageOf(scopes.last().composite.effects[index - 1]) ?: return false
-            return previous.damageSource == damage.damageSource
+        private fun pollStateTriggers() {
+            // A replacement still owes the rest of its event.
+            if (context.withinReplacedEvent || state.pendingReplacementRiders.isNotEmpty()) return
+            state = stateTriggerPoller.queueTriggered(state)
         }
 
         /**
@@ -302,6 +319,7 @@ class EffectProgramInterpreter(
             updatedSacrificedPermanents = context.sacrificedPermanents.drop(base.sacrificedPermanents.size),
             updatedDepartedPermanents = context.departedPermanents.drop(base.departedPermanents.size),
             updatedPermittedMoves = newPermits(base),
+            updatedManaPaid = context.pipeline.manaPaid,
         )
     }
 

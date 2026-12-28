@@ -2837,18 +2837,20 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsNonland",
-                                        "IsPermanent",
-                                        "IsNontoken"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsSource"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsNonland",
+                                            "IsPermanent",
+                                            "IsNontoken"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsSource"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -3042,104 +3044,17 @@
             {
                 "type": "ConditionalStaticAbility",
                 "ability": {
-                    "type": "GrantProtection",
-                    "color": "WHITE",
-                    "filter": {
-                        "baseFilter": "permanent",
-                        "scope": "Self"
-                    }
-                },
-                "condition": {
-                    "type": "Compare",
-                    "left": {
-                        "type": "AggregateBattlefield",
-                        "player": "You",
-                        "filter": "artifact"
+                    "type": "GrantProtectionFromToGroup",
+                    "scope": {
+                        "type": "ProtectionScope.Colors",
+                        "colors": [
+                            "WHITE",
+                            "BLUE",
+                            "BLACK",
+                            "RED",
+                            "GREEN"
+                        ]
                     },
-                    "operator": "GTE",
-                    "right": {
-                        "type": "Fixed",
-                        "amount": 3
-                    }
-                }
-            },
-            {
-                "type": "ConditionalStaticAbility",
-                "ability": {
-                    "type": "GrantProtection",
-                    "color": "BLUE",
-                    "filter": {
-                        "baseFilter": "permanent",
-                        "scope": "Self"
-                    }
-                },
-                "condition": {
-                    "type": "Compare",
-                    "left": {
-                        "type": "AggregateBattlefield",
-                        "player": "You",
-                        "filter": "artifact"
-                    },
-                    "operator": "GTE",
-                    "right": {
-                        "type": "Fixed",
-                        "amount": 3
-                    }
-                }
-            },
-            {
-                "type": "ConditionalStaticAbility",
-                "ability": {
-                    "type": "GrantProtection",
-                    "color": "BLACK",
-                    "filter": {
-                        "baseFilter": "permanent",
-                        "scope": "Self"
-                    }
-                },
-                "condition": {
-                    "type": "Compare",
-                    "left": {
-                        "type": "AggregateBattlefield",
-                        "player": "You",
-                        "filter": "artifact"
-                    },
-                    "operator": "GTE",
-                    "right": {
-                        "type": "Fixed",
-                        "amount": 3
-                    }
-                }
-            },
-            {
-                "type": "ConditionalStaticAbility",
-                "ability": {
-                    "type": "GrantProtection",
-                    "color": "RED",
-                    "filter": {
-                        "baseFilter": "permanent",
-                        "scope": "Self"
-                    }
-                },
-                "condition": {
-                    "type": "Compare",
-                    "left": {
-                        "type": "AggregateBattlefield",
-                        "player": "You",
-                        "filter": "artifact"
-                    },
-                    "operator": "GTE",
-                    "right": {
-                        "type": "Fixed",
-                        "amount": 3
-                    }
-                }
-            },
-            {
-                "type": "ConditionalStaticAbility",
-                "ability": {
-                    "type": "GrantProtection",
-                    "color": "GREEN",
                     "filter": {
                         "baseFilter": "permanent",
                         "scope": "Self"
@@ -7065,7 +6980,7 @@
                     "type": "ForEach",
                     "space": {
                         "type": "IterationSpace.Players",
-                        "players": "Each"
+                        "players": "ActivePlayerFirst"
                     },
                     "body": {
                         "type": "Composite",
@@ -7088,13 +7003,36 @@
                                 }
                             },
                             {
-                                "type": "DrawCards",
-                                "count": {
+                                "type": "StorePlayer",
+                                "storeAs": "wheelSize",
+                                "times": {
                                     "type": "VariableReference",
                                     "variableName": "wheelHand_count"
                                 }
                             }
                         ]
+                    },
+                    "collectCollections": {
+                        "wheelSize": "collected4"
+                    }
+                },
+                {
+                    "type": "ForEach",
+                    "space": {
+                        "type": "IterationSpace.Players",
+                        "players": "ActivePlayerFirst",
+                        "readsCollections": [
+                            "wheelHand",
+                            "wheelSize",
+                            "collected4"
+                        ]
+                    },
+                    "body": {
+                        "type": "DrawCards",
+                        "count": {
+                            "type": "TallyInCollection",
+                            "collectionName": "collected4"
+                        }
                     }
                 },
                 {
@@ -9367,18 +9305,20 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsNonland",
-                                        "IsPermanent",
-                                        {
-                                            "type": "ManaValueEqualsDynamic",
-                                            "amount": {
-                                                "type": "LastKnownSourceCounters",
-                                                "counterType": "CHARGE"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsNonland",
+                                            "IsPermanent",
+                                            {
+                                                "type": "ManaValueEqualsDynamic",
+                                                "amount": {
+                                                    "type": "LastKnownSourceCounters",
+                                                    "counterType": "CHARGE"
+                                                }
                                             }
-                                        }
-                                    ]
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -11011,20 +10951,22 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsNonland",
-                                        "IsPermanent",
-                                        {
-                                            "type": "CompareNumericProperty",
-                                            "property": "MANA_VALUE",
-                                            "operator": "EQ",
-                                            "amount": "XValue"
-                                        }
-                                    ],
-                                    "statePredicates": [
-                                        "ControllerDealtCombatDamageBySourceThisTurn"
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsNonland",
+                                            "IsPermanent",
+                                            {
+                                                "type": "CompareNumericProperty",
+                                                "property": "MANA_VALUE",
+                                                "operator": "EQ",
+                                                "amount": "XValue"
+                                            }
+                                        ],
+                                        "statePredicates": [
+                                            "ControllerDealtCombatDamageBySourceThisTurn"
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -11329,7 +11271,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature tapped"
+                                "group": {
+                                    "baseFilter": "creature tapped"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -12916,7 +12860,7 @@
                 "effect": {
                     "type": "GainLife",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     }

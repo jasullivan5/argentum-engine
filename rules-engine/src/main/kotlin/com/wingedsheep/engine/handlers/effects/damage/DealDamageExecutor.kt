@@ -7,13 +7,14 @@ import com.wingedsheep.engine.core.GameEvent as EngineGameEvent
 import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
-import com.wingedsheep.engine.handlers.effects.DamageUtils.dealDamageToTarget
 import com.wingedsheep.engine.handlers.effects.lkiSnapshotFor
 import com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent
 import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ObjectRef
+import com.wingedsheep.engine.state.components.stack.EntitySnapshot
+import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.effects.DealDamageEffect
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import kotlin.reflect.KClass
@@ -35,27 +36,39 @@ class DealDamageExecutor(
         effect: DealDamageEffect,
         context: EffectContext
     ): EffectResult {
-        return executeSimultaneously(state, effect, listOf(context), effect, context)
+        return executeSimultaneously(state, listOf(Step(effect, listOf(context))), effect, context)
     }
 
-    /** Prepare every member against the same state, then replace and commit one damage event. */
+    /**
+     * One damage effect of an instruction, with the context each of its recipients is read from:
+     * a single one for a bare effect, one per member for a loop. [aggregateExcess] stores the
+     * excess over every recipient rather than the first's.
+     */
+    class Step(val effect: DealDamageEffect, val contexts: List<EffectContext>, val aggregateExcess: Boolean = false)
+
+    /**
+     * Prepare every member of every step against the same state, then replace and commit one
+     * damage event. Steps sharing a recipient collection record it once after prevention and
+     * redirection. A step that stores a numeric result or splits its excess is dealt alone.
+     */
     fun executeSimultaneously(
         state: GameState,
-        effect: DealDamageEffect,
-        contexts: List<EffectContext>,
+        steps: List<Step>,
         replayEffect: com.wingedsheep.sdk.scripting.effects.Effect,
         replayContext: EffectContext,
-        aggregateExcess: Boolean = false
     ): EffectResult {
-        val instances = contexts.flatMap { prepare(state, effect, it) }
+        val instances = steps.flatMap { step -> step.contexts.flatMap { prepare(state, step.effect, it) } }
+        val only = steps.singleOrNull()
         val result = if (instances.isEmpty()) EffectResult.success(state) else
-            DamageReplacementChain.deal(zones, state, instances, replayEffect, replayContext, effect.excessToController)
+            DamageReplacementChain.deal(zones, state, instances, replayContext.causeControllerId, replayEffect, replayContext, only?.effect?.excessToController == true)
         if (result.outcome is Outcome.Paused) return result
+        val effect = steps.first().effect
+        if (only == null && effect.storeDamagedAs == null) return result
         val damage = result.events.filterIsInstance<DamageDealtEvent>()
         var numbers = result.updatedStoredNumbers
         effect.damageDealtVariable?.let { numbers = numbers + (it to damage.sumOf { event -> event.amount }) }
         effect.excessDamageVariable?.let { name ->
-            val recipients = (if (aggregateExcess) instances else instances.take(1)).map { it.targetId }.toSet()
+            val recipients = (if (only?.aggregateExcess == true) instances else instances.take(1)).map { it.targetId }.toSet()
             numbers = numbers + (name to damage.filter { it.targetId in recipients }.sumOf { it.excessAmount })
         }
         // "Each player / creature dealt damage this way": every recipient of at least 1 damage from
@@ -105,29 +118,26 @@ class DealDamageExecutor(
                 ?: sourceId?.let(state::objectRef)
         }
 
-        // Resolve characteristics by object identity, never by a returned card's newer visit.
         val sourceReference = (damageSourceTarget ?: EffectTarget.Self) as? EffectTarget.SingleEntity
-        val sourceSnapshot = sourceId?.let { id ->
-            // A spell resolving on the stack is still its current object. Its cast-time
-            // snapshot must not hide keywords or colors granted since it was cast.
-            val departed = if (damageSourceRef != null) !state.isCurrentObject(damageSourceRef)
-            else state.getEntity(id) == null || (id !in state.getBattlefield() &&
-                state.getEntity(id)?.get<LastKnownPermanentComponent>() != null)
-            if (!departed) null else {
-                state.getEntity(id)?.get<LastKnownPermanentComponent>()?.snapshot
-                    ?.takeIf { damageSourceRef == null || it.objectRef == damageSourceRef }
-                    ?: sourceReference?.let { context.lkiSnapshotFor(it, id) }
-                        ?.takeIf { damageSourceRef == null || it.objectRef == null || it.objectRef == damageSourceRef }
-            }
-        }
+        val sourceSnapshot = context.damageSourceSnapshot(state, sourceId, damageSourceRef, sourceReference)
 
         val recipients = when (effect.target) {
             EffectTarget.EachDamagedBySourceThisGame -> resolveDamagedThisGame(state, sourceId, context)
             is EffectTarget.PlayerRef -> context.resolvePlayerTargets(effect.target, state)
             else -> listOfNotNull(context.resolveTarget(effect.target, state))
         }
-        return recipients.map { DamageReplacementChain.Instance(sourceId, it, amount,
-            cantBePrevented = effect.cantBePrevented, sourceRef = damageSourceRef, sourceSnapshot = sourceSnapshot) }
+        val projected = state.projectedState
+        return recipients.mapNotNull { recipient ->
+            // A non-targeted recipient can stop being a creature before resolution (CR 120.1a).
+            val creature = projected.isCreature(recipient)
+            if (!creature && recipient !in state.turnOrder && !projected.isPlaneswalker(recipient) &&
+                !projected.isBattle(recipient)
+            ) return@mapNotNull null
+            val protectedDamage = effect.creatureDamageCantBePreventedOrRedirected && creature
+            DamageReplacementChain.Instance(sourceId, recipient, amount,
+                cantBePrevented = effect.cantBePrevented || protectedDamage, cantBeRedirected = protectedDamage,
+                sourceRef = damageSourceRef, sourceSnapshot = sourceSnapshot)
+        }
     }
 
     /**
@@ -149,6 +159,7 @@ class DealDamageExecutor(
             EffectTarget.TriggeringEntity -> references.triggering
             EffectTarget.IterationEntity -> references.iteration?.objectRef
             EffectTarget.GrantingSource -> references.granter
+            EffectTarget.DamageSource -> references.damageSource
             is EffectTarget.SpecificEntity -> references.bound.firstOrNull { it.entityId == entityId }?.objectRef
             EffectTarget.EnchantedCreature, EffectTarget.EquippedCreature, EffectTarget.EnchantedPermanent ->
                 TargetResolutionUtils.lastKnownHostRef(context, state)
@@ -178,4 +189,21 @@ class DealDamageExecutor(
         val projected = state.projectedState
         return recorded.filter { it in opponents || (it in battlefield && projected.isPlaneswalker(it)) }
     }
+}
+
+/** A live source uses its current characteristics. A departed one keeps those of its own visit. */
+internal fun EffectContext.damageSourceSnapshot(
+    state: GameState,
+    id: EntityId?,
+    sourceRef: ObjectRef?,
+    reference: EffectTarget.SingleEntity? = EffectTarget.Self,
+): EntitySnapshot? {
+    if (id == null) return null
+    if (sourceRef != null && state.isCurrentObject(sourceRef)) return null
+    val entity = state.getEntity(id)
+    val lastKnown = entity?.get<LastKnownPermanentComponent>()?.snapshot
+    if (sourceRef == null && entity != null && (lastKnown == null || id in state.getBattlefield())) return null
+    return lastKnown?.takeIf { sourceRef == null || it.objectRef == sourceRef }
+        ?: reference?.let { lkiSnapshotFor(it, id) }
+            ?.takeIf { sourceRef == null || it.objectRef == null || it.objectRef == sourceRef }
 }

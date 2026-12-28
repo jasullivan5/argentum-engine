@@ -60,26 +60,38 @@ class GrantKeywordExecutor : EffectExecutor<GrantKeywordEffect> {
 
         // A target that "can't have or gain" the keyword gets nothing: no effect is created for it,
         // so it stays without the keyword once the prohibition ends (Archetype rulings).
-        // "Can't be blocked" is the exception: no keyword ability says it, so a resolved spell or
-        // ability that makes a creature unblockable changes the game rules instead of granting an
-        // ability (Distortion Strike's ruling) — it survives "loses all abilities" and no "can't
-        // gain" prohibition touches it.
-        val isEvasionRule = effect.keyword == AbilityFlag.CANT_BE_BLOCKED.name
-        if (!isEvasionRule && state.projectedState.cantGainKeyword(targetId, effect.keyword)) return EffectResult.success(state)
+        // "Can't be blocked" and "assigns no combat damage" are the exceptions: a resolved spell or
+        // ability that says either states a quality of the creature instead of granting an ability
+        // (CR 113.12, Distortion Strike's ruling) — it survives "loses all abilities" and no
+        // "can't gain" prohibition touches it.
+        val rulesEffect: SerializableModification? = when (effect.keyword) {
+            AbilityFlag.CANT_BE_BLOCKED.name -> SerializableModification.SetCantBeBlocked
+            AbilityFlag.ASSIGNS_NO_COMBAT_DAMAGE.name -> SerializableModification.SetAssignsNoCombatDamage
+            else -> null
+        }
+        if (rulesEffect == null && state.projectedState.cantGainKeyword(targetId, effect.keyword)) return EffectResult.success(state)
 
         // Create a floating effect for the keyword grant. An optional [GrantKeywordEffect.condition]
         // rides along as the floating effect's source condition, so the keyword is live only while
         // the condition holds — the durational form of a printed "as long as …" clause, and how a
         // quoted conditional ability handed out by an animate effect is modelled (Restless Spire).
-        val newState = state.addFloatingEffect(
+        // A protection grant fixes the players as it resolves. A later change of control
+        // does not retroactively change which opponents the ability referred to.
+        val granted = if (effect.keyword == com.wingedsheep.sdk.core.Keyword.PROTECTION_FROM_EACH_OPPONENT.name) {
+            state.getOpponents(context.controllerId).map(com.wingedsheep.engine.mechanics.targeting.ControllerProtection::keywordFor)
+        } else listOf(effect.keyword)
+        val newState = if (effect.perpetual) {
+            // Alter the card itself so the grant survives the removal of floating effects on a move.
+            val keyword = com.wingedsheep.sdk.core.Keyword.valueOf(effect.keyword)
+            state.updateEntity(targetId) { it.with(cardComponent.copy(baseKeywords = cardComponent.baseKeywords + keyword)) }
+        } else granted.fold(state) { current, keyword -> current.addFloatingEffect(
             layer = Layer.ABILITY,
-            modification = if (isEvasionRule) SerializableModification.SetCantBeBlocked
-                else SerializableModification.GrantKeyword(effect.keyword),
+            modification = rulesEffect ?: SerializableModification.GrantKeyword(keyword),
             affectedEntities = setOf(targetId),
             duration = effect.duration,
             context = context,
             sourceCondition = effect.condition
-        )
+        ) }
 
         // Emit event for visualization
         val sourceName = context.sourceId?.let { state.getEntity(it)?.get<CardComponent>()?.name } ?: "Unknown"

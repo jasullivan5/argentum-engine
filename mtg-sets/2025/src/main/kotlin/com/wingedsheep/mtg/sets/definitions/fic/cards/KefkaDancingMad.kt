@@ -53,12 +53,12 @@ val KefkaDancingMad = card("Kefka, Dancing Mad") {
     triggeredAbility {
         trigger = Triggers.you.beginningOf(Step.END)
         effect = Effects.Pipeline {
-            val (picked) = forEachPlayerCollecting(Player.EachOpponent) {
-                listOf(chooseRandom(1, from = gather(CardSource.FromZone(Zone.GRAVEYARD, Player.You))))
+            val picked = collectFrom(Player.EachOpponent) {
+                chooseRandom(1, from = gather(CardSource.FromZone(Zone.GRAVEYARD, Player.You)))
             }
             exile(picked)
             val castable = filter(picked, GameObjectFilter.Nonland)
-            val cast = runStoringCollection { Effects.CastAnyNumberFromCollectionWithoutPayingCost(castable, storeCastTo = it) }
+            val cast = castSpellsForFreeTracked(castable)
             run(
                 Effects.ForEachInCollection(
                     cast,

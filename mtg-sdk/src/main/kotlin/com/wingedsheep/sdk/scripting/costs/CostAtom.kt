@@ -6,11 +6,16 @@ import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.effects.ZonePlacement
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.scripting.util.quantify
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.values.Aggregation
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
+import com.wingedsheep.sdk.scripting.values.EntityNumericProperty
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -76,9 +81,12 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
      * legal-action enumerator and the activation validator see the same number. The whitelist in
      * `init` admits only amounts that price from game state alone (no X, no targets): a
      * nonnegative [DynamicAmount.Fixed], or a [DynamicAmount.CommanderColorIdentityCount] or a
-     * [DynamicAmount.Count] for `Player.You` (a cost is priced for its payer alone) — Hand of
+     * `DynamicAmounts.count` for `Player.You` (a cost is priced for its payer alone) — Hand of
      * Vecna's "Equip—Pay 1 life for each card in your hand" is
-     * `PayLife(DynamicAmounts.cardsInYourHand())`.
+     * `PayLife(DynamicAmounts.cardsInYourHand())`. A fraction of your life total ("pay half your
+     * life, rounded up") is a [DynamicAmount.Divide] of [DynamicAmount.LifeTotal] by a positive
+     * [DynamicAmount.Fixed], rounded either way. A price per counter on the source
+     * is a positive multiple of `DynamicAmounts.countersOnSelf(type)`.
      */
     @SerialName("AtomPayLife")
     @Serializable
@@ -88,9 +96,10 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
         init {
             require(amount is DynamicAmount.Fixed && amount.amount >= 0 ||
                 amount is DynamicAmount.CommanderColorIdentityCount && amount.player == Player.You ||
-                amount is DynamicAmount.Count && amount.player == Player.You) {
+                amount is DynamicAmount.Aggregate && amount.aggregation == Aggregation.COUNT && amount.player == Player.You ||
+                lifeFraction(amount) != null || sourceCounterPrice(amount) != null) {
                 "Life costs require a nonnegative fixed amount, your commanders' color-identity count, " +
-                    "or a count of your own objects"
+                    "a count of your own objects, a fraction of your life total, or a price per counter on the source"
             }
         }
 
@@ -100,9 +109,39 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
         override val description: String get() = when (amount) {
             is DynamicAmount.Fixed -> "pay ${amount.amount} life"
             // "the number of cards in your hand" -> "pay 1 life for each card in your hand"
-            is DynamicAmount.Count -> "pay 1 life for each " + amount.description.removePrefix("the number of ")
+            is DynamicAmount.Aggregate -> "pay 1 life for each " + amount.description.removePrefix("the number of ")
                 .replaceFirst(DynamicAmount.pluralize(amount.filter.description), amount.filter.description.ifEmpty { "card" })
-            else -> "pay life equal to ${amount.description}"
+            is DynamicAmount.Divide -> {
+                val divisor = lifeFraction(amount)
+                val share = if (divisor == 2) "half your life" else "your life divided by $divisor"
+                "pay $share, rounded ${if (amount.roundUp) "up" else "down"}"
+            }
+            else -> sourceCounterPrice(amount)?.let { (n, counter) ->
+                val type = counter.counterType?.let { "${it.printed} " }.orEmpty()
+                "pay $n life for each ${type}counter on this permanent"
+            } ?: "pay life equal to ${amount.description}"
+        }
+
+        companion object {
+            /** The divisor of a price that is a fraction of the payer's own life total, else null. */
+            fun lifeFraction(amount: DynamicAmount): Int? {
+                if (amount !is DynamicAmount.Divide || amount.numerator != DynamicAmount.LifeTotal(Player.You)) return null
+                return (amount.denominator as? DynamicAmount.Fixed)?.amount?.takeIf { it > 0 }
+            }
+
+            /** A price per counter on the source. Targets and resolution-only amounts cannot be priced. */
+            fun sourceCounterPrice(amount: DynamicAmount): Pair<Int, EntityNumericProperty.CounterCount>? {
+                val factor = (amount as? DynamicAmount.Multiply)?.multiplier ?: 1
+                val value = (amount as? DynamicAmount.Multiply)?.amount ?: amount
+                if (factor <= 0 || value !is DynamicAmount.EntityProperty || value.entity != EffectTarget.Self) return null
+                return factor to (value.numericProperty as? EntityNumericProperty.CounterCount ?: return null)
+            }
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
+            val newAmount = amount.applyTextReplacement(replacer)
+            return if (newAmount === amount) this
+            else copy(amount = newAmount)
         }
     }
 
@@ -164,12 +203,15 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
         val filter: GameObjectFilter = GameObjectFilter.Any,
         val count: Int = 1,
         val excludeSelf: Boolean = false,
-        val distinctNames: Boolean = false
+        val distinctNames: Boolean = false,
+        /** For spell costs only. Fixed before the caster selects payments (CR 601.2f). */
+        val halfRoundedUp: Boolean = false,
     ) : CostAtom {
         override val selectionCount: Int get() = count
         override val description: String get() = buildString {
             append("sacrifice ")
-            if (excludeSelf && count == 1) append("another ${filter.description}")
+            if (halfRoundedUp) append("half the ${filter.description}s you control, rounded up")
+            else if (excludeSelf && count == 1) append("another ${filter.description}")
             else append(quantify(count, filter.description))
             if (distinctNames) append(" with different names")
         }
@@ -319,7 +361,9 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
 
         override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
             val newFilter = filter.applyTextReplacement(replacer)
-            return if (newFilter !== filter) copy(filter = newFilter) else this
+            val newExactly = exactly?.applyTextReplacement(replacer)
+            return if (newFilter === filter && newExactly === exactly) this
+            else copy(filter = newFilter, exactly = newExactly)
         }
     }
 
@@ -340,10 +384,13 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
         val count: Int = 1,
         val filter: GameObjectFilter = GameObjectFilter.Any,
         val random: Boolean = false,
-        val sameName: Boolean = false
+        val sameName: Boolean = false,
+        /** Choose at most one of each name (Ormos). Same activation-only scope as [sameName]. */
+        val distinctNames: Boolean = false
     ) : CostAtom {
         init {
-            require(!(random && sameName)) { "A same-name discard is chosen, not random" }
+            require(!(sameName && distinctNames)) { "Conflicting name requirements" }
+            require(!random || (!sameName && !distinctNames)) { "A name-constrained discard must be chosen" }
         }
 
         // A random discard is paid without the player choosing which cards, so it takes no selection.
@@ -353,6 +400,7 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
             append(quantify(count, filter.description))
             if (random) append(" at random")
             if (sameName) append(" with the same name")
+            if (distinctNames) append(" with different names")
         }
 
         override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
@@ -393,8 +441,7 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
      * [count] matching cards from a zone, move each out of its owner's copy of that zone — with only
      * where the cards land differing, so it is an axis here rather than a sibling atom that would
      * re-wire the selection, affordability and pause plumbing a second time. The neighbours that
-     * don't take it: [PutFromHandOnTopOfLibrary] is a fixed hand→library move with no pool
-     * widening, and [Sacrifice] moves permanents, not cards.
+     * don't take it: [PutOnLibrary] moves the payer's own cards to a library position, and [Sacrifice] moves permanents, not cards.
      *
      * [zone] = [Zone.STACK] reads "exile an instant or sorcery spell **you control**" (Nivmagus
      * Elemental): the pool is the spells on the stack the payer controls that match [filter], and
@@ -439,13 +486,22 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
          * [Zone.GRAVEYARD] — each card into its **owner's** graveyard, through the ordinary zone
          * transition, so a graveyard replacement still applies (a Rest in Peace effect leaves the
          * card in exile as a new object; the processor rulings say the cost is still paid). A card
-         * moved this way was not "exiled as a cost", so `CardSource.ExiledAsCost` doesn't name it.
+         * moved this way was not "exiled as a cost", so `CardSource.ExiledAsCost` doesn't name it;
+         * `EffectTarget.PutIntoGraveyardAsCost` does.
          * Wired for activated-ability costs and spell additional costs; the resolution-time
          * "unless you pay" rails report a non-exile destination unpayable.
          */
         val destination: Zone = Zone.EXILE,
+        /** Exile the uppermost [count] matching cards of your graveyard, without choosing among matches. */
+        val topOnly: Boolean = false,
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val linkToSource: Boolean = false,
     ) : CostAtom {
         init {
+            require(!topOnly || (zone == Zone.GRAVEYARD && count > 0 && !anyPlayersZone && !excludeSelf && !distinctNames)) {
+                "A top-only cost reads the top matching card of your own graveyard"
+            }
             require(destination == Zone.EXILE || destination == Zone.GRAVEYARD) {
                 "ExileFrom destination must be EXILE or GRAVEYARD, was $destination"
             }
@@ -469,6 +525,11 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
             val noun = filter.description.let {
                 if (zone != Zone.BATTLEFIELD && !CARD_NOUN.containsMatchIn(it)) "$it card" else it
             }
+            if (topOnly) {
+                val card = if (filter == GameObjectFilter.Any) "card" else noun
+                val top = if (count == 1) card else quantify(count, card)
+                return "exile the top $top of your graveyard"
+            }
             val what = when {
                 excludeSelf && count == 1 -> "another $noun"
                 // "Exile five other cards from your graveyard" (escape, CR 702.138).
@@ -488,14 +549,19 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
             val filterText = filter.description
             val noun = if (CARD_NOUN.containsMatchIn(filterText)) filterText else "card $filterText".trim()
             val what = quantify(count, noun)
-            val from = if (anyPlayersZone || zone == Zone.EXILE) zone.name.lowercase() else "your ${zone.name.lowercase()}"
+            // "a card exiled with this artifact" already says where it is.
+            val from = when {
+                zone == Zone.EXILE && "exiled with" in filterText -> ""
+                anyPlayersZone || zone == Zone.EXILE -> " from ${zone.name.lowercase()}"
+                else -> " from your ${zone.name.lowercase()}"
+            }
             val into = when {
                 filter.description.contains("an opponent owns") && count == 1 -> "that player's"
                 count == 1 -> "its owner's"
                 else -> "their owners'"
             }
             val zoneWord = destination.name.lowercase() + if (count > 1) "s" else ""
-            return "put $what from $from into $into $zoneWord"
+            return "put $what$from into $into $zoneWord"
         }
 
         override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
@@ -535,6 +601,9 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
         /** True for the untap mirror ("untap N tapped … you control"). */
         val untaps: Boolean get() = direction == TapCostDirection.UNTAP
 
+        val opponentControlled: Boolean get() =
+            untaps && filter.controllerPredicate == com.wingedsheep.sdk.scripting.predicates.ControllerPredicate.ControlledByOpponent
+
         override val description: String get() = buildString {
             val verb = if (untaps) "untap" else "tap"
             val state = if (untaps) "tapped" else "untapped"
@@ -548,7 +617,7 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
                 count == 1 -> append("${if (untaps) "a" else "an"} $state $noun")
                 else -> append(quantify(count, "${if (excludeSelf) "other " else ""}$state $noun"))
             }
-            append(" you control")
+            append(if (opponentControlled) " an opponent controls" else " you control")
             if (sharedCreatureType) append(" that share a creature type")
         }
 
@@ -572,19 +641,29 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
     data class ReturnToHand(
         val filter: GameObjectFilter = GameObjectFilter.Any,
         val count: Int = 1,
-        val youControl: Boolean = true
+        val youControl: Boolean = true,
+        /** For a spell's "return X …" cost the announced X replaces the fixed count. */
+        val exactly: DynamicAmount? = null
     ) : CostAtom {
+        init {
+            require(exactly == null || (exactly == DynamicAmount.XValue && count == 0 && youControl)) {
+                "A variable return cost needs X and an open count of permanents you control"
+            }
+        }
+        fun countForCast(x: Int?) = if (exactly != null) x ?: 0 else count
         override val selectionCount: Int get() = count
         override val description: String get() = buildString {
             append("return ")
-            append(quantify(count, filter.description))
+            append(if (exactly != null) "X ${filter.description}s" else quantify(count, filter.description))
             if (youControl) append(" you control")
-            append(" to its owner's hand")
+            append(if (exactly != null) " to their owner's hand" else " to its owner's hand")
         }
 
         override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
             val newFilter = filter.applyTextReplacement(replacer)
-            return if (newFilter !== filter) copy(filter = newFilter) else this
+            val newExactly = exactly?.applyTextReplacement(replacer)
+            return if (newFilter === filter && newExactly === exactly) this
+            else copy(filter = newFilter, exactly = newExactly)
         }
     }
 
@@ -636,6 +715,12 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
                 com.wingedsheep.sdk.scripting.values.EntityNumericProperty.ManaValue,
             )
         }
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
+            val newAmount = amount.applyTextReplacement(replacer)
+            return if (newAmount === amount) this
+            else copy(amount = newAmount)
+        }
     }
 
     /**
@@ -652,6 +737,12 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
      *
      * The player distributes the removal across eligible permanents, choosing
      * which counter types to remove where.
+     *
+     * [exileFilter] widens the pool beyond the battlefield: cards the payer *owns in exile* that
+     * match it may supply counters too. "Remove a time counter from a permanent you control or
+     * suspended card you own" (Rift Elemental) passes `GameObjectFilter.Any.suspended()`. Null (the
+     * default) keeps the pool to permanents. It is a separate axis rather than part of [filter]
+     * because the two halves read ownership differently: control on the battlefield, ownership in exile.
      */
     @SerialName("AtomRemoveCounters")
     @Serializable
@@ -659,15 +750,42 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
         val counterType: CounterType? = null,
         val count: DynamicAmount = DynamicAmount.Fixed(1),
         val filter: GameObjectFilter = GameObjectFilter.Permanent,
-        val self: Boolean = false
+        val self: Boolean = false,
+        val exileFilter: GameObjectFilter? = null,
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val reductionPerCounter: Int = 0,
+        /** Restrict a distributed payment to a choice of kinds. Empty keeps the single/any-kind rule. */
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val allowedTypes: Set<CounterType> = emptySet(),
+        /** "From an object" allows mixing counter kinds but never mixing objects. */
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val singleObject: Boolean = false,
     ) : CostAtom {
+        fun accepts(type: CounterType): Boolean =
+            if (allowedTypes.isNotEmpty()) type in allowedTypes else counterType == null || counterType == type
+
+        init {
+            require(allowedTypes.isEmpty() || (!self && counterType == null))
+            require(reductionPerCounter >= 0 && (reductionPerCounter == 0 || count == DynamicAmount.XValue && !self))
+            require(!self || exileFilter == null) {
+                "A cost paid only from its own source (self = true) has no exile pool"
+            }
+        }
+
         override val selectionCount: Int get() = when (val c = count) {
             is DynamicAmount.Fixed -> if (self) 0 else c.amount
             else -> 0
         }
         override val description: String get() = buildString {
             append("remove ")
-            val counterTypeString = if (counterType != null) "${counterType.printed} counter" else "counter"
+            val counterTypeString = when {
+                allowedTypes.isNotEmpty() -> allowedTypes.joinToString(" or ") { it.printed } + " counter"
+                counterType != null -> "${counterType.printed} counter"
+                else -> "counter"
+            }
             val isSingle = count is DynamicAmount.Fixed && count.amount == 1
             when (count) {
                 is DynamicAmount.XValue -> append("X ${counterTypeString}s")
@@ -675,18 +793,28 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
                 else -> throw IllegalArgumentException("Unsupported DynamicAmount type: ${count::class.simpleName}")
             }
             if (self) append(" from this permanent")
-            else if (isSingle) {
+            else if (isSingle || singleObject) {
                 append(" from ${filter.indefiniteArticle} ${filter.description} you control")
+                if (exileFilter != null) append(" or ${exiledNoun(exileFilter)} you own")
             } else {
                 append(" from among ")
                 append(filter.description)
                 append("s you control")
+                if (exileFilter != null) append(" and ${exiledNoun(exileFilter)}s you own")
             }
+            if (reductionPerCounter > 0) append(". This spell costs {$reductionPerCounter} less for each counter removed this way")
         }
+
+        /** Oracle text calls an object in exile a "card", which a filter's own description leaves out. */
+        private fun exiledNoun(filter: GameObjectFilter): String =
+            filter.description.let { if (it.endsWith("card")) it else "$it card" }
 
         override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
             val newFilter = filter.applyTextReplacement(replacer)
-            return if (newFilter !== filter) copy(filter = newFilter) else this
+            val newExileFilter = exileFilter?.applyTextReplacement(replacer)
+            val newCount = count.applyTextReplacement(replacer)
+            return if (newFilter !== filter || newExileFilter !== exileFilter || newCount !== count)
+                copy(filter = newFilter, exileFilter = newExileFilter, count = newCount) else this
         }
     }
 
@@ -842,6 +970,12 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
                 com.wingedsheep.sdk.scripting.values.ContextPropertyKey.TARGETS_TOTAL_MANA_VALUE
             )
         }
+
+        override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
+            val newAmount = amount.applyTextReplacement(replacer)
+            return if (newAmount === amount) this
+            else copy(amount = newAmount)
+        }
     }
 
     /**
@@ -913,8 +1047,17 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
 
         override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
             val newFilter = filter.applyTextReplacement(replacer)
-            return if (newFilter !== filter) copy(filter = newFilter) else this
+            val newMeasure = measure.applyTextReplacement(replacer)
+            return if (newFilter !== filter || newMeasure !== measure)
+                copy(filter = newFilter, measure = newMeasure) else this
         }
+    }
+
+    /** Publish the source's private opponent choice and bind it to the activation. */
+    @SerialName("AtomRevealChosenOpponent")
+    @Serializable
+    data object RevealChosenOpponent : CostAtom {
+        override val description: String get() = "reveal the player you chose"
     }
 
     /**
@@ -976,26 +1119,29 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
     }
 
     /**
-     * Put [count] cards matching [filter] from your hand on top of your library — "Put a card from
-     * your hand on top of your library: Return this creature to its owner's hand." (Leashling).
+     * Put [count] cards matching [filter] from your [zone] on the top or bottom of your library.
      *
-     * Not a discard: the cards go to the library, not the graveyard, so no "whenever you discard"
-     * trigger or madness replacement sees them. The payer chooses which cards (a real choice even
-     * over identical-looking hands — the order of the library matters), and the cost is
-     * unpayable with fewer than [count] matching cards in hand (CR 118.3). When [count] > 1 the
-     * cards go on top in the order chosen, the last chosen ending up on top.
+     * The payer chooses both the cards and their order. The default puts hand cards on top
+     * (Leashling), without discarding them. The wire name preserves that original shape.
      */
     @SerialName("AtomPutFromHandOnTopOfLibrary")
     @Serializable
-    data class PutFromHandOnTopOfLibrary(
+    data class PutOnLibrary(
         val count: Int = 1,
-        val filter: GameObjectFilter = GameObjectFilter.Any
+        val filter: GameObjectFilter = GameObjectFilter.Any,
+        val zone: Zone = Zone.HAND,
+        val placement: ZonePlacement = ZonePlacement.Top
     ) : CostAtom {
+        init {
+            require(zone == Zone.HAND || zone == Zone.GRAVEYARD)
+            require(placement == ZonePlacement.Top || placement == ZonePlacement.Bottom)
+        }
+
         override val selectionCount: Int get() = count
-        override val description: String get() = buildString {
-            append("put ")
-            append(quantify(count, filter.description))
-            append(" from your hand on top of your library")
+        override val description: String get() {
+            val noun = filter.description.let { if (CARD_NOUN.containsMatchIn(it)) it else "$it card" }
+            val where = if (placement == ZonePlacement.Bottom) "on the bottom" else "on top"
+            return "put ${quantify(count, noun)} from your ${zone.noun} $where of your library"
         }
 
         override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
@@ -1004,18 +1150,34 @@ sealed interface CostAtom : TextReplaceable<CostAtom> {
         }
     }
 
-    /** Reveal [count] cards matching [filter] from your hand (the cards stay in hand). */
+    /**
+     * Reveal [count] cards matching [filter] from your hand (the cards stay in hand).
+     *
+     * @property sharedColor when true the [count] revealed cards must all have at least one color
+     *   in common — "reveal two cards from your hand that share a color" (Illuminated Folio). The
+     *   [TapPermanents.sharedCreatureType] twin over colors: payable only when some color is held by
+     *   at least [count] matching cards in hand, and a payment whose cards have no common color is
+     *   rejected; a colorless card shares a color with nothing. Wired for activated-ability costs;
+     *   the spell additional-cost and "unless you pay" rails report it unpayable.
+     */
     @SerialName("AtomRevealFromHand")
     @Serializable
     data class RevealFromHand(
         val filter: GameObjectFilter = GameObjectFilter.Any,
-        val count: Int = 1
+        val count: Int = 1,
+        val sharedColor: Boolean = false,
+        /** The complete hand is revealed automatically when paying a spell cost. */
+        val entireHand: Boolean = false,
     ) : CostAtom {
+        init {
+            require(!entireHand || (filter == GameObjectFilter.Any && !sharedColor && count == 0))
+        }
         override val selectionCount: Int get() = count
-        override val description: String get() = buildString {
+        override val description: String get() = if (entireHand) "reveal your hand" else buildString {
             append("reveal ")
             append(quantify(count, filter.description))
             append(" in your hand")
+            if (sharedColor) append(" that share a color")
         }
 
         override fun applyTextReplacement(replacer: TextReplacer): CostAtom {
@@ -1104,7 +1266,7 @@ enum class VariableCostMeasure {
  * [CostAtom.CollectEvidence].
  */
 @Serializable
-sealed interface CardMeasure {
+sealed interface CardMeasure : TextReplaceable<CardMeasure> {
     /**
      * How the "N or more" threshold reads in this measure's own words, appended after
      * "… from your graveyard with ".
@@ -1117,6 +1279,21 @@ sealed interface CardMeasure {
      * whoever renders the tally, and [thresholdPhrase] is the sentence form.
      */
     val unitLabel: String
+
+    /** Projected power for a battlefield object, or its printed power elsewhere. */
+    @SerialName("MeasurePower")
+    @Serializable
+    data object Power : CardMeasure {
+        override fun thresholdPhrase(minTotal: Int): String = "total power $minTotal or greater"
+        override val unitLabel: String get() = "power"
+    }
+
+    @SerialName("MeasureToughness")
+    @Serializable
+    data object Toughness : CardMeasure {
+        override fun thresholdPhrase(minTotal: Int): String = "total toughness $minTotal or greater"
+        override val unitLabel: String get() = "toughness"
+    }
 
     /**
      * The card's mana value (CR 202.3) — the measure collect evidence N uses
@@ -1158,6 +1335,11 @@ sealed interface CardMeasure {
 
         override val unitLabel: String
             get() = "${colors.joinToString(" or ") { it.displayName.lowercase() }} mana symbols"
+
+        override fun applyTextReplacement(replacer: TextReplacer): CardMeasure {
+            val newColors = colors.replaceColorWords(replacer)
+            return if (newColors != colors) copy(colors = newColors) else this
+        }
     }
 
     /**

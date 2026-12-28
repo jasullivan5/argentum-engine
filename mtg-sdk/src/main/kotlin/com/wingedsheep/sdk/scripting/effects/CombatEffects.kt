@@ -5,12 +5,16 @@ import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.MustAttackDefender
 import com.wingedsheep.sdk.scripting.conditions.Condition
+import com.wingedsheep.sdk.scripting.events.DamageType
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.predicates.ControllerPredicate
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
+import com.wingedsheep.sdk.scripting.text.replaceKeywordText
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -50,7 +54,7 @@ enum class PreventionDirection {
  * source of your choice", "a creature of the chosen type") is always a [GameObjectFilter].
  */
 @Serializable
-sealed interface PreventionSourceFilter {
+sealed interface PreventionSourceFilter : TextReplaceable<PreventionSourceFilter> {
     /** Any damage source. */
     @SerialName("AnySource") @Serializable data object AnySource : PreventionSourceFilter
 
@@ -61,7 +65,12 @@ sealed interface PreventionSourceFilter {
      * Circle of Solace) is bound to the choice when the shield is created.
      */
     @SerialName("PreventFromMatching") @Serializable
-    data class Matching(val filter: GameObjectFilter) : PreventionSourceFilter
+    data class Matching(val filter: GameObjectFilter) : PreventionSourceFilter {
+        override fun applyTextReplacement(replacer: TextReplacer): PreventionSourceFilter {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
+    }
 
     /**
      * The controller chooses one damage source at resolution among permanents and spells matching
@@ -71,7 +80,12 @@ sealed interface PreventionSourceFilter {
      * relative to the ability's source, so it can name something hanging off it (Mourner's Shield).
      */
     @SerialName("PreventFromChosen") @Serializable
-    data class Chosen(val eligible: GameObjectFilter = GameObjectFilter.Any) : PreventionSourceFilter
+    data class Chosen(val eligible: GameObjectFilter = GameObjectFilter.Any) : PreventionSourceFilter {
+        override fun applyTextReplacement(replacer: TextReplacer): PreventionSourceFilter {
+            val newEligible = eligible.applyTextReplacement(replacer)
+            return if (newEligible !== eligible) copy(eligible = newEligible) else this
+        }
+    }
 
     /**
      * Only damage dealt by the one object [source] names, bound to that object's id at resolution
@@ -124,9 +138,10 @@ sealed interface PreventionSourceFilter {
  * A [PreventionSourceFilter.Matching] shield names its recipients through [recipientGroup] /
  * [recipientGroupIncludesController] ("to you by attacking creatures"), names none with
  * [PreventionDirection.FromTarget] ("by creatures"), or — with [nextInstanceOnly] — protects the
- * single [target] ("the next time a creature of the chosen type would deal damage to you"). A
- * `Matching` shield over a single [target] for more than one instance has no lowering and fails
- * at resolution rather than guessing a scope.
+ * single [target] ("the next time a creature of the chosen type would deal damage to you"). Without
+ * it, a `Matching` shield over an explicit single [target] prevents all the damage those sources would
+ * deal it; "to you by …" is [recipientGroupIncludesController], and an [amount], halving or life-gaining
+ * one fails at resolution.
  *
  * @property target The entity the shield is attached to (protected or silenced, depending on direction).
  *   Ignored when [recipientGroup] is set.
@@ -159,7 +174,9 @@ sealed interface PreventionSourceFilter {
  *   the rest of the replacement (no stack), with that instance's amount and the shield's own card
  *   as the effect source — "for each 1 damage prevented this way, create a 2/1 … Inkling"
  *   (Inkshield: `PreventDamage(combatOnly = true, alsoToYou = true, onPrevented = CreateToken(count =
- *   preventedDamage(), …))`). Any other shape with an [onPrevented] fails at resolution. It runs with the prevented
+ *   preventedDamage(), …))`). On a prevent-all or [amount] shield over a single [target] it runs once
+ *   for all the damage prevented at once, with the total — "for each 1 damage prevented this way, put
+ *   a +1/+1 counter on that creature" (Brace for Impact). Any other shape with an [onPrevented] fails at resolution. It runs with the prevented
  *   amount bound as `DynamicAmount.ContextProperty(PREVENTED_DAMAGE_AMOUNT)` and the prevented source's
  *   controller reachable as `EffectTarget.ControllerOfTriggeringEntity`, with the shield's own card as
  *   the effect source. This is plain effect composition — Deflecting Palm reflects
@@ -216,7 +233,8 @@ data class PreventDamageEffect(
      * the shield *actually* prevented, never a precomputed total, so damage some other effect
      * prevented or replaced first gains nothing.
      *
-     * Honoured by the source-side group shield — [PreventionSourceFilter.Matching] with
+     * Honoured by a targeted source shield ("prevent all damage target spell would deal this
+     * turn", Hallow), by the source-side group shield — [PreventionSourceFilter.Matching] with
      * [PreventionDirection.FromTarget] and no [recipientGroup] ("prevent all damage that would be
      * dealt by creatures this turn") — and by the [amount] shield on a single [target] with
      * [PreventionSourceFilter.AnySource] ("prevent the next 3 damage that would be dealt to any
@@ -233,7 +251,17 @@ data class PreventDamageEffect(
      * reaction), which also honours [scope] and [duration]; any other lowering rejects it rather
      * than prevent damage to the wrong recipients.
      */
-    val toPlayersOnly: Boolean = false
+    val toPlayersOnly: Boolean = false,
+    /**
+     * [amount] is one pool split among **all** of the spell or ability's targets, instead of a
+     * shield on [target] — "prevent the next 5 damage that would be dealt this turn to any number of
+     * targets, divided as you choose" (Angel of Salvation, Remedy, Embolden). The split is announced
+     * with the targets, at least 1 each (CR 601.2d), like [DividedDamageEffect]'s; each target then
+     * carries its own shield for its share, so a target that became illegal takes its share with it.
+     * [target] is ignored. Only a [PreventionDirection.ToTarget] amount shield over
+     * [PreventionSourceFilter.AnySource] divides; [scope] and [gainLifeFromPrevented] ride every share.
+     */
+    val dividedAmongTargets: Boolean = false
 ) : Effect {
     override val description: String = buildString {
         append("Prevent ")
@@ -247,6 +275,7 @@ data class PreventDamageEffect(
             PreventionScope.AllDamage -> append("damage ")
         }
         when {
+            dividedAmongTargets -> append("that would be dealt to any number of targets, divided as you choose,")
             recipientGroup != null -> {
                 append("that would be dealt to ")
                 if (recipientGroupIncludesController) append("you and ")
@@ -293,28 +322,19 @@ data class PreventDamageEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newAmount = amount?.applyTextReplacement(replacer)
-        val newFilter = when (sourceFilter) {
-            is PreventionSourceFilter.Matching -> {
-                val newObjFilter = sourceFilter.filter.applyTextReplacement(replacer)
-                if (newObjFilter !== sourceFilter.filter) PreventionSourceFilter.Matching(newObjFilter) else sourceFilter
-            }
-            is PreventionSourceFilter.Chosen -> {
-                val newObjFilter = sourceFilter.eligible.applyTextReplacement(replacer)
-                if (newObjFilter !== sourceFilter.eligible) PreventionSourceFilter.Chosen(newObjFilter) else sourceFilter
-            }
-            PreventionSourceFilter.AnySource, is PreventionSourceFilter.Specific,
-            PreventionSourceFilter.TargetingRecipient -> sourceFilter
-        }
+        val newFilter = sourceFilter.applyTextReplacement(replacer)
         val newOnPrevented = onPrevented?.applyTextReplacement(replacer)
         val newRecipientGroup = recipientGroup?.applyTextReplacement(replacer)
+        val newLifeColors = gainLifeFromColors.replaceColorWords(replacer)
         return if (newAmount !== amount || newFilter !== sourceFilter || newOnPrevented !== onPrevented ||
-            newRecipientGroup !== recipientGroup
+            newRecipientGroup !== recipientGroup || newLifeColors != gainLifeFromColors
         ) {
             copy(
                 amount = newAmount,
                 sourceFilter = newFilter,
                 onPrevented = newOnPrevented,
                 recipientGroup = newRecipientGroup,
+                gainLifeFromColors = newLifeColors,
             )
         } else {
             this
@@ -351,12 +371,17 @@ data class ProvokeEffect(
 @Serializable
 data class MustBeBlockedEffect(
     val target: EffectTarget,
-    val allCreatures: Boolean = true
+    val allCreatures: Boolean = true,
+    val duration: Duration = Duration.EndOfTurn
 ) : Effect {
-    override val description: String = if (allCreatures) {
-        "All creatures able to block ${target.description} this turn do so"
-    } else {
-        "${target.description} must be blocked this turn if able"
+    override val description: String get() {
+        val period = when (duration) {
+            Duration.EndOfCombat -> "this combat"
+            Duration.EndOfTurn -> "this turn"
+            else -> duration.description
+        }
+        return if (allCreatures) "All creatures able to block ${target.description} $period do so"
+            else "${target.description} must be blocked $period if able"
     }
 }
 
@@ -397,7 +422,9 @@ data class GrantCantBeBlockedExceptByColorEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newCanOnlyBeBlockedByColor = replacer.replaceColor(canOnlyBeBlockedByColor)
+        return if (newFilter !== filter || newCanOnlyBeBlockedByColor != canOnlyBeBlockedByColor)
+            copy(filter = newFilter, canOnlyBeBlockedByColor = newCanOnlyBeBlockedByColor) else this
     }
 }
 
@@ -486,10 +513,14 @@ data class ForceBlockEffect(
 data class MustAttackGroupEffect(
     val filter: GroupFilter,
     val defender: MustAttackDefender = MustAttackDefender.Any,
-    val duration: Duration = Duration.EndOfTurn
+    val duration: Duration = Duration.EndOfTurn,
+    /** A particular player the whole group must attack, resolved once as the rule is created. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val namedPlayer: EffectTarget? = null
 ) : Effect {
     init {
-        require(defender != MustAttackDefender.EnchantedCreatureController) {
+        require(defender != MustAttackDefender.EnchantedCreatureController && defender != MustAttackDefender.OpponentWithMostLife && defender != MustAttackDefender.NotedPlayer) {
             "MustAttackGroupEffect can't name enchanted creature's controller"
         }
         require(duration != Duration.DuringAffectedPlayersNextTurn || namesOnePlayer(filter)) {
@@ -528,7 +559,7 @@ data class MustAttackGroupEffect(
 }
 
 /**
- * All creatures matching a filter can't attack this turn.
+ * All creatures matching a filter can't attack for [duration].
  * Used for Meekstone, Silent Arbiter, Propaganda-style effects.
  *
  * Creates a floating effect that dynamically applies to all creatures matching the filter,
@@ -536,14 +567,23 @@ data class MustAttackGroupEffect(
  *
  * @property filter Which creatures can't attack (e.g., GroupFilter.AllCreaturesOpponentsControl)
  * @property duration How long the restriction lasts
+ * @property exceptCollection A pipeline collection whose creatures may still attack ("other creatures
+ *   can't attack", Oracle en-Vec)
+ * @property duringTurnOf The player whose turn a [Duration.DuringAffectedPlayersNextTurn] waits for
  */
 @SerialName("CantAttackGroup")
 @Serializable
 data class CantAttackGroupEffect(
     val filter: GroupFilter,
-    val duration: Duration = Duration.EndOfTurn
+    val duration: Duration = Duration.EndOfTurn,
+    val exceptCollection: String? = null,
+    val duringTurnOf: EffectTarget? = null
 ) : Effect {
-    override val description: String = "${filter.description} can't attack this turn"
+    override val description: String = buildString {
+        append(filter.description)
+        if (exceptCollection != null) append(" other than the chosen ones")
+        append(" can't attack ${duration.asWindow()}")
+    }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newFilter = filter.applyTextReplacement(replacer)
@@ -583,7 +623,9 @@ data class AttacksWithoutTappingGroupEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newCondition = condition?.applyTextReplacement(replacer)
+        return if (newFilter === filter && newCondition === condition) this
+        else copy(filter = newFilter, condition = newCondition)
     }
 }
 
@@ -705,6 +747,11 @@ data class GrantCantBeBlockedExceptByEffect(
         if (duration.description.isNotEmpty()) append(" ${duration.description}")
         append(" except by ${blockerFilter.description}")
     }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newBlockerFilter = blockerFilter.applyTextReplacement(replacer)
+        return if (newBlockerFilter === blockerFilter) this else copy(blockerFilter = newBlockerFilter)
+    }
 }
 
 /**
@@ -794,8 +841,7 @@ data class RemoveFromCombatEffect(
  * planeswalker or battle, another player) breaks the requirement; if it can't attack that defender
  * at all (the player has left the game, the planeswalker has left the battlefield or stopped being
  * a planeswalker, a "can't attack you" effect protects them), it is under no requirement and may
- * attack anyone or not attack. [MustAttackWindow.ControllersNextCombat] and
- * [MustAttackWindow.ThisCombat] take no defender.
+ * attack anyone or not attack. Only [MustAttackWindow.ControllersNextCombat] takes no defender.
  *
  * @property target The creature to mark (typically EffectTarget.IterationEntity within ForEachInGroup)
  * @property window How long the requirement binds — see [MustAttackWindow].
@@ -810,7 +856,7 @@ data class MarkMustAttackEffect(
     val defender: EffectTarget? = null
 ) : Effect {
     init {
-        require(defender == null || (window != MustAttackWindow.ControllersNextCombat && window != MustAttackWindow.ThisCombat)) {
+        require(defender == null || window != MustAttackWindow.ControllersNextCombat) {
             "MarkMustAttackEffect names no defender for MustAttackWindow.$window"
         }
     }
@@ -827,6 +873,8 @@ data class MarkMustAttackEffect(
 enum class MustAttackWindow(val phrase: String) {
     /** Every combat of the current turn; gone in the cleanup step. */
     ThisTurn("this turn"),
+
+    ThroughYourNextTurn("until the end of your next turn"),
 
     /**
      * Only the combat phase in progress ("attacks this combat if able", Boros Battleshaper); gone
@@ -902,9 +950,20 @@ data class MarkMustBlockEffect(
 @SerialName("Goad")
 @Serializable
 data class GoadEffect(
-    val target: EffectTarget = EffectTarget.ContextTarget(0)
+    val target: EffectTarget = EffectTarget.ContextTarget(0),
+    /** Pipeline output containing the target only when this player newly goaded it. */
+    val storeGoadedAs: String? = null,
+    val remove: Boolean = false,
+    val duration: Duration = Duration.UntilYourNextTurn
 ) : Effect {
-    override val description: String = "Goad ${target.description}"
+    init {
+        require(duration == Duration.UntilYourNextTurn || duration == Duration.Permanent)
+    }
+    override val description: String = when {
+        remove -> "${target.description} is no longer goaded"
+        duration == Duration.Permanent -> "Goad ${target.description} for the rest of the game"
+        else -> "Goad ${target.description}"
+    }
 }
 
 /**
@@ -967,14 +1026,23 @@ enum class RedirectScope {
  * handed one here either. When the check fails the effect does nothing, which is the printed
  * behaviour and most of this card's reputation.
  *
- * Targets are read from the ability's chosen targets, so this effect carries no fields.
+ * [CombatDeclaration.ATTACKERS] instead exchanges which of two blocked attackers each
+ * blocker is blocking (General Jarkeld). Blockers already on both stay on both. Neither
+ * creature stops attacking or blocking and no second declaration takes place.
  */
 @SerialName("SwapBlockingAssignments")
 @Serializable
-data object SwapBlockingAssignmentsEffect : Effect {
-    override val description: String =
-        "If each of those creatures could block all creatures that the other is blocking, remove " +
-            "both of them from combat. Each one then blocks all creatures the other was blocking"
+data class SwapBlockingAssignmentsEffect(
+    val targets: CombatDeclaration = CombatDeclaration.BLOCKERS
+) : Effect {
+    override val description: String = when (targets) {
+        CombatDeclaration.BLOCKERS ->
+            "If each of those creatures could block all creatures that the other is blocking, remove " +
+                "both of them from combat. Each one then blocks all creatures the other was blocking"
+        CombatDeclaration.ATTACKERS ->
+            "If each of those creatures could be blocked by all creatures blocking the other, each creature " +
+                "blocking exactly one of them stops blocking it and is blocking the other"
+    }
 }
 
 /**
@@ -985,7 +1053,8 @@ data object SwapBlockingAssignmentsEffect : Effect {
  *
  * @property protectedTargets The entities protected by this redirection shield (e.g., Self + Controller)
  * @property redirectTo The target that will receive the redirected damage (chosen at activation)
- * @property amount If set, only redirect up to this many damage (e.g., "the next 1 damage"). Null = redirect all.
+ * @property amount If set, only redirect up to this much damage ("the next 1 damage", Hazduhr the
+ *   Abbot's "the next X damage"), evaluated once as the shield is made. Null = redirect all.
  * @property scope When the shield is used up (only meaningful when [amount] is null). See [RedirectScope].
  * @property protectedFilter Protect every permanent matching this filter, in addition to any
  *   [protectedTargets] — Blood of the Martyr's "any creature" ([GameObjectFilter.Creature]),
@@ -1002,13 +1071,20 @@ data object SwapBlockingAssignmentsEffect : Effect {
  *   [fromSource] set, an empty [protectedTargets] means **any recipient** — "all damage that would
  *   be dealt this turn by target sorcery spell is dealt to that spell's controller instead"
  *   (Reverberation). Null = damage from every source.
+ * @property sourceFilter Redirect only damage whose source matches this filter **when the damage
+ *   would be dealt** — a class of sources, unlike [fromSource]'s one object. Kjeldoran Royal Guard's
+ *   "all combat damage that would be dealt to you by unblocked creatures this turn" is
+ *   `GameObjectFilter.Creature.unblocked()`: activated before blockers, it still catches the
+ *   creatures that end up unblocked. "You" in the filter is the shield's controller. Null = any source.
+ * @property damageType Redirect only combat ([DamageType.Combat]) or only noncombat damage.
+ *   [DamageType.Any] (the default) redirects both.
  */
 @SerialName("RedirectNextDamage")
 @Serializable
 data class RedirectNextDamageEffect(
     val protectedTargets: List<EffectTarget>,
     val redirectTo: EffectTarget,
-    val amount: Int? = null,
+    val amount: DynamicAmount? = null,
     val scope: RedirectScope = RedirectScope.NEXT_INSTANCE,
     val protectedFilter: GameObjectFilter? = null,
     /**
@@ -1023,11 +1099,27 @@ data class RedirectNextDamageEffect(
      */
     val optional: Boolean = false,
     val fromSource: EffectTarget? = null,
-    val duration: Duration = Duration.EndOfTurn
+    val duration: Duration = Duration.EndOfTurn,
+    val sourceFilter: GameObjectFilter? = null,
+    val damageType: DamageType = DamageType.Any
 ) : Effect {
+    override fun runtimeDescription(resolver: (DynamicAmount) -> Int?): String {
+        val capacity = amount ?: return description
+        return resolver(capacity)?.let { description.replaceFirst(capacity.description, it.toString()) } ?: description
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val capacity = amount?.applyTextReplacement(replacer)
+        val recipients = protectedFilter?.applyTextReplacement(replacer)
+        val sources = sourceFilter?.applyTextReplacement(replacer)
+        if (capacity === amount && recipients === protectedFilter && sources === sourceFilter) return this
+        return copy(amount = capacity, protectedFilter = recipients, sourceFilter = sources)
+    }
+
     override val description: String = buildString {
         append(if (scope == RedirectScope.CONTINUOUS) "All " else "The next ")
-        if (amount != null) append("$amount ")
+        if (amount != null) append("${amount.description} ")
+        if (damageType != DamageType.Any) append("${damageType.description} ")
         val recipients = when {
             protectedFilter != null -> (protectedTargets.map { it.description } +
                 protectedFilter.pluralPermanentDescription).joinToString(" and ")
@@ -1038,6 +1130,7 @@ data class RedirectNextDamageEffect(
         if (recipients != null) append(" to $recipients")
         append(if (duration == Duration.EndOfTurn) " this turn" else " ${duration.description}")
         if (fromSource != null) append(" by ${fromSource.description}")
+        if (sourceFilter != null) append(" by ${sourceFilter.pluralPermanentDescription}")
         if (optional) {
             append(" may be dealt to ${redirectTo.description} instead")
         } else {
@@ -1045,9 +1138,6 @@ data class RedirectNextDamageEffect(
         }
     }
 }
-
-
-
 
 /**
  * Grant a creature "can't attack or block unless its controller pays {X} for each [creature type]
@@ -1107,6 +1197,11 @@ data class GrantKeywordToAttackersBlockedByEffect(
         com.wingedsheep.sdk.scripting.util.describeKeywordGrant(
             "Creatures that were blocked by ${target.description}", keyword, plural = true
         ) + " ${duration.description}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newKeyword = replaceKeywordText(keyword, replacer)
+        return if (newKeyword != keyword) copy(keyword = newKeyword) else this
+    }
 }
 
 @SerialName("RedirectCombatDamageToController")
@@ -1167,8 +1262,6 @@ data class RemoveSuspectedEffect(
     override val description: String = "${target.description} is no longer suspected"
 }
 
-
-
 /**
  * Establish a blocking relationship during resolution, without declaring blockers.
  *
@@ -1190,6 +1283,13 @@ data class BecomeBlockingEffect(
         else "${blocker.description} blocks ${attacker.description}"
 }
 
+/** CR 509.1h: the attacker becomes blocked without any creature blocking it. */
+@Serializable
+@SerialName("BecomeBlocked")
+data class BecomeBlockedEffect(val attacker: EffectTarget) : Effect {
+    override val description: String = "${attacker.description} becomes blocked"
+}
+
 /** Restrict blockers to a remembered collection of objects or a current characteristic filter. */
 @Serializable
 @SerialName("GrantCantBeBlockedExceptByCollection")
@@ -1200,4 +1300,73 @@ data class GrantCantBeBlockedExceptByCollectionEffect(
     val duration: Duration
 ) : Effect {
     override val description: String = "Can't be blocked except by the chosen creatures or ${alternativeFilter.description}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAlternativeFilter = alternativeFilter.applyTextReplacement(replacer)
+        return if (newAlternativeFilter === alternativeFilter) this else copy(alternativeFilter = newAlternativeFilter)
+    }
 }
+
+/** What does the targeting that [ProhibitTargetingEffect] rules out. */
+@Serializable
+enum class TargetingKind(val description: String) {
+    SPELLS("spells"),
+    ACTIVATED_ABILITIES("activated abilities")
+}
+
+/**
+ * Players and permanents can't be the targets of the named [kinds] for [duration] (Peace Talks).
+ * A rule about the game rather than a grant: it covers permanents that enter later, and unlike
+ * [GrantShroudEffect] it leaves triggered abilities free to target.
+ *
+ * @property duration [Duration.EndOfTurn] or [Duration.EndOfNextTurn].
+ */
+@Serializable
+@SerialName("ProhibitTargeting")
+data class ProhibitTargetingEffect(
+    val kinds: Set<TargetingKind>,
+    val duration: Duration = Duration.EndOfTurn
+) : Effect {
+    init {
+        require(kinds.isNotEmpty()) { "ProhibitTargeting needs at least one kind" }
+        require(duration == Duration.EndOfTurn || duration == Duration.EndOfNextTurn) {
+            "ProhibitTargeting supports EndOfTurn and EndOfNextTurn, not $duration"
+        }
+    }
+    override val description: String =
+        "Players and permanents can't be the targets of ${kinds.joinToString(" or ") { it.description }} ${duration.asWindow()}"
+}
+
+/** "can't attack *this turn*" — a duration as a prohibition phrases it. */
+private fun Duration.asWindow(): String = when (this) {
+    Duration.EndOfTurn -> "this turn"
+    Duration.EndOfNextTurn -> "this turn and next turn"
+    else -> description
+}
+
+/** The effect controller reselects what [target] is attacking. Attack declarations stay unchanged. */
+@Serializable
+@SerialName("ReselectAttackDefender")
+data class ReselectAttackDefenderEffect(
+    val target: EffectTarget,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val assignment: AttackAssignment = AttackAssignment.RESELECT,
+    /** A previously chosen player. Omit to choose a new defender during resolution. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val defender: EffectTarget? = null,
+) : Effect {
+    override val description: String = if (defender != null) {
+        "${target.description} is now attacking ${defender.description}"
+    } else when (assignment) {
+        AttackAssignment.RESELECT -> "reselect which player or permanent ${target.description} is attacking"
+        AttackAssignment.RESELECT_PLAYER -> "reselect which player ${target.description} is attacking"
+        AttackAssignment.JOIN_AGAINST_DEFENDING_PLAYER -> "${target.description} is attacking the defending player"
+        AttackAssignment.JOIN_ATTACK -> "choose a player or planeswalker its controller is attacking. ${target.description} is attacking it"
+    }
+}
+
+/** Move an existing attacker or add a creature to an attack already in progress. */
+@Serializable
+enum class AttackAssignment { RESELECT, JOIN_ATTACK, RESELECT_PLAYER, JOIN_AGAINST_DEFENDING_PLAYER }

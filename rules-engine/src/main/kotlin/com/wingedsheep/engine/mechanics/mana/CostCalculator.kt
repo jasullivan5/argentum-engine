@@ -1,4 +1,10 @@
 package com.wingedsheep.engine.mechanics.mana
+import com.wingedsheep.engine.state.components.identity.TextChanges
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
+import com.wingedsheep.sdk.scripting.StaticAbility
+import com.wingedsheep.engine.state.components.identity.functioningPrintedStatics
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
+import com.wingedsheep.engine.mechanics.forEachStackStatic
 import com.wingedsheep.engine.state.components.battlefield.chosenCreatureOf
 import com.wingedsheep.engine.state.components.battlefield.chosenSubtype
 import com.wingedsheep.engine.state.components.battlefield.chosenColors
@@ -8,7 +14,9 @@ import com.wingedsheep.engine.state.components.battlefield.CastChoicesComponent
 import com.wingedsheep.engine.state.components.battlefield.ChoiceValue
 
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
+import com.wingedsheep.engine.state.permissions.gateOpen
 import com.wingedsheep.engine.handlers.effects.linkedexile.LinkedExileLookup
+import com.wingedsheep.engine.handlers.predicates.matchesFilterTree
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.ClassLevelComponent
@@ -19,12 +27,14 @@ import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.player.CreaturesDiedThisTurnComponent
 import com.wingedsheep.engine.state.components.identity.CommanderComponent
 import com.wingedsheep.sdk.core.CardType
+import com.wingedsheep.engine.mechanics.targeting.DynamicTargetCount
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.core.ManaSymbol
 import com.wingedsheep.sdk.model.CardDefinition
+import com.wingedsheep.engine.mechanics.ObjectNames
 import com.wingedsheep.sdk.model.CardFace
 import com.wingedsheep.sdk.model.CardLayout
 import com.wingedsheep.sdk.model.CharacteristicValue
@@ -39,6 +49,8 @@ import com.wingedsheep.sdk.scripting.CostGating
 import com.wingedsheep.sdk.scripting.CostModification
 import com.wingedsheep.sdk.scripting.CostReductionSource
 import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
+import com.wingedsheep.sdk.scripting.targets.TargetObject
 import com.wingedsheep.sdk.scripting.GrantAlternativeCastingCost
 import com.wingedsheep.sdk.scripting.MayCastWithoutPayingManaCost
 import com.wingedsheep.sdk.scripting.KeywordAbility
@@ -50,6 +62,7 @@ import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.SpellCostTarget
 import com.wingedsheep.sdk.scripting.filters.unified.Scope
 import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
+import com.wingedsheep.engine.core.PaymentStrategy
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
@@ -58,7 +71,6 @@ import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils.toEntityId
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
 import com.wingedsheep.sdk.scripting.references.Player
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Calculates effective spell costs after applying cost reductions.
@@ -76,10 +88,50 @@ class CostCalculator(
     private val cardRegistry: CardRegistry,
     private val predicateEvaluator: PredicateEvaluator,
     val optionalCostPayments: List<com.wingedsheep.engine.core.CostModifierPayment> = emptyList(),
+    /**
+     * Which of a spell's [CostLegs][com.wingedsheep.engine.mechanics.cost.spell.CostLegs] is priced:
+     * the mana it pays instead of a declined cost ("… or pay {3}{B}") is then part of every price.
+     * Null prices the spell without it.
+     */
+    val costLeg: Int? = null,
+    /** The declared optional cost (kicker, buyback, etc.) included before spell-wide reductions. */
+    private val declaredMana: ManaCost? = null,
+    /** A cast with further costs to price applies the minimum itself when the total is known. */
+    private val deferMinimum: ((Int) -> Unit)? = null,
 ) {
     /** Immutable pricing context, used by both declaration variants and the cast totaller. */
     fun withOptionalPayments(payments: List<com.wingedsheep.engine.core.CostModifierPayment>): CostCalculator =
-        if (payments == optionalCostPayments) this else CostCalculator(cardRegistry, predicateEvaluator, payments)
+        if (payments == optionalCostPayments) this else CostCalculator(cardRegistry, predicateEvaluator, payments, costLeg, declaredMana, deferMinimum)
+
+    /** The same pricing for one way of paying a spell's either/or additional costs ([costLeg]). */
+    fun withCostLeg(leg: Int?): CostCalculator =
+        if (leg == costLeg) this else CostCalculator(cardRegistry, predicateEvaluator, optionalCostPayments, leg, declaredMana, deferMinimum)
+
+    internal fun withDeclaredMana(mana: ManaCost?, deferMinimum: ((Int) -> Unit)? = null): CostCalculator =
+        if (mana == declaredMana && deferMinimum == this.deferMinimum) this
+        else CostCalculator(cardRegistry, predicateEvaluator, optionalCostPayments, costLeg, mana, deferMinimum)
+
+    /**
+     * [price] left open for the costs and discounts a cast announces later. A minimum on the total
+     * ([CostModification.MinimumMana]) applies only once those are in, so an offer changes this
+     * price through [TargetPricedCost.adjusted] and never adds to an already raised one.
+     */
+    internal fun openPrice(
+        state: GameState, casterId: EntityId, spellId: EntityId?, price: (CostCalculator) -> ManaCost,
+    ): TargetPricedCost {
+        var minimum = 0
+        val open = price(withDeclaredMana(declaredMana) { minimum = maxOf(minimum, it) })
+        return TargetPricedCost(open, null, raiseTo(state, casterId, spellId, minimum))
+    }
+
+    private fun raiseTo(
+        state: GameState, casterId: EntityId, spellId: EntityId?, minimum: Int, announcedX: Int? = null,
+    ): ((ManaCost) -> ManaCost)? =
+        if (minimum == 0) null else { cost -> applyMinimum(state, casterId, spellId, cost, minimum, announcedX) }
+
+    private fun legSurcharge(cardDef: CardDefinition): ManaCost = costLeg?.let {
+        com.wingedsheep.engine.mechanics.cost.spell.CostLegs.of(cardDef.script.additionalCosts).getOrNull(it)?.surcharge
+    } ?: ManaCost.ZERO
 
     fun optionalModifier(state: GameState, payment: com.wingedsheep.engine.core.CostModifierPayment): ModifySpellCost? =
         (state.projectedState.getStaticAbilities(payment.sourceId).getOrNull(payment.abilityIndex) as? ModifySpellCost)
@@ -117,7 +169,7 @@ class CostCalculator(
         return targetMatchesSpell(
             ability.target, cardDef, casterId, payment.sourceId, state, targets, fromZone, spellManaValue(cardDef, announcedX),
         ) &&
-            gatingApplies(state, casterId, cardDef, ability, declaredCostSlot, payment.sourceId)
+            gatingApplies(state, casterId, ability, declaredCostSlot, payment.sourceId)
     }
 
     private val conditionEvaluator = predicateEvaluator.conditions
@@ -162,29 +214,32 @@ class CostCalculator(
         zonePermissionModification: CostModification? = null,
     ): ManaCost {
         val manaValue = spellManaValue(cardDef, announcedX)
-        val spellColors = spellColorsFor(state, cardDef, casterId)
+        val spell = spellTraitsFor(state, cardDef, casterId, spellId)
         var totalReduction = 0
         var totalIncrease = 0
+        var minimumMana = 0
         val coloredReductionSymbols = mutableListOf<ManaSymbol>()
         val coloredReductionWithOverflow = mutableListOf<ManaSymbol>()
         val coloredIncreaseSymbols = mutableListOf<ManaSymbol>()
 
         // Self-reductions read from the spell card's own static abilities.
-        for (ability in cardDef.script.staticAbilities) {
+        for (ability in castStatics(state, cardDef)) {
             if (ability !is ModifySpellCost) continue
             if (ability.optionalLifePayment != null) continue
             if (ability.target != SpellCostTarget.SelfCast) continue
             if (!modifiesCastCost(ability, castUsing)) continue
-            if (!gatingApplies(state, casterId, cardDef, ability, declaredCostSlot, sourceId = null)) continue
+            if (!gatingApplies(state, casterId, ability, declaredCostSlot, sourceId = null)) continue
             applyToSpellCast(
                 // A self-cast modifier has no source *permanent*: the card is the spell being cast,
                 // so source-relative reduction sources read nothing and "you" is the caster.
                 state, cardDef, casterId, ability.modification, chosenTargets, sourceId = null,
+                setMinimum = { minimumMana = maxOf(minimumMana, it) },
                 addGenericReduction = { totalReduction += it },
                 addGenericIncrease = { totalIncrease += it },
                 addColoredReduction = { coloredReductionSymbols += it },
                 addColoredReductionWithOverflow = { coloredReductionWithOverflow += it },
                 addColoredIncrease = { coloredIncreaseSymbols += it },
+                spellId = spellId,
             )
         }
 
@@ -194,12 +249,14 @@ class CostCalculator(
         if (zonePermissionModification != null) {
             applyToSpellCast(
                 state, cardDef, casterId, zonePermissionModification, chosenTargets, sourceId = spellId,
+                setMinimum = { minimumMana = maxOf(minimumMana, it) },
                 addGenericReduction = { totalReduction += it },
                 addGenericIncrease = { totalIncrease += it },
                 addColoredReduction = { coloredReductionSymbols += it },
                 addColoredReductionWithOverflow = { coloredReductionWithOverflow += it },
                 addColoredIncrease = { coloredIncreaseSymbols += it },
                 abilitySourceId = spellId,
+                spellId = spellId,
             )
         }
 
@@ -213,12 +270,30 @@ class CostCalculator(
             }
         }
 
+        // A capped exile grant discounts only its own cards. The normal permission-consumption
+        // path retires the whole group after the permitted number of casts.
+        if (spellId != null && fromZone == Zone.EXILE) {
+            for (grant in state.mayPlayPermissions) {
+                val affinity = grant.affinityFor
+                if (affinity == null && grant.genericCostReduction <= 0 && !grant.grantsUndaunted) continue
+                if (grant.controllerId == casterId && spellId in grant.cardIds &&
+                    grant.authorizesSpell(spell.colors, cardDef.typeLine.cardTypes) &&
+                    grant.gateOpen(state, spellId, conditionEvaluator)
+                ) {
+                    totalReduction += grant.genericCostReduction
+                    if (grant.grantsUndaunted) totalReduction += state.getOpponents(casterId).size
+                    if (affinity != null) totalReduction += countPermanentsOfType(state, casterId, affinity)
+                    break
+                }
+            }
+        }
+
         // Granted "your next spell this turn has affinity for X" riders (Don & Raph). Each matching
         // rider reduces this spell by the caster's count of its card type at cast time; the rider is
         // consumed by CastSpellHandler when the spell is actually cast.
         for (rider in state.pendingNextSpellAffinities) {
             if (rider.controllerId != casterId) continue
-            if (!matchesCardDefinition(cardDef, rider.spellFilter, null, state, state.projectedState, manaValue, spellColors)) continue
+            if (!matchesCardDefinition(cardDef, rider.spellFilter, null, state, state.projectedState, manaValue, spell)) continue
             totalReduction += countPermanentsOfType(state, casterId, rider.forType)
         }
 
@@ -230,7 +305,7 @@ class CostCalculator(
         // CastTriggers.consumeNextSpellRiders spends.
         for (modifier in state.spellCostModifiers) {
             if (modifier.controllerId != casterId) continue
-            if (!matchesCardDefinition(cardDef, modifier.spellFilter, null, state, state.projectedState, manaValue, spellColors)) continue
+            if (!matchesCardDefinition(cardDef, modifier.spellFilter, null, state, state.projectedState, manaValue, spell)) continue
             if (modifier.increase) totalIncrease += modifier.amount else totalReduction += modifier.amount
         }
 
@@ -239,16 +314,18 @@ class CostCalculator(
         for ((sourceId, ability) in modifiers) {
             if (ability.optionalLifePayment != null) continue
             if (!modifiesCastCost(ability, castUsing)) continue
-            if (!targetMatchesSpell(ability.target, cardDef, casterId, sourceId, state, chosenTargets, fromZone, manaValue, spellColors)) continue
-            if (!gatingApplies(state, casterId, cardDef, ability, declaredCostSlot, sourceId)) continue
+            if (!targetMatchesSpell(ability.target, cardDef, casterId, sourceId, state, chosenTargets, fromZone, manaValue, spell, spellId)) continue
+            if (!gatingApplies(state, casterId, ability, declaredCostSlot, sourceId)) continue
             applyToSpellCast(
                 state, cardDef, casterId, ability.modification, chosenTargets, sourceId = sourceId,
+                setMinimum = { minimumMana = maxOf(minimumMana, it) },
                 addGenericReduction = { totalReduction += it },
                 addGenericIncrease = { totalIncrease += it },
                 addColoredReduction = { coloredReductionSymbols += it },
                 addColoredReductionWithOverflow = { coloredReductionWithOverflow += it },
                 addColoredIncrease = { coloredIncreaseSymbols += it },
                 abilitySourceId = sourceId,
+                spellId = spellId,
             )
         }
 
@@ -259,7 +336,11 @@ class CostCalculator(
         // reductions; the mana component is floored at {0} (it can't be reduced below {0}). Apply
         // increases first so a reduction that overshoots {0} doesn't leave a stale increase behind
         // (e.g. {U} +{1} −{2} → {U}, not {1}{U}).
-        var effectiveCost = increaseGenericCost(baseCost, totalIncrease)
+        // The mana of the either/or half this pricing pays ("… or pay {3}{B}") is an additional
+        // cost, so it is part of the total the reductions take generic mana off (CR 601.2f).
+        val withLeg = if (costLeg == null) baseCost else baseCost + legSurcharge(cardDef)
+        val withDeclaration = if (declaredMana == null) withLeg else withLeg + declaredMana
+        var effectiveCost = increaseGenericCost(withDeclaration, totalIncrease)
         if (coloredIncreaseSymbols.isNotEmpty()) {
             effectiveCost = increaseColoredCost(effectiveCost, coloredIncreaseSymbols)
         }
@@ -273,8 +354,78 @@ class CostCalculator(
         // Last, once the cost is final: symbols the caster may pay with life (K'rrik) become
         // Phyrexian. This changes how the cost may be paid, not the cost, so it follows every
         // increase and reduction.
-        return LifePayableMana.apply(state, cardRegistry, casterId, applyOptionalPayments(
+        val priced = LifePayableMana.apply(state, cardRegistry, casterId, applyOptionalPayments(
             state, cardDef, casterId, effectiveCost, chosenTargets, fromZone, declaredCostSlot, announcedX = announcedX))
+        return applyMinimum(state, casterId, spellId, priced, minimumMana, announcedX)
+    }
+
+    /**
+     * A minimum applies to the final mana component, before convoke, delve and similar payments.
+     * Offers apply it through [TargetPricedCost]; the cast totaller defers it until the announced
+     * costs and any remaining reductions (splice, emerge, etc.) have been included.
+     *
+     * [payment] is how the caster pays, once known: it settles which hybrid halves and life
+     * payments they chose, which come before determining the total cost (CR 601.2b).
+     */
+    internal fun applyMinimum(
+        state: GameState, casterId: EntityId, spellId: EntityId?, cost: ManaCost, minimum: Int,
+        announcedX: Int? = null, payment: PaymentStrategy = PaymentStrategy.AutoPay,
+    ): ManaCost {
+        if (minimum == 0) return cost
+        if (deferMinimum != null) {
+            deferMinimum.invoke(minimum)
+            return cost
+        }
+        // X is still symbolic when only some mana may be spent on it.
+        val x = if (cost.hasX) announcedX ?: 0 else 0
+        fun ManaSymbol.isTwobrid() = this is ManaSymbol.MonocolorHybrid && !colorlessAlternative
+        // The pips paid with 2 life each contribute no mana. Null while an auto-payer still picks them.
+        val lifePips = when (payment) {
+            is PaymentStrategy.Explicit -> payment.phyrexianLifePayments.size
+            is PaymentStrategy.FromPool -> 0
+            is PaymentStrategy.AutoPay -> if (cost.phyrexianSymbols.isEmpty()) 0 else null
+        }
+        // Nothing to choose when even the least mana this cost can take meets the minimum.
+        val leastMana = cost.withXAs(x).cmc - (lifePips ?: cost.phyrexianSymbols.size) -
+            cost.symbols.filter { it.isTwobrid() }.sumOf { (it as ManaSymbol.MonocolorHybrid).generic - 1 }
+        if (leastMana >= minimum) return cost
+        fun raised(price: ManaCost, paidWithLife: Int) =
+            price.increaseGeneric(minimum - (price.withXAs(x).cmc - paidWithLife))
+        val twobrid = cost.symbols.any { it.isTwobrid() }
+        if (!twobrid && lifePips != null) return raised(cost, lifePips)
+
+        val solver = ManaSolver(cardRegistry, predicateEvaluator)
+        val context = spellId?.let { id -> state.getEntity(id)?.get<CardComponent>()?.let { card ->
+            spellPaymentContextFor(card, caster = casterId, colors = state.projectedState.colorSetOf(id),
+                subtypes = spellSubtypesOf(state, casterId, card))
+        } }
+        val unusedSources = when (payment) {
+            is PaymentStrategy.AutoPay -> emptySet()
+            is PaymentStrategy.Explicit -> state.getBattlefield() - payment.manaAbilitiesToActivate.toSet()
+            is PaymentStrategy.FromPool -> state.getBattlefield()
+        }.toSet()
+        // Every pip paid with life makes the raise bigger, so the fewest that pay the price they
+        // lead to are what the payer will pick again from the raised price.
+        fun price(resolved: ManaCost): ManaCost {
+            if (lifePips != null) return raised(resolved, lifePips)
+            val pips = resolved.phyrexianSymbols.size
+            for (paid in 0..pips) {
+                val candidate = raised(resolved, paid)
+                val chosen = solver.choosePhyrexianLifePayments(state, casterId, candidate, x, spellContext = context)
+                if (chosen != null && chosen.size == paid) return candidate
+            }
+            return raised(resolved, pips)
+        }
+        // A twobrid symbol's colored half contributes one mana, its generic half two.
+        fun chooseHalf(symbols: List<ManaSymbol>): ManaCost {
+            val i = symbols.indexOfFirst { it.isTwobrid() }
+            if (i < 0) return price(ManaCost(symbols))
+            val hybrid = symbols[i] as ManaSymbol.MonocolorHybrid
+            val colored = chooseHalf(symbols.toMutableList().also { it[i] = ManaSymbol.Colored(hybrid.color) })
+            if (solver.canPay(state, casterId, colored, x, excludeSources = unusedSources, spellContext = context)) return colored
+            return chooseHalf(symbols.toMutableList().also { it[i] = ManaSymbol.Generic(hybrid.generic) })
+        }
+        return chooseHalf(cost.symbols)
     }
 
     /**
@@ -293,7 +444,7 @@ class CostCalculator(
     ): ManaCost {
         if (optionalCostPayments.isEmpty()) return cost
         val manaValue = spellManaValue(cardDef, announcedX)
-        val spellColors = spellColorsFor(state, cardDef, casterId)
+        val spell = spellTraitsFor(state, cardDef, casterId)
         var genericReduction = 0
         var genericIncrease = 0
         val coloredReductionSymbols = mutableListOf<ManaSymbol>()
@@ -301,8 +452,8 @@ class CostCalculator(
         val coloredIncreaseSymbols = mutableListOf<ManaSymbol>()
         for (payment in optionalCostPayments) {
             val ability = optionalModifier(state, payment) ?: continue
-            if (!targetMatchesSpell(ability.target, cardDef, casterId, payment.sourceId, state, chosenTargets, fromZone, manaValue, spellColors)) continue
-            if (!gatingApplies(state, casterId, cardDef, ability, declaredCostSlot, payment.sourceId)) continue
+            if (!targetMatchesSpell(ability.target, cardDef, casterId, payment.sourceId, state, chosenTargets, fromZone, manaValue, spell)) continue
+            if (!gatingApplies(state, casterId, ability, declaredCostSlot, payment.sourceId)) continue
             applyToSpellCast(
                 state, cardDef, casterId, ability.modification, chosenTargets, sourceId = payment.sourceId,
                 addGenericReduction = { genericReduction += it }, addGenericIncrease = { genericIncrease += it },
@@ -386,6 +537,7 @@ class CostCalculator(
             if (card.name != cardDef.name) return@firstNotNullOfOrNull null
             commander
         } ?: return 0
+        if (cardDef.script.commanderTaxLife != null) return 0
         return 2 * match.castsFromCommandZone
     }
 
@@ -401,16 +553,18 @@ class CostCalculator(
      */
     private fun scanModifySpellCost(state: GameState, castCardId: EntityId? = null): List<Pair<EntityId, ModifySpellCost>> {
         val results = mutableListOf<Pair<EntityId, ModifySpellCost>>()
-        for (playerId in state.turnOrder) {
-            for (entityId in state.getBattlefield(playerId)) {
-                val container = state.getEntity(entityId) ?: continue
-                val permanentDef = container.faceUpCardDefinition(cardRegistry) ?: continue
-                val classLevel = container.get<ClassLevelComponent>()?.currentLevel
-                for (ability in permanentDef.script.effectiveStaticAbilities(classLevel)) {
-                    if (ability is ModifySpellCost) {
-                        results += entityId to ability
-                    }
-                }
+        val holders = state.projectedState.staticAbilityHolders(state, cardRegistry)
+        if (holders.isNotEmpty()) for (entityId in state.getBattlefield()) {
+            if (entityId !in holders) continue
+            for (ability in state.functioningPrintedStatics(entityId, cardRegistry)) {
+                if (ability is ModifySpellCost) results += entityId to ability
+            }
+        }
+        // Planes and ongoing schemes have statics but never appear in a player's battlefield.
+        for (source in state.faceUpVariants) {
+            if (source !in holders) continue
+            for (ability in state.functioningPrintedStatics(source, cardRegistry)) {
+                if (ability is ModifySpellCost) results += source to ability
             }
         }
         // Granted ones (a GrantStaticAbility — Jubilant Skybonder's flyers) exist only in
@@ -418,14 +572,15 @@ class CostCalculator(
         // instance projects only when it carries an optional life payment, which is read through
         // [optionalPayments] instead, so skipping those here never double-counts a printed one.
         val projected = state.projectedState
-        for (entityId in state.getBattlefield()) {
+        for (entityId in holders) {
             for (ability in projected.getStaticAbilities(entityId)) {
                 if (ability is ModifySpellCost && ability.optionalLifePayment == null) results += entityId to ability
             }
         }
         // Emblems are synthetic, non-battlefield sources. Their owned statics remain active
         // after the permanent that created them leaves, and each emblem contributes separately.
-        for ((entityId, container) in state.entities) {
+        for (entityId in state.emblems) {
+            val container = state.getEntity(entityId) ?: continue
             val statics = container.get<EmblemStaticAbilityComponent>() ?: continue
             for (ability in statics.abilities) {
                 if (ability is ModifySpellCost) results += entityId to ability
@@ -435,12 +590,16 @@ class CostCalculator(
         // The Ur-Dragon is in the command zone or on the battlefield, …"), pre-lowered onto the card
         // at creation, so this is one component read per card in those zones — the command zone
         // holds a commander or two. Only the entry for the zone the card is actually in counts.
-        for (zone in ZoneScopedStaticAbility.SUPPORTED_ZONES) for (playerId in state.turnOrder) {
+        for (zone in ZoneScopedStaticAbility.PLAYER_ZONES) for (playerId in state.turnOrder) {
             for (entityId in state.getZone(playerId, zone)) {
                 if (entityId == castCardId) continue
                 val zoneStatics = state.getEntity(entityId)?.get<ZoneStaticEffectsComponent>() ?: continue
+                if (state.projectedState.hasLostAbilitiesInGraveyard(entityId)) continue
                 zoneStatics.costModifiersByZone[zone]?.forEach { results += entityId to it }
             }
+        }
+        state.forEachStackStatic<ModifySpellCost>(cardRegistry) { id, _, modifier ->
+            if (id != castCardId) results += id to modifier
         }
         return results
     }
@@ -457,9 +616,12 @@ class CostCalculator(
         state.projectedState.getController(sourceId)?.let { return it }
         val source = state.getEntity(sourceId) ?: return null
         if (source.has<EmblemStaticAbilityComponent>()) return source.get<ControllerComponent>()?.playerId
+        if (sourceId in state.stack) {
+            return source.get<com.wingedsheep.engine.state.components.stack.SpellOnStackComponent>()?.casterId
+        }
         if (!source.has<ZoneStaticEffectsComponent>()) return null
         val ownerId = source.get<CardComponent>()?.ownerId ?: return null
-        val inScopedZone = ZoneScopedStaticAbility.SUPPORTED_ZONES.any { zone ->
+        val inScopedZone = ZoneScopedStaticAbility.PLAYER_ZONES.any { zone ->
             sourceId in state.getZone(com.wingedsheep.engine.state.ZoneKey(ownerId, zone))
         }
         return if (inScopedZone) ownerId else null
@@ -478,20 +640,28 @@ class CostCalculator(
         chosenTargets: List<EntityId> = emptyList(),
         fromZone: Zone? = null,
         manaValue: Int = cardDef.manaCost.cmc,
-        spellColors: Set<Color> = cardDef.colors,
+        spell: SpellTraits = printedTraits(cardDef),
+        spellId: EntityId? = null,
     ): Boolean {
         return when (target) {
             SpellCostTarget.SelfCast -> false
             is SpellCostTarget.YouCast -> {
                 val controller = modifierController(state, sourceId)
+                // Ownership belongs to a specific object, not its card definition. Keep the
+                // announced characteristics (including X and the cast face) for card predicates.
+                val scope = target.filter.controllerPredicate
                 controller == casterId &&
-                    matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spellColors)
+                    (scope == null || spellId != null && predicateEvaluator.matches(
+                        state, state.projectedState, spellId, GameObjectFilter(controllerPredicate = scope),
+                        PredicateContext(controllerId = casterId, sourceId = sourceId)
+                    )) &&
+                    matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spell)
             }
-            is SpellCostTarget.AnyCaster -> matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spellColors)
-            is SpellCostTarget.OpponentsCast -> opponentsCastMatches(target, cardDef, casterId, sourceId, state, manaValue, spellColors)
+            is SpellCostTarget.AnyCaster -> matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spell)
+            is SpellCostTarget.OpponentsCast -> opponentsCastMatches(target, cardDef, casterId, sourceId, state, manaValue, spell)
             is SpellCostTarget.PlayerCasts ->
                 namedPlayerOf(state, sourceId, target.player) == casterId &&
-                    matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spellColors)
+                    matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spell)
             is SpellCostTarget.OpponentsCastTargeting ->
                 opponentsCastTargetingMatches(state, casterId, sourceId, target, chosenTargets)
             is SpellCostTarget.OpponentsCastFromZones -> {
@@ -499,8 +669,8 @@ class CostCalculator(
                 // from one of the named zones, and the card must match the filter.
                 if (fromZone == null || fromZone !in target.zones) return false
                 val sourceController = modifierController(state, sourceId) ?: return false
-                if (sourceController == casterId) return false
-                matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spellColors)
+                if (!state.areOpponents(sourceController, casterId)) return false
+                matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spell)
             }
             is SpellCostTarget.YouCastFromZones -> {
                 // Source must be controlled by the caster, the spell must be cast from one of the
@@ -508,7 +678,7 @@ class CostCalculator(
                 if (fromZone == null || fromZone !in target.zones) return false
                 val sourceController = modifierController(state, sourceId) ?: return false
                 if (sourceController != casterId) return false
-                matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spellColors)
+                matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spell)
             }
             // FaceDown / Morph targets are spell-cast modifiers only when applied to a face-down cast.
             // calculateEffectiveCost is only called for face-up casts; face-down handling is in
@@ -546,11 +716,11 @@ class CostCalculator(
         sourceId: EntityId,
         state: GameState,
         manaValue: Int = cardDef.manaCost.cmc,
-        spellColors: Set<Color> = cardDef.colors,
+        spell: SpellTraits = printedTraits(cardDef),
     ): Boolean {
         val sourceController = modifierController(state, sourceId) ?: return false
-        if (sourceController == casterId) return false
-        return matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spellColors)
+        if (!state.areOpponents(sourceController, casterId)) return false
+        return matchesCardDefinition(cardDef, target.filter, sourceId, state, state.projectedState, manaValue, spell)
     }
 
     /**
@@ -569,7 +739,7 @@ class CostCalculator(
     ): Boolean {
         if (chosenTargets.isEmpty()) return false
         val sourceController = modifierController(state, sourceId) ?: return false
-        if (sourceController == casterId) return false
+        if (!state.areOpponents(sourceController, casterId)) return false
         val protectedPlayer = when (val player = target.targetPlayer) {
             null -> null
             Player.You -> sourceController
@@ -580,7 +750,7 @@ class CostCalculator(
     }
 
     /**
-     * Whether the [ability]'s gating allows it to apply to a cast of [cardDef] by [casterId].
+     * Whether the [ability]'s gating allows it to apply to a cast by [casterId].
      *
      * [sourceId] is the permanent or emblem the modifier is printed on, or null for a self-cast
      * modifier printed on the spell itself.
@@ -588,7 +758,6 @@ class CostCalculator(
     private fun gatingApplies(
         state: GameState,
         casterId: EntityId,
-        cardDef: CardDefinition,
         ability: ModifySpellCost,
         declaredCostSlot: ChoiceSlot?,
         sourceId: EntityId?,
@@ -619,7 +788,8 @@ class CostCalculator(
                 // the spell has no durable choice bag yet, so the declaration rides the context.
                 val ctx = EffectContext(
                     sourceId = sourceId,
-                    controllerId = sourceId?.let { modifierController(state, it) } ?: casterId,
+                    controllerId = if (gating.conditionFromCaster) casterId
+                        else sourceId?.let { modifierController(state, it) } ?: casterId,
                     declaredCostSlot = declaredCostSlot,
                 )
                 conditionEvaluator.evaluate(state, gating.condition, ctx)
@@ -633,9 +803,36 @@ class CostCalculator(
      * cost (CR 118.9), never the mana cost or another alternative cost of the same spell.
      */
     private fun modifiesCastCost(ability: ModifySpellCost, castUsing: Keyword?): Boolean =
-        ability.castUsing == null || ability.castUsing == castUsing
+        ability.optionalCost == null && (ability.castUsing == null || ability.castUsing == castUsing)
+
+    /**
+     * [cost] as [casterId] would pay it for the spell [spellId]: its mana less every
+     * [ModifySpellCost.optionalCost] reduction naming its slot ("buyback costs cost {2} less",
+     * Memory Crystal). Only that cost's own generic mana shrinks (CR 601.2f), so an excess never
+     * reaches the rest of the spell's price. [cardDef] is the spell with the characteristics it is
+     * cast with.
+     */
+    fun effectiveOptionalCost(
+        state: GameState,
+        cost: KeywordAbility.OptionalAdditionalCost,
+        cardDef: CardDefinition,
+        casterId: EntityId,
+        spellId: EntityId,
+    ): KeywordAbility.OptionalAdditionalCost {
+        val mana = cost.manaCost ?: return cost
+        if (cost.declaredSlot !in ModifySpellCost.OPTIONAL_COST_NAMES) return cost
+        val modifiers = scanModifySpellCost(state, spellId).filter { (_, ability) -> ability.optionalCost == cost.declaredSlot }
+        if (modifiers.isEmpty()) return cost
+        val spell = spellTraitsFor(state, cardDef, casterId, spellId)
+        val reduction = modifiers.sumOf { (sourceId, ability) ->
+            val amount = (ability.modification as? CostModification.ReduceGeneric)?.amount ?: 0
+            if (targetMatchesSpell(ability.target, cardDef, casterId, sourceId, state, spell = spell, spellId = spellId)) amount else 0
+        }
+        return if (reduction == 0) cost else cost.copy(manaCost = reduceGenericCost(mana, reduction))
+    }
 
     private fun filterForGating(target: SpellCostTarget) = when (target) {
+        SpellCostTarget.FaceDownYouCast -> GameObjectFilter.Creature.faceDown()
         is SpellCostTarget.YouCast -> target.filter
         is SpellCostTarget.AnyCaster -> target.filter
         is SpellCostTarget.OpponentsCast -> target.filter
@@ -662,13 +859,17 @@ class CostCalculator(
         addColoredReduction: (ManaSymbol) -> Unit,
         addColoredReductionWithOverflow: (ManaSymbol) -> Unit,
         addColoredIncrease: (ManaSymbol) -> Unit,
+        setMinimum: (Int) -> Unit = {},
         abilitySourceId: EntityId? = null,
+        // The card being cast, when known — the spell-relative sources must not count it where
+        // it still sits while priced (a flashback card in the graveyard, CR 601.2a).
+        spellId: EntityId? = null,
     ) {
         when (modification) {
             is CostModification.ReduceGeneric -> addGenericReduction(modification.amount)
             is CostModification.ReduceGenericBy ->
                 addGenericReduction(
-                    evaluateReduction(state, modification.source, casterId, chosenTargets, abilitySourceId, cardDef)
+                    evaluateReduction(state, modification.source, casterId, chosenTargets, abilitySourceId, cardDef, spellId)
                 )
             is CostModification.ReduceColored -> {
                 ManaCost.parse(modification.symbols).symbols
@@ -677,7 +878,7 @@ class CostCalculator(
             }
             is CostModification.ReduceColoredPerUnit -> {
                 val units =
-                    evaluateReduction(state, modification.countSource, casterId, chosenTargets, abilitySourceId, cardDef)
+                    evaluateReduction(state, modification.countSource, casterId, chosenTargets, abilitySourceId, cardDef, spellId)
                 val coloredSymbols = ManaCost.parse(modification.symbols).symbols
                     .filterIsInstance<ManaSymbol.Colored>()
                 repeat(units) { coloredSymbols.forEach(addColoredReductionWithOverflow) }
@@ -691,10 +892,11 @@ class CostCalculator(
                         .forEach(addColoredReduction)
                 }
             }
+            is CostModification.MinimumMana -> setMinimum(modification.amount)
             is CostModification.IncreaseGeneric -> addGenericIncrease(modification.amount)
             is CostModification.IncreaseGenericBy ->
                 addGenericIncrease(
-                    evaluateReduction(state, modification.source, casterId, chosenTargets, abilitySourceId, cardDef)
+                    evaluateReduction(state, modification.source, casterId, chosenTargets, abilitySourceId, cardDef, spellId)
                 )
             is CostModification.IncreaseColored -> {
                 ManaCost.parse(modification.symbols).symbols
@@ -703,7 +905,7 @@ class CostCalculator(
             }
             is CostModification.IncreaseManaPerUnit -> {
                 val units =
-                    evaluateReduction(state, modification.countSource, casterId, chosenTargets, abilitySourceId, cardDef)
+                    evaluateReduction(state, modification.countSource, casterId, chosenTargets, abilitySourceId, cardDef, spellId)
                 val perUnit = ManaCost.parse(modification.symbols)
                 val coloredSymbols = perUnit.symbols.filterIsInstance<ManaSymbol.Colored>()
                 if (units > 0 && perUnit.genericAmount > 0) addGenericIncrease(units * perUnit.genericAmount)
@@ -744,27 +946,38 @@ class CostCalculator(
         playerId: EntityId,
         chosenTargets: List<EntityId> = emptyList(),
         abilitySourceId: EntityId? = null,
-        spellCard: CardDefinition? = null
+        spellCard: CardDefinition? = null,
+        spellId: EntityId? = null,
     ): Int {
         return when (source) {
             is CostReductionSource.Fixed -> source.amount
             // CR 702.179f — "no speed" is 0, which GameState.speed already returns, so no has-speed
             // branch is needed. playerId is the casting player, and speed is never team-pooled.
             is CostReductionSource.YourSpeed -> state.speed(playerId)
+            CostReductionSource.CommanderSpellCasts -> {
+                val controller = abilitySourceId?.let { modifierController(state, it) } ?: return 0
+                val commander = spellId?.let { state.getEntity(it)?.get<CommanderComponent>() }
+                commander?.takeIf { it.ownerId == controller }?.castsFromCommandZone ?: 0
+            }
             is CostReductionSource.CreaturesYouControl -> countCreatures(state, playerId)
             is CostReductionSource.TotalPowerYouControl -> sumPower(state, playerId)
             is CostReductionSource.ArtifactsYouControl -> countArtifacts(state, playerId)
             is CostReductionSource.ColorsAmongPermanentsYouControl -> countColors(state, playerId)
+            CostReductionSource.ChosenColorsOfSpell -> {
+                if (abilitySourceId == null || spellCard == null) return 0
+                val colors = spellColorsFor(state, spellCard, playerId)
+                state.getEntity(abilitySourceId)?.chosenColors().orEmpty().count { it in colors }
+            }
             is CostReductionSource.FixedIfControlFilter -> {
                 val controls = controlsMatchingPermanent(state, playerId, source.filter)
                 if (controls) source.amount else 0
             }
             is CostReductionSource.CardsInGraveyardMatchingFilter -> {
-                countGraveyardCardsMatchingFilter(state, playerId, source.filter) * source.amountPerCard
+                countCards(state, playerId, Zone.GRAVEYARD, source.filter) * source.amountPerCard
             }
             is CostReductionSource.CardsInGraveyardAndExileMatchingFilter -> {
-                val graveyardCount = countGraveyardCardsMatchingFilter(state, playerId, source.filter)
-                val exileCount = countExileCardsMatchingFilter(state, playerId, source.filter)
+                val graveyardCount = countCards(state, playerId, Zone.GRAVEYARD, source.filter)
+                val exileCount = countCards(state, playerId, Zone.EXILE, source.filter)
                 (graveyardCount + exileCount) * source.amountPerCard
             }
             is CostReductionSource.PermanentsWithCounterYouControl -> {
@@ -824,6 +1037,32 @@ class CostCalculator(
                 countGraveyardCardTypes(state, playerId) * source.amountPerType
             is CostReductionSource.SharedCardTypesWithLinkedExile ->
                 sharedCardTypesWithLinkedExile(state, abilitySourceId, spellCard) * source.amountPerType
+            is CostReductionSource.CardsInGraveyardSharingNameWithSpell ->
+                countGraveyardCardsSharingName(state, playerId, spellCard, spellId) * source.amountPerCard
+        }
+    }
+
+    /**
+     * The number of cards in [playerId]'s graveyard with the same name as the spell being cast —
+     * Locket of Yesterdays. CR 201.2a: one name in common is enough, so a split card in the
+     * graveyard (both names, CR 709.4a) counts toward either half; [spellCard] carries only the cast
+     * face's name. A face-down spell is nameless (CR 708.2a) and never reaches here —
+     * [calculateFaceDownCost] prices no particular card — and a null or blank [spellCard]
+     * reduces by 0. Graveyard cards have no projection, so the printed name is authoritative.
+     */
+    private fun countGraveyardCardsSharingName(
+        state: GameState,
+        playerId: EntityId,
+        spellCard: CardDefinition?,
+        spellId: EntityId?,
+    ): Int {
+        val spellName = spellCard?.name?.takeIf { it.isNotBlank() } ?: return 0
+        return state.getGraveyard(playerId).count { entityId ->
+            // The spell is on the stack as its cost is determined (CR 601.2a, 601.2f), so a card
+            // priced from the graveyard (flashback) is not "in your graveyard" for its own count.
+            if (entityId == spellId) return@count false
+            val container = state.getEntity(entityId) ?: return@count false
+            ObjectNames.share(ObjectNames.of(container), spellName)
         }
     }
 
@@ -884,17 +1123,16 @@ class CostCalculator(
      * died, been exiled, or been bounced still counts — the count is turn history, not a
      * battlefield scan. Cleared with the components at end-of-turn cleanup.
      *
-     * A creature can only be declared as an attacker once per combat and the sets are per
-     * controller, so no de-duplication across players is needed.
+     * Counts creatures, not cards or declarations: one that attacked in two combats counts once,
+     * even if two players declared it, and one that left and came back in between counts twice.
      */
     private fun countCreaturesThatAttackedThisTurn(state: GameState, onlyPlayer: EntityId?): Int =
-        (onlyPlayer?.let(::listOf) ?: state.turnOrder).sumOf { playerId ->
+        (onlyPlayer?.let(::listOf) ?: state.turnOrder).flatMapTo(mutableSetOf()) { playerId ->
             state.getEntity(playerId)
                 ?.get<PlayerAttackersThisTurnComponent>()
-                ?.attackerIds
-                ?.size
-                ?: 0
-        }
+                ?.distinctAttackers()
+                .orEmpty()
+        }.size
 
     /**
      * Whether a creature died this turn under any player's control. Reads the same per-player
@@ -1127,8 +1365,8 @@ class CostCalculator(
      * enumeration. For target-conditional reductions, this assumes the reduction WILL apply
      * iff at least one of the spell's legal targets currently matches the filter — wherever
      * the spell targets, so a graveyard-targeting spell (No One Left Behind) finds its
-     * discounted target in the graveyard. A spell whose targets aren't declared on the script
-     * (modal modes) falls back to any matching battlefield permanent.
+     * discounted target in the graveyard. A modal spell is priced at its cheapest mode selection,
+     * and a spell with no targets earns no such reduction.
      *
      * A modifier counted per target ([CostReductionSource.ChosenTargets] — Hinata, Dawn-Crowned,
      * Fireball) is priced at whichever end of the spell's reachable target counts is cheaper: the
@@ -1149,9 +1387,51 @@ class CostCalculator(
         announcedX: Int? = null,
     ): ManaCost = priceByTargets(state, cardDef, casterId, spellId, baseCost, withTable = false, announcedX = announcedX).min
 
-    /** Whether any modifier that applies to [cardDef] cast by [casterId] is priced per target. */
-    fun pricedPerTarget(state: GameState, cardDef: CardDefinition, casterId: EntityId): Boolean =
-        targetCountDirections(state, cardDef, casterId, scanModifySpellCost(state)).isNotEmpty()
+    /**
+     * Whether what [cardDef] targets changes its price when [casterId] casts it: a modifier counted
+     * per target (Hinata) or a "costs less if it targets …" discount (Killian, Spellwild Ouphe). Each
+     * mode of a choose-one spell is then priced by its own targets.
+     */
+    fun pricedByTargets(state: GameState, cardDef: CardDefinition, casterId: EntityId): Boolean {
+        val modifiers = scanModifySpellCost(state)
+        return targetCountDirections(state, cardDef, casterId, modifiers).isNotEmpty() ||
+            targetDiscounts(state, cardDef, casterId, modifiers).isNotEmpty()
+    }
+
+    /**
+     * The spell's own static abilities, as they read while it is cast. It is a spell by the time its
+     * cost is determined (CR 601.2a, 601.2f), so a change to every spell's text reaches it. A card
+     * not yet cast has no text change of its own.
+     */
+    private fun castStatics(state: GameState, cardDef: CardDefinition): List<StaticAbility> =
+        cardDef.script.staticAbilities.applyTextReplacement(TextChanges.merge(state.globalTextChanges, null))
+
+    /** What each "costs less if it targets …" reduction that applies to this cast asks for, with the permanent it is on. */
+    private fun targetDiscounts(
+        state: GameState,
+        cardDef: CardDefinition,
+        casterId: EntityId,
+        modifiers: List<Pair<EntityId, ModifySpellCost>>,
+        announcedX: Int? = null,
+    ): List<Pair<GameObjectFilter, EntityId?>> = buildList {
+        for (ability in castStatics(state, cardDef)) {
+            if (ability !is ModifySpellCost) continue
+            if (ability.target != SpellCostTarget.SelfCast) continue
+            targetDiscountFilter(ability.modification)?.let { add(it to null) }
+        }
+        // A permanent's target-conditional discount (Strong Back: "Aura spells you cast that target
+        // enchanted creature cost {3} less") is just as unknowable before targets are chosen.
+        for ((sourceId, ability) in modifiers) {
+            val filter = targetDiscountFilter(ability.modification) ?: continue
+            if (!targetMatchesSpell(ability.target, cardDef, casterId, sourceId, state, manaValue = spellManaValue(cardDef, announcedX), spell = spellTraitsFor(state, cardDef, casterId))) continue
+            add(filter to sourceId)
+        }
+    }
+
+    /** What a spell has to target to earn [modification]'s "costs less if it targets …" discount, generic or colored. */
+    private fun targetDiscountFilter(modification: CostModification): GameObjectFilter? =
+        (modification as? CostModification.ReduceColoredIfAnyTargetMatches)?.filter
+            ?: (sourceFromModification(modification) as? CostReductionSource.FixedIfAnyTargetMatches)?.filter
 
     /**
      * A spell's pre-target price: [min] is [calculateMinPossibleCost]'s cheapest reachable cost,
@@ -1159,10 +1439,36 @@ class CostCalculator(
      * ([CostReductionSource.ChosenTargets]) — what it costs for each number of different targets
      * it can be cast with. The client charges a manual mana-source pick from [byCount] once
      * targets are chosen, because [min] is only the cheapest count.
+     *
+     * Both include a minimum on the total ([CostModification.MinimumMana]), which comes after every
+     * cost and discount (CR 601.2f). So change a price with [adjusted], not by editing [min].
      */
-    class TargetPricedCost(val min: ManaCost, val byCount: Map<Int, ManaCost>?) {
+    class TargetPricedCost(
+        /** The cheapest price before a minimum on the total applies. */
+        val open: ManaCost,
+        private val openByCount: Map<Int, ManaCost>?,
+        private val raise: ((ManaCost) -> ManaCost)? = null,
+    ) {
+        val min: ManaCost by lazy(LazyThreadSafetyMode.NONE) { raise?.invoke(open) ?: open }
+        val byCount: Map<Int, ManaCost>? by lazy(LazyThreadSafetyMode.NONE) {
+            if (raise == null) openByCount else openByCount?.mapValues { raise.invoke(it.value) }
+        }
+
+        /** The mana a minimum adds to [open]. */
+        val shortfall: Int get() = min.cmc - open.cmc
+
         /** [byCount] as the `LegalAction.manaCostByTargetCount` payload. */
         fun byCountStrings(): Map<Int, String>? = byCount?.mapValues { it.value.toString() }
+
+        /** Every price with [change] made to it, before a minimum on the total applies. */
+        fun adjusted(change: (ManaCost) -> ManaCost): TargetPricedCost =
+            TargetPricedCost(change(open), openByCount?.mapValues { change(it.value) }, raise)
+
+        /** Every price with [generic] less generic mana, for a discount the caster picks while casting. */
+        fun reducedBy(generic: Int): TargetPricedCost =
+            if (generic == 0) this else adjusted { it.reduceGeneric(generic) }
+
+        internal fun raisedBy(raise: ((ManaCost) -> ManaCost)?) = TargetPricedCost(open, openByCount, raise)
     }
 
     /**
@@ -1196,26 +1502,39 @@ class CostCalculator(
         zonePermissionModification: CostModification? = null,
     ): TargetPricedCost {
         val modifiers = scanModifySpellCost(state, spellId)
+        if (deferMinimum == null && modifiers.any { it.second.modification is CostModification.MinimumMana }) {
+            var minimum = 0
+            return withDeclaredMana(declaredMana) { minimum = maxOf(minimum, it) }.priceByTargets(
+                state, cardDef, casterId, spellId, baseCost, requirements, withTable, fromZone, card, declaredCostSlot,
+                announcedX, castUsing, zonePermissionModification,
+            ).let { it.raisedBy(raiseTo(state, casterId, spellId, minimum, announcedX)) }
+        }
         val countsTargets = targetCountDirections(
             state, cardDef, casterId, modifiers, fromZone, spellManaValue(cardDef, announcedX),
         ).isNotEmpty()
         val declared = requirements ?: castRequirements(cardDef)
         val modal = cardDef.script.spellEffect as? ModalEffect
-        if (countsTargets && requirements == null && declared.isEmpty() && modal != null && modal.modes.isNotEmpty()) {
-            val cheapest = modeSelections(modal).map { selection ->
+        val pricedByMode = requirements == null && declared.isEmpty() && modal != null && modal.modes.isNotEmpty()
+        fun cheapestModeSelection() = TargetPricedCost(
+            modeSelections(modal!!).map { selection ->
                 priceByTargets(
                     state, cardDef, casterId, spellId, baseCost, selection.flatMap { modal.modes[it].targetRequirements },
                     withTable = false, fromZone = fromZone, card = card, declaredCostSlot = declaredCostSlot,
                     announcedX = announcedX, castUsing = castUsing, zonePermissionModification = zonePermissionModification,
                 ).min
-            }.minBy { it.cmc }
-            return TargetPricedCost(cheapest, null)
-        }
+            }.minBy { it.cmc },
+            null,
+        )
+        if (countsTargets && pricedByMode) return cheapestModeSelection()
         val pricing = TargetPricing(
-            state, cardDef, casterId, spellId, baseCost, declared, modifiers, fromZone, card, declaredCostSlot, announcedX,
+            state, cardDef, casterId, spellId, baseCost,
+            declared.applyTextReplacement(TextChanges.forSpell(state, spellId)), modifiers, fromZone, card, declaredCostSlot, announcedX,
             castUsing, zonePermissionModification,
         )
-        if (!countsTargets) return TargetPricedCost(pricing.priced(pricing.optimisticTargets), null)
+        if (!countsTargets) {
+            if (pricedByMode && pricing.targetDiscounts.isNotEmpty()) return cheapestModeSelection()
+            return TargetPricedCost(pricing.pricedAtBestDiscounts(), null)
+        }
         val key = perTargetCountKey(state, cardDef, modifiers)
         if (key != null) {
             val table = pricing.pricedByDistinctAndMatching(key)
@@ -1242,7 +1561,7 @@ class CostCalculator(
         modifiers: List<Pair<EntityId, ModifySpellCost>>,
     ): PerTargetKey? {
         val keyed = buildList {
-            for (ability in cardDef.script.staticAbilities) {
+            for (ability in castStatics(state, cardDef)) {
                 if (ability is ModifySpellCost && ability.target == SpellCostTarget.SelfCast) {
                     chosenTargetsSource(ability.modification)?.let { add(null to it) }
                 }
@@ -1288,8 +1607,9 @@ class CostCalculator(
     /**
      * Every mode selection [modal] allows — each choosable number of modes, as index lists
      * (non-decreasing with repeats when a mode may be chosen more than once, CR 700.2d). Only
-     * walked under a per-target modifier, where a choose-N spell's targets — and so its price —
-     * are those of the whole combination it is cast with.
+     * walked when the spell's targets move its price (a per-target modifier or a target-conditional
+     * discount), where a choose-N spell's targets — and so its price — are those of the whole
+     * combination it is cast with.
      */
     private fun modeSelections(modal: ModalEffect): List<List<Int>> {
         val modeCount = modal.modes.size
@@ -1329,28 +1649,53 @@ class CostCalculator(
             requirements.map { targetFinder.findLegalTargets(state, it, casterId, sourceId = spellId).distinct() }
         }
         private val legalTargets: List<EntityId> by lazy { legalByRequirement.flatten().distinct() }
-        val optimisticTargets: List<EntityId> = buildList {
-            fun addOptimisticMatch(src: CostReductionSource.FixedIfAnyTargetMatches, modifierSourceId: EntityId?) {
-                val match = if (requirements.isEmpty()) {
-                    findAnyBattlefieldMatch(state, casterId, src.filter, modifierSourceId)
-                } else {
-                    findAnyMatch(state, casterId, legalTargets, src.filter, modifierSourceId)
-                }
-                if (match != null) add(match)
+
+        /** The [targetDiscounts][CostCalculator.targetDiscounts] this cast could earn. */
+        val targetDiscounts = targetDiscounts(state, cardDef, casterId, modifiers, announcedX)
+
+        /** A legal target earning each of [targetDiscounts]. A spell with no targets earns none. */
+        val optimisticTargets: List<EntityId> = targetDiscounts
+            .mapNotNull { (filter, sourceId) -> findAnyMatch(state, casterId, legalTargets, filter, sourceId) }
+            .distinct()
+
+        /**
+         * The cheapest price the discount-earning targets can reach together. Two Spellwild Ouphes
+         * discount a spell by {2} each only if it targets both, so a spell with a single target
+         * earns one discount: targets are added while they lower the price and the spell still has
+         * room for them.
+         */
+        fun pricedAtBestDiscounts(): ManaCost {
+            if (optimisticTargets.size <= 1) return priced(optimisticTargets)
+            var chosen = emptyList<EntityId>()
+            var best = priced(chosen)
+            while (true) {
+                val (next, price) = (optimisticTargets - chosen.toSet()).map { chosen + it }.filter { canTargetTogether(it) }
+                    .map { it to priced(it) }.minByOrNull { it.second.cmc } ?: return best
+                if (price.cmc >= best.cmc) return best
+                chosen = next
+                best = price
             }
-            for (ability in cardDef.script.staticAbilities) {
-                if (ability !is ModifySpellCost) continue
-                if (ability.target != SpellCostTarget.SelfCast) continue
-                val src = sourceFromModification(ability.modification)
-                if (src is CostReductionSource.FixedIfAnyTargetMatches) addOptimisticMatch(src, null)
+        }
+
+        /** Whether the requirements have a slot for each of [targets] at once. */
+        private fun canTargetTogether(targets: List<EntityId>, used: Map<Int, Int> = emptyMap()): Boolean {
+            val target = targets.firstOrNull() ?: return true
+            return requirements.indices.any { index ->
+                val taken = used[index] ?: 0
+                taken < slotSizes[index] && target in legalByRequirement[index] &&
+                    canTargetTogether(targets.drop(1), used + (index to taken + 1))
             }
-            // A permanent's target-conditional discount (Strong Back: "Aura spells you cast that target
-            // enchanted creature cost {3} less") is just as unknowable before targets are chosen.
-            for ((sourceId, ability) in modifiers) {
-                val src = sourceFromModification(ability.modification) as? CostReductionSource.FixedIfAnyTargetMatches
-                    ?: continue
-                if (!targetMatchesSpell(ability.target, cardDef, casterId, sourceId, state, manaValue = spellManaValue(cardDef, announcedX), spellColors = spellColorsFor(state, cardDef, casterId))) continue
-                addOptimisticMatch(src, sourceId)
+        }
+
+        /** How many targets each requirement takes at most; a count set by an X not yet announced is open. */
+        private val slotSizes: List<Int> by lazy {
+            val context = EffectContext(sourceId = spellId, controllerId = casterId, xValue = announcedX)
+            requirements.map { requirement ->
+                val dynamicMax = DynamicTargetCount.bounds(requirement, announcedX) {
+                    dynamicAmountEvaluator.evaluate(state, it, context)
+                }.max
+                val unboundX = requirement.dynamicMaxCount == DynamicAmount.XValue && announcedX == null
+                dynamicMax ?: if (requirement.unlimited || unboundX) Int.MAX_VALUE else requirement.count
             }
         }
 
@@ -1415,7 +1760,8 @@ class CostCalculator(
      * three discounts and no printed generic credits 3, so the affordable-X ceiling rises by 3.
      * Measured by pricing a probe X, which catches every reduction shape (overflowing coloured
      * reductions, mana-value floors) the way the cast itself prices it. Zero when the X must stay
-     * apart ("spend only black mana on X"), matching `CastCostTotaller`.
+     * apart ("spend only black mana on X"), matching `CastCostTotaller`, except for what a minimum
+     * on the total added.
      */
     fun minPossibleXCredit(
         state: GameState,
@@ -1425,12 +1771,23 @@ class CostCalculator(
         minCost: ManaCost,
     ): Int {
         val printed = cardDef.manaCost
-        if (!printed.hasX || !minCost.hasX || cardDef.script.xManaRestriction.isNotEmpty()) return 0
-        // Generic left over means every reduction found generic to take — nothing spills into X.
-        if (minCost.genericAmount > 0) return 0
-        val probeMana = X_CREDIT_PROBE * printed.xCount
-        val probed = calculateMinPossibleCost(state, cardDef, casterId, spellId, printed.withXAs(X_CREDIT_PROBE))
-        return (probeMana - (probed.genericAmount - minCost.genericAmount)).coerceAtLeast(0)
+        if (!printed.hasX || !minCost.hasX) return 0
+        // No reduction reaches an X that must stay apart, but it still counts toward a minimum.
+        if (cardDef.script.xManaRestriction.isNotEmpty()) {
+            return priceByTargets(state, cardDef, casterId, spellId, withTable = false).shortfall
+        }
+        return xCredit(minCost) { x ->
+            calculateMinPossibleCost(state, cardDef, casterId, spellId, printed.withXAs(x))
+        }
+    }
+
+    /** The probe must include the same alternative and additional costs as the offer. */
+    internal fun xCredit(minCost: ManaCost, priceAt: (Int) -> ManaCost): Int {
+        if (!minCost.hasX) return 0
+        // A final minimum can add generic at X=0 that the first few points of X replace.
+        // Only the increase over the zero-X price has to be paid again.
+        val increase = priceAt(X_CREDIT_PROBE).genericAmount - minCost.genericAmount
+        return (X_CREDIT_PROBE * minCost.xCount - increase).coerceAtLeast(0)
     }
 
     /**
@@ -1547,7 +1904,7 @@ class CostCalculator(
     ): Boolean {
         val modal = cardDef.script.spellEffect as? ModalEffect
         val requirements = castRequirements(cardDef) + modal?.modes.orEmpty().flatMap { it.targetRequirements }
-        return requirements.any { requirement ->
+        return requirements.applyTextReplacement(TextChanges.forSpell(state, spellId)).any { requirement ->
             val legal = targetFinder.findLegalTargets(state, requirement, casterId, sourceId = spellId)
             findAnyMatch(state, casterId, legal, filter) != null
         }
@@ -1589,7 +1946,7 @@ class CostCalculator(
         modifiers: List<Pair<EntityId, ModifySpellCost>>,
         fromZone: Zone? = null,
         manaValue: Int = cardDef.manaCost.cmc,
-        spellColors: Set<Color> = cardDef.colors,
+        spell: SpellTraits = printedTraits(cardDef),
     ): List<Boolean> = buildList {
         for (ability in cardDef.script.staticAbilities) {
             if (ability !is ModifySpellCost || ability.target != SpellCostTarget.SelfCast) continue
@@ -1597,7 +1954,7 @@ class CostCalculator(
         }
         for ((sourceId, ability) in modifiers) {
             val direction = targetCountDirection(ability.modification) ?: continue
-            if (targetMatchesSpell(ability.target, cardDef, casterId, sourceId, state, fromZone = fromZone, manaValue = manaValue, spellColors = spellColors)) add(direction)
+            if (targetMatchesSpell(ability.target, cardDef, casterId, sourceId, state, fromZone = fromZone, manaValue = manaValue, spell = spell)) add(direction)
         }
     }
 
@@ -1648,26 +2005,6 @@ class CostCalculator(
     }
 
     /**
-     * Find any battlefield permanent matching the filter (both players' battlefields).
-     * Used by calculateMinPossibleCost to check if a legal discounted target exists.
-     */
-    private fun findAnyBattlefieldMatch(
-        state: GameState,
-        playerId: EntityId,
-        filter: GameObjectFilter,
-        sourceId: EntityId? = null,
-    ): EntityId? {
-        val projected = state.projectedState
-        val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
-        for (entityId in state.getBattlefield()) {
-            if (predicateEvaluator.matches(state, projected, entityId, filter, context)) {
-                return entityId
-            }
-        }
-        return null
-    }
-
-    /**
      * Count creatures controlled by a player.
      */
     private fun countCreatures(state: GameState, playerId: EntityId): Int {
@@ -1706,12 +2043,8 @@ class CostCalculator(
     /**
      * Count artifacts controlled by a player.
      */
-    private fun countArtifacts(state: GameState, playerId: EntityId): Int {
-        return state.getBattlefield(playerId).count { entityId ->
-            val card = state.getEntity(entityId)?.get<CardComponent>()
-            card?.typeLine?.isArtifact == true
-        }
-    }
+    private fun countArtifacts(state: GameState, playerId: EntityId): Int =
+        countPermanentsOfType(state, playerId, CardType.ARTIFACT)
 
     /**
      * Check if a player controls any permanent matching a GameObjectFilter.
@@ -1725,54 +2058,11 @@ class CostCalculator(
         }
     }
 
-    /**
-     * Count cards in a player's graveyard that match a filter.
-     * Graveyard cards use base state (no continuous effects apply in graveyard).
-     */
-    private fun countGraveyardCardsMatchingFilter(state: GameState, playerId: EntityId, filter: GameObjectFilter): Int {
-        return state.getGraveyard(playerId).count { entityId ->
-            val card = state.getEntity(entityId)?.get<CardComponent>() ?: return@count false
-            val cardDef = cardRegistry.getCard(card.cardDefinitionId) ?: return@count false
-            filter.cardPredicates.all { predicate ->
-                matchesGraveyardPredicate(cardDef, predicate)
-            }
-        }
-    }
-
-    /**
-     * Count cards in a player's exile that match a filter.
-     * Exile cards use base state (no continuous effects apply in exile).
-     */
-    private fun countExileCardsMatchingFilter(state: GameState, playerId: EntityId, filter: GameObjectFilter): Int {
-        return state.getExile(playerId).count { entityId ->
-            val card = state.getEntity(entityId)?.get<CardComponent>() ?: return@count false
-            val cardDef = cardRegistry.getCard(card.cardDefinitionId) ?: return@count false
-            filter.cardPredicates.all { predicate ->
-                matchesGraveyardPredicate(cardDef, predicate)
-            }
-        }
-    }
-
-    /**
-     * Match a graveyard card against a card predicate using base state.
-     */
-    private fun matchesGraveyardPredicate(
-        cardDef: CardDefinition,
-        predicate: CardPredicate
-    ): Boolean {
-        return when (predicate) {
-            is CardPredicate.IsCreature -> cardDef.typeLine.isCreature
-            is CardPredicate.IsArtifact -> cardDef.typeLine.isArtifact
-            is CardPredicate.IsEnchantment -> cardDef.typeLine.isEnchantment
-            is CardPredicate.IsLand -> cardDef.typeLine.isLand
-            is CardPredicate.IsInstant -> cardDef.typeLine.isInstant
-            is CardPredicate.IsSorcery -> cardDef.typeLine.isSorcery
-            is CardPredicate.IsPermanent -> cardDef.typeLine.isPermanent
-            is CardPredicate.HasSubtype -> predicate.subtype in cardDef.characteristicTypeLine.subtypes
-            is CardPredicate.Or -> predicate.predicates.any { matchesGraveyardPredicate(cardDef, it) }
-            is CardPredicate.And -> predicate.predicates.all { matchesGraveyardPredicate(cardDef, it) }
-            is CardPredicate.Not -> !matchesGraveyardPredicate(cardDef, predicate.predicate)
-            else -> false
+    /** How many cards of [playerId]'s graveyard or exile match [filter]. */
+    private fun countCards(state: GameState, playerId: EntityId, zone: Zone, filter: GameObjectFilter): Int {
+        val context = PredicateContext(controllerId = playerId)
+        return state.getZone(playerId, zone).count {
+            predicateEvaluator.matches(state, state.projectedState, it, filter, context)
         }
     }
 
@@ -1953,9 +2243,96 @@ class CostCalculator(
         for (rule in projected.offBattlefieldColorRules) {
             if (casterId !in rule.players) continue
             if (!matchesCardDefinition(cardDef, rule.eligibility, rule.sourceId, state, projected)) continue
-            colors = rule.colors.mapNotNullTo(linkedSetOf()) { name -> Color.entries.firstOrNull { it.name == name } }
+            colors = rule.applyTo(colors.mapTo(linkedSetOf()) { it.name })
+                .mapNotNullTo(linkedSetOf()) { name -> Color.entries.firstOrNull { it.name == name } }
         }
         return colors
+    }
+
+    /** What a spell has beyond its printed definition, for the cost filters that only hold the definition. */
+    private data class SpellTraits(
+        val colors: Set<Color>,
+        val grantedKeywords: Set<String> = emptySet(),
+        /** The spell's subtypes after cross-zone type grants (Conspiracy), or null when none are active. */
+        val subtypes: Set<String>? = null,
+        /** Card types an effect gives cards outside the battlefield (Encroaching Mycosynth). */
+        val grantedCardTypes: Set<CardType> = emptySet(),
+        /** The spell's power and toughness, null when it has none (any spell that isn't a creature or Vehicle). */
+        val power: Int? = null,
+        val toughness: Int? = null,
+        /** The card being cast, when the caller has it. */
+        val id: EntityId? = null,
+        val casterId: EntityId? = null,
+    )
+
+    private fun printedTraits(cardDef: CardDefinition) = SpellTraits(
+        cardDef.colors,
+        power = cardDef.creatureStats?.basePower,
+        toughness = cardDef.creatureStats?.baseToughness,
+    )
+
+    /** [spellId] is the card being cast when the caller has it; without it the caster is taken for its owner. */
+    private fun spellTraitsFor(
+        state: GameState,
+        cardDef: CardDefinition,
+        casterId: EntityId,
+        spellId: EntityId? = null,
+    ): SpellTraits = SpellTraits(
+        spellColorsFor(state, cardDef, casterId),
+        grantedKeywordsFor(state, cardDef, casterId, spellId),
+        state.projectedState.takeIf { it.crossZoneSubtypeGrants.isNotEmpty() }
+            ?.spellSubtypes(casterId, cardDef.characteristicTypeLine.isCreature, ownSubtypes(cardDef)),
+        spellId?.let(state.projectedState::crossZoneGrantedCardTypes).orEmpty()
+            .mapNotNullTo(mutableSetOf()) { name -> CardType.entries.firstOrNull { it.name == name } },
+        spellStat(state, cardDef.creatureStats?.power, casterId, spellId, power = true),
+        spellStat(state, cardDef.creatureStats?.toughness, casterId, spellId, power = false),
+        spellId,
+        casterId,
+    )
+
+    /**
+     * A `*` is worked out for a spell as for a permanent: its defining ability works in every zone
+     * (CR 604.3). Bonuses that reach the caster's creature spells count too (The Muckslinger Gang).
+     */
+    private fun spellStat(
+        state: GameState, stat: CharacteristicValue?, casterId: EntityId, spellId: EntityId?, power: Boolean
+    ): Int? {
+        fun counted(amount: DynamicAmount) =
+            dynamicAmountEvaluator.evaluate(state, amount, EffectContext(sourceId = spellId, controllerId = casterId))
+        val own = when (stat) {
+            null -> return null
+            is CharacteristicValue.Fixed -> stat.value
+            is CharacteristicValue.Dynamic -> counted(stat.source)
+            is CharacteristicValue.DynamicWithOffset -> counted(stat.source) + stat.offset
+        }
+        return own + (spellId?.let { state.projectedState.spellStatBonus(casterId, it, power) } ?: 0)
+    }
+
+    /** Printed subtypes, and every creature type when the card has Changeling (CR 702.73a). */
+    private fun ownSubtypes(cardDef: CardDefinition): Set<String> {
+        val printed = cardDef.characteristicTypeLine.subtypes.mapTo(linkedSetOf()) { it.value }
+        return if (Keyword.CHANGELING in cardDef.keywords) printed + Subtype.ALL_CREATURE_TYPES else printed
+    }
+
+    /**
+     * The keywords an off-battlefield `GrantKeyword` gives the card cast as [cardDef] (Teferi, Mage
+     * of Zhalfir: "Creature cards you own that aren't on the battlefield have flash"), judged on the
+     * definition like [spellColorsFor] because that is the face being cast.
+     */
+    private fun grantedKeywordsFor(
+        state: GameState,
+        cardDef: CardDefinition,
+        casterId: EntityId,
+        spellId: EntityId?,
+    ): Set<String> {
+        val projected = state.projectedState
+        if (projected.offBattlefieldKeywordRules.isEmpty()) return emptySet()
+        val ownerId = spellId?.let { state.getEntity(it)?.get<CardComponent>()?.ownerId } ?: casterId
+        return projected.offBattlefieldKeywordRules.filter { rule ->
+            rule.ownerId == ownerId &&
+                matchesCardDefinition(cardDef, rule.eligibility, rule.sourceId, state, projected) &&
+                (spellId == null || !projected.graveyardGrantFromLost(spellId, rule.sourceId))
+        }.mapTo(linkedSetOf()) { it.keyword }
     }
 
     /**
@@ -1976,16 +2353,13 @@ class CostCalculator(
         state: GameState? = null,
         projectedState: com.wingedsheep.engine.mechanics.layers.ProjectedState? = null,
         manaValue: Int = cardDef.manaCost.cmc,
-        spellColors: Set<Color> = cardDef.colors,
+        spell: SpellTraits = printedTraits(cardDef),
     ): Boolean {
-        if (filter.cardPredicates.isEmpty() && filter.anyOf.isEmpty()) return true
-        // Conjunction over card predicates; OR lives inside a CardPredicate.Or.
-        if (!filter.cardPredicates.all { matchesCardPredicate(cardDef, it, sourceEntityId, state, projectedState, manaValue, spellColors) }) return false
-        // Recursive union (`or` infix): match if any branch matches.
-        if (filter.anyOf.isNotEmpty()) {
-            return filter.anyOf.any { matchesCardDefinition(cardDef, it, sourceEntityId, state, projectedState, manaValue, spellColors) }
+        return filter.matchesFilterTree { node ->
+            node.cardPredicates.all {
+                matchesCardPredicate(cardDef, it, sourceEntityId, state, projectedState, manaValue, spell)
+            }
         }
-        return true
     }
 
     /**
@@ -2009,6 +2383,10 @@ class CostCalculator(
         )
     }
 
+    /** Whether the spell has [subtype]: its own, or what a cross-zone type grant leaves it with. */
+    private fun spellHasSubtype(cardDef: CardDefinition, subtype: Subtype, spell: SpellTraits): Boolean =
+        spell.subtypes?.any { it.equals(subtype.value, ignoreCase = true) } ?: hasSubtypeOrChangeling(cardDef, subtype)
+
     /** Printed subtype, or any creature type when the card has Changeling (CR 702.73a). */
     private fun hasSubtypeOrChangeling(cardDef: CardDefinition, subtype: Subtype): Boolean =
         cardDef.characteristicTypeLine.hasSubtype(subtype) ||
@@ -2021,9 +2399,11 @@ class CostCalculator(
         state: GameState? = null,
         projectedState: com.wingedsheep.engine.mechanics.layers.ProjectedState? = null,
         manaValue: Int = cardDef.manaCost.cmc,
-        spellColors: Set<Color> = cardDef.colors,
+        spell: SpellTraits = printedTraits(cardDef),
     ): Boolean {
-        val typeLine = cardDef.characteristicTypeLine
+        val typeLine = cardDef.characteristicTypeLine.let {
+            if (spell.grantedCardTypes.isEmpty()) it else it.copy(cardTypes = it.cardTypes + spell.grantedCardTypes)
+        }
         return when (predicate) {
             CardPredicate.IsCreature -> typeLine.isCreature
             CardPredicate.IsLand -> typeLine.isLand
@@ -2036,7 +2416,7 @@ class CostCalculator(
             CardPredicate.IsSorcery -> typeLine.isSorcery
             CardPredicate.HasAdventure -> cardDef.isAdventure
             CardPredicate.IsDoubleFaced -> cardDef.isDoubleFaced
-            CardPredicate.HasNoAbilities -> cardDef.oracleText.isBlank()
+            CardPredicate.HasNoAbilities -> !com.wingedsheep.engine.mechanics.AbilityPresence.printsAbility(cardDef.oracleText)
             CardPredicate.IsBasicLand -> typeLine.isBasicLand
             CardPredicate.IsPermanent -> typeLine.isPermanent
             CardPredicate.IsNonland -> !typeLine.isLand
@@ -2053,40 +2433,35 @@ class CostCalculator(
             CardPredicate.HasCycling -> cardDef.hasCycling
             CardPredicate.HasKicker -> cardDef.hasKicker
 
-            is CardPredicate.HasColor -> predicate.color in spellColors
-            is CardPredicate.NotColor -> predicate.color !in spellColors
+            is CardPredicate.HasColor -> predicate.color in spell.colors
+            is CardPredicate.NotColor -> predicate.color !in spell.colors
             // CostCalculator has no resolution-time chosen color; no static answer here.
-            CardPredicate.HasChosenColor -> false
-            CardPredicate.IsColorless -> spellColors.isEmpty()
-            CardPredicate.IsColored -> spellColors.isNotEmpty()
-            CardPredicate.IsMulticolored -> spellColors.size > 1
-            CardPredicate.IsMonocolored -> spellColors.size == 1
-            is CardPredicate.HasExactlyColors -> spellColors.size == predicate.count
+            is CardPredicate.InDraftRecord, CardPredicate.HasChosenColor -> false
+            CardPredicate.IsColorless -> spell.colors.isEmpty()
+            CardPredicate.IsColored -> spell.colors.isNotEmpty()
+            CardPredicate.IsMulticolored -> spell.colors.size > 1
+            CardPredicate.IsMonocolored -> spell.colors.size == 1
+            is CardPredicate.HasExactlyColors -> spell.colors.size == predicate.count
 
             // A Changeling spell is every creature type in every zone (CR 702.73a), so a Changeling
             // spell counts for "Eldrazi spells cost {2} less" (Eye of Ugin) and is never "non-Goblin".
-            is CardPredicate.HasSubtype -> hasSubtypeOrChangeling(cardDef, predicate.subtype)
-            is CardPredicate.NotSubtype -> !hasSubtypeOrChangeling(cardDef, predicate.subtype)
-            is CardPredicate.HasAnyOfSubtypes -> predicate.subtypes.any { hasSubtypeOrChangeling(cardDef, it) }
+            is CardPredicate.HasSubtype -> spellHasSubtype(cardDef, predicate.subtype, spell)
+            is CardPredicate.NotSubtype -> !spellHasSubtype(cardDef, predicate.subtype, spell)
+            is CardPredicate.HasAnyOfSubtypes -> predicate.subtypes.any { spellHasSubtype(cardDef, it, spell) }
             is CardPredicate.HasBasicLandType -> typeLine.hasSubtype(Subtype(predicate.landType))
-            is CardPredicate.NameEquals -> cardDef.name == predicate.name
-            // Room-name distinctness is a resolution-time search filter, not a cost concern.
-            CardPredicate.NameNotSharedWithControlledRoom -> false
-            // Same for "no other permanent you control shares this name" — a targeting
-            // restriction, never a cost-reduction condition.
+            is CardPredicate.NameEquals ->
+                com.wingedsheep.engine.mechanics.ObjectNames.share(cardDef.name, predicate.name)
 
             is CardPredicate.OriginallyPrintedInSet ->
                 cardDef.setCode?.equals(predicate.setCode, ignoreCase = true) == true
 
-            is CardPredicate.HasKeyword -> predicate.keyword in cardDef.keywords
-            is CardPredicate.NotKeyword -> predicate.keyword !in cardDef.keywords
+            is CardPredicate.HasKeyword -> predicate.keyword in cardDef.keywords || predicate.keyword.name in spell.grantedKeywords
+            is CardPredicate.NotKeyword -> predicate.keyword !in cardDef.keywords && predicate.keyword.name !in spell.grantedKeywords
 
             // Each predicate read from `manaValue` is also listed in `readsManaValue`.
             is CardPredicate.ManaValueEquals -> manaValue == predicate.value
             is CardPredicate.ManaValueAtMost -> manaValue <= predicate.max
             is CardPredicate.ManaValueAtLeast -> manaValue >= predicate.min
-            // CostCalculator has no entity context; predicate has no static answer here.
-            is CardPredicate.ManaValueAtMostEntity -> false
             is CardPredicate.ManaValueAtMostEntityManaSpent -> false
             is CardPredicate.ManaValueAtMostColorsSpent -> false
             // A dynamic cap/target is resolved against the source permanent's controller at the
@@ -2101,15 +2476,9 @@ class CostCalculator(
         is CardPredicate.ManaValueEqualsDynamic ->
             sourceDynamicValue(state, sourceEntityId, predicate.amount)
                 ?.let { manaValue == it } ?: false
-        is CardPredicate.PowerEqualsDynamic -> false
-        is CardPredicate.PowerAtMostDynamic -> false
-        is CardPredicate.ToughnessEqualsDynamic -> false
-            is CardPredicate.PowerGreaterThanEntity -> false
-            is CardPredicate.PowerAtMostEntity -> false
+            is CardPredicate.HasEnchantAbility ->
+                (cardDef.script.auraTarget as? TargetObject)?.filter == TargetFilter(predicate.host)
             is CardPredicate.CouldAttachTo -> false
-            CardPredicate.CouldProduceColorlessMana -> false
-            is CardPredicate.PowerLessThanEntity -> false
-            is CardPredicate.CompareNumericProperty -> false
             // A printed card's power never exceeds its own base power statically (they're equal).
             CardPredicate.PowerGreaterThanBase -> false
             CardPredicate.ManaValueIsEven -> manaValue % 2 == 0
@@ -2120,40 +2489,28 @@ class CostCalculator(
             is CardPredicate.ColoredManaSymbolsAtLeast ->
                 cardDef.manaCost.coloredSymbolCount(predicate.colors.toSet()) >= predicate.min
 
-            is CardPredicate.PowerEquals -> cardDef.creatureStats?.basePower == predicate.value
-            is CardPredicate.BasePowerEquals -> cardDef.creatureStats?.basePower == predicate.value
-            is CardPredicate.BaseToughnessEquals -> cardDef.creatureStats?.baseToughness == predicate.value
-            is CardPredicate.PowerAtMost -> (cardDef.creatureStats?.basePower ?: 0) <= predicate.max
-            is CardPredicate.PowerAtLeast -> (cardDef.creatureStats?.basePower ?: 0) >= predicate.min
-            is CardPredicate.ToughnessEquals -> cardDef.creatureStats?.baseToughness == predicate.value
-            is CardPredicate.ToughnessAtMost -> (cardDef.creatureStats?.baseToughness ?: 0) <= predicate.max
-            is CardPredicate.ToughnessAtLeast -> (cardDef.creatureStats?.baseToughness ?: 0) >= predicate.min
-            is CardPredicate.PowerOrToughnessAtLeast -> {
-                val power = cardDef.creatureStats?.basePower ?: 0
-                val toughness = cardDef.creatureStats?.baseToughness ?: 0
-                power >= predicate.min || toughness >= predicate.min
-            }
-            is CardPredicate.PowerOrToughnessAtMost -> {
-                val power = cardDef.creatureStats?.basePower ?: 0
-                val toughness = cardDef.creatureStats?.baseToughness ?: 0
-                power <= predicate.max || toughness <= predicate.max
-            }
-            is CardPredicate.TotalPowerAndToughnessAtMost -> {
-                val power = cardDef.creatureStats?.basePower ?: 0
-                val toughness = cardDef.creatureStats?.baseToughness ?: 0
-                (power + toughness) <= predicate.max
-            }
-            CardPredicate.ToughnessGreaterThanPower -> {
-                val power = cardDef.creatureStats?.basePower ?: 0
-                val toughness = cardDef.creatureStats?.baseToughness ?: 0
-                toughness > power
-            }
+            // The spell's own power and toughness; a spell without them matches no such words.
+            is CardPredicate.PowerEquals -> spell.power == predicate.value
+            is CardPredicate.BasePowerEquals -> predicate.matches(spell.power)
+            is CardPredicate.BaseToughnessEquals -> predicate.matches(spell.toughness)
+            is CardPredicate.PowerAtMost -> spell.power?.let { it <= predicate.max } ?: false
+            is CardPredicate.PowerAtLeast -> spell.power?.let { it >= predicate.min } ?: false
+            is CardPredicate.ToughnessEquals -> spell.toughness == predicate.value
+            is CardPredicate.ToughnessAtMost -> spell.toughness?.let { it <= predicate.max } ?: false
+            is CardPredicate.ToughnessAtLeast -> spell.toughness?.let { it >= predicate.min } ?: false
+            is CardPredicate.PowerOrToughnessAtLeast ->
+                listOfNotNull(spell.power, spell.toughness).any { it >= predicate.min }
+            is CardPredicate.PowerOrToughnessAtMost ->
+                listOfNotNull(spell.power, spell.toughness).any { it <= predicate.max }
+            is CardPredicate.TotalPowerAndToughnessAtMost ->
+                spell.power != null && spell.toughness != null && spell.power + spell.toughness <= predicate.max
+            CardPredicate.ToughnessGreaterThanPower ->
+                spell.power != null && spell.toughness != null && spell.toughness > spell.power
 
-            CardPredicate.NotOfSourceChosenType -> true
 
             CardPredicate.SharesCreatureTypeWithSource -> {
                 if (sourceEntityId == null) return true
-                val spellSubtypes = cardDef.characteristicTypeLine.subtypes
+                val spellSubtypes = spell.subtypes ?: ownSubtypes(cardDef)
                 if (spellSubtypes.isEmpty()) return false
                 val sourceSubtypes = if (projectedState != null) {
                     projectedState.getSubtypes(sourceEntityId)
@@ -2162,11 +2519,10 @@ class CostCalculator(
                     card?.typeLine?.subtypes?.map { it.value }?.toSet() ?: emptySet()
                 }
                 spellSubtypes.any { spellSubtype ->
-                    sourceSubtypes.any { it.equals(spellSubtype.value, ignoreCase = true) }
+                    sourceSubtypes.any { it.equals(spellSubtype, ignoreCase = true) }
                 }
             }
 
-            CardPredicate.SharesCreatureTypeWithTriggeringEntity -> true
             // A spell being cast is never a creature that convoked the cost source — fail closed.
             CardPredicate.ConvokedSource -> false
             // A spell being cast is never the permanent the cost source chose as it entered.
@@ -2176,13 +2532,8 @@ class CostCalculator(
                 val chosenType = state.getEntity(sourceEntityId)
                     ?.chosenSubtype()
                     ?: return false
-                val spellSubtypes = cardDef.characteristicTypeLine.subtypes.map { it.value }
-                spellSubtypes.any { it.equals(chosenType, ignoreCase = true) } ||
-                    (com.wingedsheep.sdk.core.Keyword.CHANGELING in cardDef.keywords &&
-                        chosenType in Subtype.ALL_CREATURE_TYPES)
+                spellHasSubtype(cardDef, Subtype(chosenType), spell)
             }
-            is CardPredicate.SharesCreatureTypeWith -> true
-            is CardPredicate.SharesCardTypeWith -> true
             // "spells that share a card type with the exiled card" (Semblance Anvil). The pile
             // hangs off the cost source, so it can be judged here rather than failing open; no
             // source or state in hand (a rider with no owning permanent) fails closed.
@@ -2193,45 +2544,65 @@ class CostCalculator(
                     typeLine.cardTypes.any { it in exiledTypes }
                 }
             }
-            CardPredicate.SharesNameWithLinkedExile -> true
-            is CardPredicate.SharesColorWith -> true
-            is CardPredicate.SharesManaValueWith -> true
-            is CardPredicate.SharesNameWith -> true
-            is CardPredicate.SharesColorWithPermanentYouControl -> true
-            is CardPredicate.SharesNameWithYourCard -> true
-            is CardPredicate.SharesNameWithAttachment -> true
-            is CardPredicate.DoesNotShareCreatureTypeWithPermanentYouControl -> true
-            is CardPredicate.DoesNotShareLandTypeWithPermanentYouControl -> true
             CardPredicate.SharesColorWithRecipient -> false
             CardPredicate.SharesColorWithTriggeringMana -> false
             CardPredicate.SharesChosenColorWithSource -> {
                 if (sourceEntityId == null || state == null) return false
-                state.getEntity(sourceEntityId)?.chosenColors().orEmpty().any { it in spellColors }
+                state.getEntity(sourceEntityId)?.chosenColors().orEmpty().any { it in spell.colors }
             }
 
-            is CardPredicate.HasSubtypeFromVariable -> true
-            is CardPredicate.HasSubtypeInStoredList -> true
-            is CardPredicate.HasSubtypeInEachStoredGroup -> true
-            is CardPredicate.NameEqualsChosen -> true
-            is CardPredicate.CardTypeEqualsChosen -> true
             is CardPredicate.NameEqualsChosenComponent -> {
                 if (sourceEntityId == null || state == null) return false
                 val chosenName = (state.getEntity(sourceEntityId)
                     ?.get<CastChoicesComponent>()?.chosen?.get(predicate.slot)
                     as? ChoiceValue.TextChoice)?.text ?: return false
-                cardDef.name.equals(chosenName, ignoreCase = true)
+                com.wingedsheep.engine.mechanics.ObjectNames.share(cardDef.name, chosenName)
             }
             is CardPredicate.CardTypeEqualsChosenComponent -> {
                 if (sourceEntityId == null || state == null) return false
                 val chosenType = (state.getEntity(sourceEntityId)
                     ?.get<CastChoicesComponent>()?.chosen?.get(predicate.slot)
                     as? ChoiceValue.TextChoice)?.text ?: return false
-                cardDef.typeLine.cardTypes.any { it.displayName.equals(chosenType, ignoreCase = true) }
+                typeLine.cardTypes.any { it.displayName.equals(chosenType, ignoreCase = true) }
             }
 
-            is CardPredicate.And -> predicate.predicates.all { matchesCardPredicate(cardDef, it, sourceEntityId, state, projectedState, manaValue, spellColors) }
-            is CardPredicate.Or -> predicate.predicates.any { matchesCardPredicate(cardDef, it, sourceEntityId, state, projectedState, manaValue, spellColors) }
-            is CardPredicate.Not -> !matchesCardPredicate(cardDef, predicate.predicate, sourceEntityId, state, projectedState, manaValue, spellColors)
+            is CardPredicate.And -> predicate.predicates.all { matchesCardPredicate(cardDef, it, sourceEntityId, state, projectedState, manaValue, spell) }
+            is CardPredicate.Or -> predicate.predicates.any { matchesCardPredicate(cardDef, it, sourceEntityId, state, projectedState, manaValue, spell) }
+            is CardPredicate.Not -> !matchesCardPredicate(cardDef, predicate.predicate, sourceEntityId, state, projectedState, manaValue, spell)
+
+                        // Compared with other objects, or with what this resolution chose: read off the spell itself.
+            is CardPredicate.PowerEqualsDynamic,
+            is CardPredicate.PowerAtMostDynamic,
+            is CardPredicate.ToughnessEqualsDynamic,
+            is CardPredicate.PowerGreaterThanEntity,
+            is CardPredicate.PowerAtMostEntity,
+            is CardPredicate.PowerLessThanEntity,
+            is CardPredicate.CompareNumericProperty,
+            is CardPredicate.ManaValueAtMostEntity,
+            CardPredicate.NameNotSharedWithControlledRoom,
+            CardPredicate.CouldProduceColorlessMana,
+            CardPredicate.NotOfSourceChosenType,
+            CardPredicate.SharesCreatureTypeWithTriggeringEntity,
+            is CardPredicate.SharesCreatureTypeWith,
+            is CardPredicate.SharesCardTypeWith,
+            CardPredicate.SharesNameWithLinkedExile,
+            is CardPredicate.SharesColorWith,
+            is CardPredicate.SharesManaValueWith,
+            is CardPredicate.SharesNameWith,
+            is CardPredicate.SharesColorWithPermanentYouControl,
+            is CardPredicate.SharesNameWithYourCard,
+            is CardPredicate.SharesNameWithAttachment,
+            is CardPredicate.DoesNotShareCreatureTypeWithPermanentYouControl,
+            is CardPredicate.DoesNotShareLandTypeWithPermanentYouControl,
+            is CardPredicate.HasSubtypeFromVariable,
+            is CardPredicate.HasSubtypeInStoredList,
+            is CardPredicate.HasSubtypeInEachStoredGroup,
+            is CardPredicate.NameEqualsChosen,
+            is CardPredicate.CardTypeEqualsChosen ->
+                spell.id != null && spell.casterId != null && state != null && predicateEvaluator.matchesCardPredicate(
+                    state, projectedState ?: state.projectedState, spell.id, predicate,
+                    PredicateContext(controllerId = spell.casterId, sourceId = sourceEntityId),
+                )
 
             CardPredicate.IsActivatedOrTriggeredAbility -> false
             CardPredicate.IsTriggeredAbility -> false
@@ -2254,15 +2625,28 @@ class CostCalculator(
 
     /**
      * Calculate the effective cost of casting a face-down creature spell (morph).
-     * The base cost is {3}, reduced by any [ModifySpellCost] with target
-     * [SpellCostTarget.FaceDownYouCast] on permanents the caster controls.
+     * The base cost is {3}, reduced by any [ModifySpellCost] of the caster's with target
+     * [SpellCostTarget.FaceDownYouCast], or [SpellCostTarget.YouCast] for creature spells or any
+     * spell: a face-down spell is a creature spell (CR 708.4).
      */
     fun calculateFaceDownCost(state: GameState, casterId: EntityId): ManaCost {
         val baseMorphCost = ManaCost.parse("{3}")
         var totalReduction = 0
+        var minimumMana = 0
 
         for ((sourceId, ability) in scanModifySpellCost(state)) {
-            if (ability.target != SpellCostTarget.FaceDownYouCast) continue
+            val minimum = ability.modification as? CostModification.MinimumMana
+            if (minimum != null && ability.castUsing == null &&
+                (ability.target == SpellCostTarget.AnyCaster(GameObjectFilter.Any) ||
+                    (ability.target == SpellCostTarget.FaceDownYouCast && modifierController(state, sourceId) == casterId)) &&
+                gatingApplies(state, casterId, ability, declaredCostSlot = null, sourceId)
+            ) minimumMana = maxOf(minimumMana, minimum.amount)
+            val target = ability.target
+            val covered = target == SpellCostTarget.FaceDownYouCast || target is SpellCostTarget.YouCast &&
+                (target.filter == GameObjectFilter.Creature || target.filter == GameObjectFilter.Any) &&
+                ability.optionalLifePayment == null && modifiesCastCost(ability, castUsing = null)
+            if (!covered) continue
+            if (!gatingApplies(state, casterId, ability, declaredCostSlot = null, sourceId)) continue
             if (modifierController(state, sourceId) != casterId) continue
             when (val mod = ability.modification) {
                 is CostModification.ReduceGeneric -> totalReduction += mod.amount
@@ -2279,11 +2663,13 @@ class CostCalculator(
         // mana cost of its own, so only an unfiltered modifier can be said to match it.
         var totalIncrease = 0
         for (modifier in state.spellCostModifiers) {
-            if (modifier.controllerId != casterId || modifier.spellFilter != GameObjectFilter.Any) continue
+            if (modifier.controllerId != casterId) continue
+            if (modifier.spellFilter != GameObjectFilter.Any && modifier.spellFilter != GameObjectFilter.Creature.faceDown()) continue
             if (modifier.increase) totalIncrease += modifier.amount else totalReduction += modifier.amount
         }
 
-        return reduceGenericCost(increaseGenericCost(baseMorphCost, totalIncrease), totalReduction)
+        val price = reduceGenericCost(increaseGenericCost(baseMorphCost, totalIncrease), totalReduction)
+        return applyMinimum(state, casterId, null, price, minimumMana)
     }
 
     /**
@@ -2372,8 +2758,16 @@ class CostCalculator(
         val additionalCosts: List<AdditionalCost> = emptyList(),
         val sourceId: EntityId? = null,
         val spellFilter: GameObjectFilter = GameObjectFilter.Any,
-        val asThoughFlash: Boolean = false
-    )
+        val asThoughFlash: Boolean = false,
+        val oncePerTurn: Boolean = false,
+        val asEvokeFromHand: Boolean = false,
+        val payManaValue: Boolean = false,
+    ) {
+        /** A prescribed X (Kentaro) is fixed before reductions and is never a player choice. */
+        fun forSpell(spell: CardDefinition): AlternativeCastingCostGrant =
+            if (payManaValue) copy(manaCost = ManaCost.parse("{${spell.manaCost.cmc}}"), payManaValue = false)
+            else this
+    }
 
     /**
      * Whether [grant] covers a spell with definition [spellCardDef] (Primal Prayers: "creature
@@ -2388,39 +2782,65 @@ class CostCalculator(
         matchesCardDefinition(spellCardDef, grant.spellFilter, grant.sourceId, state, state.projectedState)
 
     /**
-     * The alternative casting costs that cover [spellCardDef] specifically — every read site that
-     * prices or pays a `GRANTED` cast goes through this, so they all pick the same grant.
+     * The granted alternative cost [action] is cast for: the one its
+     * [com.wingedsheep.engine.core.CastSpell.alternativeCostSource] names, or the first that covers
+     * the spell when it names none. Every read site that prices or pays a `GRANTED` cast goes
+     * through this, so they all read the same grant.
      */
+    fun chosenAlternativeCastingCost(
+        state: GameState,
+        action: com.wingedsheep.engine.core.CastSpell,
+        spellCardDef: CardDefinition
+    ): AlternativeCastingCostGrant? =
+        findAlternativeCastingCosts(state, action.playerId, spellCardDef, action.cardId)
+            .firstOrNull { action.alternativeCostSource == null || it.sourceId == action.alternativeCostSource }
+
+    /** The alternative casting costs that cover [spellCardDef] specifically. */
     fun findAlternativeCastingCosts(
         state: GameState,
         casterId: EntityId,
-        spellCardDef: CardDefinition
+        spellCardDef: CardDefinition,
+        spellId: EntityId
     ): List<AlternativeCastingCostGrant> =
-        findAlternativeCastingCosts(state, casterId).filter { alternativeCastingCostCovers(state, it, spellCardDef) }
+        findAlternativeCastingCosts(state, casterId).filter {
+            (!it.asEvokeFromHand || spellId in state.getHand(casterId)) &&
+                alternativeCastingCostCovers(state, it, spellCardDef)
+        }.map { it.forSpell(spellCardDef) }
 
     /**
      * Find alternative casting costs available to the caster from battlefield permanents.
-     * Scans permanents controlled by the caster for GrantAlternativeCastingCost abilities.
+     * Collects grants that apply to the caster, including grants available to all players.
      * Unfiltered: callers pricing a specific spell use the overload taking its definition.
      *
      * @return List of alternative cost grants available (may be empty)
      */
     fun findAlternativeCastingCosts(state: GameState, casterId: EntityId): List<AlternativeCastingCostGrant> {
         val costs = mutableListOf<AlternativeCastingCostGrant>()
-        for (entityId in state.getBattlefield(casterId)) {
+        for (grant in state.pendingFreeCastSpells) {
+            val cost = grant.alternativeCost ?: continue
+            if (grant.controllerId == casterId) costs.add(
+                AlternativeCastingCostGrant(ManaCost.ZERO, listOf(cost), grant.sourceId, grant.spellFilter)
+            )
+        }
+        for (entityId in state.getBattlefield()) {
             val container = state.getEntity(entityId) ?: continue
-            val permanentDef = container.faceUpCardDefinition(cardRegistry) ?: continue
-            val classLevel = container.get<ClassLevelComponent>()?.currentLevel
-
-            for (ability in permanentDef.script.effectiveStaticAbilities(classLevel)) {
+            for (ability in state.functioningPrintedStatics(entityId, cardRegistry)) {
                 if (ability is GrantAlternativeCastingCost) {
+                    if (ability.controllerOnly && modifierController(state, entityId) != casterId) continue
+                    if (ability.duringYourTurnOnly && !state.isActiveTurnFor(casterId)) continue
+                    if (ability.oncePerTurn &&
+                        container.has<com.wingedsheep.engine.state.components.battlefield.MayCastWithoutPayingCostUsedThisTurnComponent>()
+                    ) continue
                     costs.add(
                         AlternativeCastingCostGrant(
                             manaCost = ManaCost.parse(ability.cost),
                             additionalCosts = ability.additionalCosts,
                             sourceId = entityId,
                             spellFilter = ability.spellFilter,
-                            asThoughFlash = ability.asThoughFlash
+                            asThoughFlash = ability.asThoughFlash,
+                            oncePerTurn = ability.oncePerTurn,
+                            asEvokeFromHand = ability.asEvokeFromHand,
+                            payManaValue = ability.payManaValue
                         )
                     )
                 }
@@ -2458,10 +2878,9 @@ class CostCalculator(
         if (hasFreeCastRider(state, casterId, spellCardDef, castFromZone)) return true
         for (entityId in state.getBattlefield()) {
             val container = state.getEntity(entityId) ?: continue
-            val card = container.get<CardComponent>() ?: continue
-            val permanentDef = cardRegistry.getCard(card.cardDefinitionId) ?: continue
+            val permanentDef = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
             // Fold in unlocked Room-face statics (CR 709.5) so a face-level Warped Space is seen.
-            for (ability in com.wingedsheep.engine.state.components.identity.RoomFaceStatics.activeStaticAbilities(container, permanentDef)) {
+            for (ability in com.wingedsheep.engine.state.components.identity.RoomFaceStatics.activeStaticAbilities(state, entityId, container, permanentDef)) {
                 if (ability !is MayCastWithoutPayingManaCost) continue
                 // `fromZones` scopes the cast zone: Warped Space frees only exile casts, Omnipresence
                 // only hand casts, One with the Multiverse hand or library-top casts. The coarse probe
@@ -2487,7 +2906,7 @@ class CostCalculator(
                 // hand (a generic "does any free-cast source exist?" probe) a filtered source still
                 // counts, since some castable spell may match.
                 if (spellCardDef != null && ability.spellFilter != GameObjectFilter.Any &&
-                    !matchesCardDefinition(spellCardDef, ability.spellFilter, entityId, state, state.projectedState, spellColors = spellColorsFor(state, spellCardDef, casterId))
+                    !matchesCardDefinition(spellCardDef, ability.spellFilter, entityId, state, state.projectedState, spell = spellTraitsFor(state, spellCardDef, casterId))
                 ) continue
                 return true
             }
@@ -2498,7 +2917,7 @@ class CostCalculator(
     /**
      * The pending-rider half of [hasFreeCastPermission]: a
      * [com.wingedsheep.engine.state.PendingFreeCastSpell] installed by
-     * [com.wingedsheep.sdk.scripting.effects.GrantFreeCastThisTurnEffect] (World War Hulk I,
+     * [com.wingedsheep.sdk.scripting.effects.GrantAlternativeCastThisTurnEffect] (World War Hulk I,
      * Chandra, Flame's Catalyst). A rider scoped to cast zones covers only a cast from one of them;
      * the coarse probe (no [castFromZone]) reads as a hand cast, as the battlefield scan does.
      *
@@ -2526,7 +2945,7 @@ class CostCalculator(
         spellCardDef: CardDefinition?,
         castFromZone: com.wingedsheep.sdk.core.Zone?
     ): Boolean = state.pendingFreeCastSpells.any { rider ->
-        rider.controllerId == casterId &&
+        rider.alternativeCost == null && rider.controllerId == casterId &&
             rider.allowsCastFrom(castFromZone) &&
             (
                 spellCardDef == null ||
@@ -2537,7 +2956,7 @@ class CostCalculator(
                         rider.sourceId,
                         state,
                         state.projectedState,
-                        spellColors = spellColorsFor(state, spellCardDef, casterId)
+                        spell = spellTraitsFor(state, spellCardDef, casterId)
                     )
             )
     }
@@ -2559,7 +2978,8 @@ class CostCalculator(
         spellCardDef: CardDefinition?,
         castFromZone: com.wingedsheep.sdk.core.Zone?
     ): Boolean {
-        for ((entityId, container) in state.entities) {
+        for (entityId in state.emblems) {
+            val container = state.getEntity(entityId) ?: continue
             val statics = container
                 .get<com.wingedsheep.engine.state.components.identity.EmblemStaticAbilityComponent>()
                 ?: continue
@@ -2573,7 +2993,7 @@ class CostCalculator(
                 if (!ability.allowsCastFrom(castFromZone)) continue
                 if (ability.controllerOnly && emblemController != casterId) continue
                 if (spellCardDef != null && ability.spellFilter != GameObjectFilter.Any &&
-                    !matchesCardDefinition(spellCardDef, ability.spellFilter, entityId, state, state.projectedState, spellColors = spellColorsFor(state, spellCardDef, casterId))
+                    !matchesCardDefinition(spellCardDef, ability.spellFilter, entityId, state, state.projectedState, spell = spellTraitsFor(state, spellCardDef, casterId))
                 ) continue
                 return true
             }
@@ -2604,10 +3024,9 @@ class CostCalculator(
         var oncePerTurnCandidate: EntityId? = null
         for (entityId in state.getBattlefield()) {
             val container = state.getEntity(entityId) ?: continue
-            val card = container.get<CardComponent>() ?: continue
-            val permanentDef = cardRegistry.getCard(card.cardDefinitionId) ?: continue
+            val permanentDef = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
             // Fold in unlocked Room-face statics (CR 709.5) so a face-level Warped Space is seen.
-            for (ability in com.wingedsheep.engine.state.components.identity.RoomFaceStatics.activeStaticAbilities(container, permanentDef)) {
+            for (ability in com.wingedsheep.engine.state.components.identity.RoomFaceStatics.activeStaticAbilities(state, entityId, container, permanentDef)) {
                 if (ability !is MayCastWithoutPayingManaCost) continue
                 // A zone-scoped source (Warped Space: exile only) is only a candidate for a cast from
                 // one of its zones, so it isn't burned by a free cast granted by a different source.
@@ -2617,7 +3036,7 @@ class CostCalculator(
                     if (controllerId != casterId) continue
                 }
                 if (spellCardDef != null && ability.spellFilter != GameObjectFilter.Any &&
-                    !matchesCardDefinition(spellCardDef, ability.spellFilter, entityId, state, state.projectedState, spellColors = spellColorsFor(state, spellCardDef, casterId))
+                    !matchesCardDefinition(spellCardDef, ability.spellFilter, entityId, state, state.projectedState, spell = spellTraitsFor(state, spellCardDef, casterId))
                 ) continue
                 if (ability.duringYourTurnOnly && !state.isActiveTurnFor(casterId)) continue
                 if (ability.oncePerTurn) {
@@ -2647,9 +3066,10 @@ class CostCalculator(
         announcedX: Int? = null,
         spellId: EntityId? = null,
         castUsing: Keyword? = null,
+        card: CardDefinition = cardDef,
     ): ManaCost = calculateEffectiveCost(
         state, cardDef, casterId, chosenTargets, fromZone, baseCost = alternativeCost, spellId = spellId,
-        announcedX = announcedX, castUsing = castUsing,
+        announcedX = announcedX, castUsing = castUsing, card = card,
     )
 
     /**
@@ -2658,7 +3078,8 @@ class CostCalculator(
      * the mana cost, so the cost increases still land on it and the reductions then take them off
      * again (CR 601.2f) — Thalia, a Sphere of Resistance or Hinata's per-target tax make a free
      * spell cost {1}, a commander cast for free from the command zone still owes its tax. {0} on an
-     * empty board.
+     * empty board. Additional costs are still owed too, so the mana of an either/or half this
+     * pricing pays ([costLeg], Eaten Alive's "or pay {3}{B}") is charged.
      */
     fun calculateFreeCastCost(
         state: GameState,
@@ -2714,17 +3135,5 @@ class CostCalculator(
         /** The X [minPossibleXCredit] prices at — far above any reduction a board can supply. */
         private const val X_CREDIT_PROBE = 1000
 
-        /**
-         * Check if a card has any cost reduction abilities.
-         */
-        fun hasCostReduction(cardDef: CardDefinition): Boolean {
-            val hasSelfReduction = cardDef.script.staticAbilities.any { ability ->
-                ability is ModifySpellCost && ability.target == SpellCostTarget.SelfCast
-            }
-            val hasAffinity = cardDef.keywordAbilities.any {
-                it is KeywordAbility.Affinity || it is KeywordAbility.AffinityForSubtype
-            }
-            return hasSelfReduction || hasAffinity
-        }
     }
 }

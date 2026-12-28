@@ -8,11 +8,13 @@ import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.core.PutOntoBattlefieldAttachedToChosenContinuation
 import com.wingedsheep.engine.core.TargetRequirementInfo
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.TargetFinder
 import com.wingedsheep.engine.handlers.effects.ChooserResolution
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.ZoneEntryOptions
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
+import com.wingedsheep.engine.handlers.effects.permanent.attachments.AttachmentMover
 import com.wingedsheep.engine.handlers.predicates.EnchantRestriction
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
@@ -86,19 +88,23 @@ class PutOntoBattlefieldAttachedToChosenExecutor(
         )?.let { return it }
         val paidToEnter = com.wingedsheep.engine.handlers.effects.EffectEntryPayments.paid(context, cardId)
 
-        // Hosts that match the effect's host filter (e.g. "a creature you control").
+        // Hosts that match the effect's host filter (e.g. "a creature you control"). The filter is
+        // read with the resolving effect's context, so a trigger-relative host ("a creature that
+        // shares a creature type with that creature" — Reins of the Vinesteed) compares against the
+        // triggering object, including its last-known types once it has died.
         val hostRequirement = TargetObject(filter = TargetFilter(baseFilter = effect.hostFilter))
         var legalHosts = targetFinder.findLegalTargets(
             state = state,
             requirement = hostRequirement,
             controllerId = controllerId,
             sourceId = cardId,
-            ignoreTargetingRestrictions = true
+            ignoreTargetingRestrictions = true,
+            pipelineContext = PredicateContext.fromEffectContext(context)
         )
 
         // For an Aura, narrow to hosts it can legally enchant (Rule 303.4f).
         if (isAura) {
-            val auraTarget = cardRegistry.getCard(cardComponent.cardDefinitionId)?.script?.auraTarget
+            val auraTarget = EnchantRestriction.requirementOf(state, cardId, cardComponent, cardRegistry)
             if (auraTarget != null) {
                 val auraLegal = targetFinder.findLegalTargets(
                     state = state,
@@ -120,10 +126,18 @@ class PutOntoBattlefieldAttachedToChosenExecutor(
                 // No enchant target defined — the Aura can't be attached to anything.
                 legalHosts = emptyList()
             }
+        } else if (isEquipment) {
+            // Choosing a host as the card enters differs from targeting with equip. Only a
+            // legal attachment can be chosen, so never offer a creature that can't be equipped.
+            legalHosts = legalHosts.filter { host ->
+                AttachmentMover.couldAttachCard(
+                    state, zones.predicateEvaluator, cardRegistry, cardId, cardComponent, host, controllerId
+                )
+            }
         }
 
         if (legalHosts.isEmpty()) {
-            // No legal host. Equipment still enters the battlefield (unattached, Rule 301.5c);
+            // No legal host. Equipment still enters the battlefield (unattached, Rule 301.5e);
             // an Aura can't enter and stays in its current zone (Rule 303.4g).
             return if (isEquipment) {
                 val fromZone = findCurrentZone(state, cardId)

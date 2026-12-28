@@ -1327,8 +1327,9 @@
                             "gate": {
                                 "type": "Gate.WhenCondition",
                                 "condition": {
-                                    "type": "SacrificedPermanentHadSubtype",
-                                    "subtype": "Thrull"
+                                    "type": "EntityMatches",
+                                    "entity": "SacrificedAsCost",
+                                    "filter": "Thrull"
                                 }
                             },
                             "then": {
@@ -1781,7 +1782,7 @@
                                     "type": "Add",
                                     "left": {
                                         "type": "EntityProperty",
-                                        "entity": "EnchantedCreature",
+                                        "entity": "TriggeringEntity",
                                         "numericProperty": "Power"
                                     },
                                     "right": {
@@ -1793,12 +1794,12 @@
                                     "type": "BoundVariable",
                                     "name": "t0"
                                 },
-                                "damageSource": "EnchantedPermanent"
+                                "damageSource": "TriggeringEntity"
                             },
                             {
                                 "type": "GrantKeyword",
                                 "keyword": "ASSIGNS_NO_COMBAT_DAMAGE",
-                                "target": "EnchantedPermanent"
+                                "target": "TriggeringEntity"
                             }
                         ]
                     },
@@ -1815,7 +1816,7 @@
                             "statePredicates": [
                                 {
                                     "type": "StateNot",
-                                    "predicate": "IsAttachedToBySource"
+                                    "predicate": "IsTriggeringEntity"
                                 }
                             ]
                         }
@@ -3033,7 +3034,8 @@
                             "amount": 2
                         }
                     },
-                    "storeSelected": "discarded"
+                    "storeSelected": "discarded",
+                    "randomDiscard": true
                 },
                 {
                     "type": "MoveCollection",
@@ -4536,7 +4538,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "land Plains"
+                                            "group": {
+                                                "baseFilter": "land Plains"
+                                            }
                                         },
                                         "storeAs": "gathered4"
                                     },
@@ -4568,7 +4572,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "land Plains"
+                                "group": {
+                                    "baseFilter": "land Plains"
+                                }
                             },
                             "storeAs": "gathered7"
                         },
@@ -4626,12 +4632,18 @@
                             "type": "CreateDelayedTrigger",
                             "step": "END",
                             "effect": {
-                                "type": "GiveControlToTargetPlayer",
-                                "permanent": "Self",
-                                "newController": {
-                                    "type": "PlayerRef",
-                                    "player": "AnOpponent"
-                                }
+                                "type": "Composite",
+                                "effects": [
+                                    "ChooseOpponentForSource",
+                                    {
+                                        "type": "GiveControlToTargetPlayer",
+                                        "permanent": "Self",
+                                        "newController": {
+                                            "type": "PlayerRef",
+                                            "player": "ChosenOpponent"
+                                        }
+                                    }
+                                ]
                             }
                         }
                     ]
@@ -4695,7 +4707,8 @@
                                     "amount": 1
                                 }
                             },
-                            "storeSelected": "discarded"
+                            "storeSelected": "discarded",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -5678,7 +5691,7 @@
                                             "variableName": "selected1_count"
                                         },
                                         "payer": "TriggeringPlayer",
-                                        "color": "BLUE"
+                                        "costPerUnit": "{U}"
                                     }
                                 },
                                 "then": {

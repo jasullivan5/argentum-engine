@@ -184,6 +184,9 @@ data class CardFace(
     val imageUri: String? = null,
 )
 
+@Serializable
+data class CreatureOutsideBattlefield(val subtype: Subtype, val stats: CreatureStats)
+
 /**
  * Complete definition of a Magic: The Gathering card.
  *
@@ -276,6 +279,8 @@ data class CardDefinition(
      * meld part stays in exile instead (CR 701.42c).
      */
     val meldParts: List<String> = emptyList(),
+    /** Additional characteristics that apply in every zone except the battlefield. */
+    val creatureOutsideBattlefield: CreatureOutsideBattlefield? = null,
 ) {
     init {
         require(meldParts.isEmpty() || (meldResult && meldParts.size == 2)) {
@@ -372,7 +377,11 @@ data class CardDefinition(
      */
     val characteristicTypeLine: TypeLine
         get() = selfDefinedSubtypes.let { cda ->
-            if (cda.isEmpty() || typeLine.subtypes.containsAll(cda)) typeLine
+            val extra = creatureOutsideBattlefield
+            if (extra != null) typeLine.copy(
+                cardTypes = typeLine.cardTypes + CardType.CREATURE,
+                subtypes = typeLine.subtypes + cda + extra.subtype,
+            ) else if (cda.isEmpty() || typeLine.subtypes.containsAll(cda)) typeLine
             else typeLine.copy(subtypes = typeLine.subtypes + cda)
         }
 
@@ -460,7 +469,7 @@ data class CardDefinition(
         },
     )
 
-    val isCreature: Boolean get() = typeLine.isCreature
+    val isCreature: Boolean get() = typeLine.isCreature || creatureOutsideBattlefield != null
     val isLand: Boolean get() = typeLine.isLand
     val isSorcery: Boolean get() = typeLine.isSorcery
     val isInstant: Boolean get() = typeLine.isInstant
@@ -473,6 +482,14 @@ data class CardDefinition(
     val isDoubleFaced: Boolean get() = backFace != null
     val isFlip: Boolean get() = flipSide != null
     val isSplit: Boolean get() = layout == CardLayout.SPLIT
+
+    /**
+     * The mana cost as the card prints it: a split card's halves side by side (`{1}{R} // {1}{U}`),
+     * since only one is paid at a time (CR 709.3), and [manaCost] for every other card. Empty when
+     * the card has none.
+     */
+    val printedManaCost: String
+        get() = if (isSplit) cardFaces.joinToString(" // ") { it.manaCost.toString() } else manaCost.toString()
     val isAdventure: Boolean get() = layout == CardLayout.ADVENTURE
     val isOmen: Boolean get() = layout == CardLayout.OMEN
     val isPreparation: Boolean get() = layout == CardLayout.PREPARE
@@ -489,16 +506,14 @@ data class CardDefinition(
      * containing a card lying on its side, so every surface that draws it has to rotate it 90° and
      * give it a landscape footprint.
      *
-     * The single place that decides what "landscape" means. Two families qualify today: split
-     * layouts (CR 709 — Pain // Suffering, and Rooms) and battles (CR 310). A future landscape card
-     * type is one clause here and nothing else: the game view (`ClientCard.isLandscapeFace`), the
-     * sealed/draft view (`SealedCardInfo.isLandscape`), and every renderer downstream read this
-     * rather than re-deriving orientation from layouts and type lines.
+     * Split layouts (including Rooms), battles, planes and phenomena are printed sideways.
+     * Send the orientation with each face so game and catalog views can use the same rule.
      *
      * A property of the *face*, not the card — a transforming double-faced card can be landscape on
      * one side and portrait on the other (Invasion of Innistrad // Deluge of the Dead).
      */
-    val isLandscapePrint: Boolean get() = isSplit || isBattle
+    val isLandscapePrint: Boolean get() = isSplit || isBattle ||
+        CardType.PLANE in typeLine.cardTypes || CardType.PHENOMENON in typeLine.cardTypes
     val isPlaneswalker: Boolean get() = CardType.PLANESWALKER in typeLine.cardTypes
     val isBattle: Boolean get() = typeLine.isBattle
     val isSiege: Boolean get() = typeLine.isSiege
@@ -540,10 +555,24 @@ data class CardDefinition(
      */
     val readsGraveyardOrder: Boolean by lazy {
         var found = false
+        // A graveyard is stored oldest first. Reading the first or last item gathered from one
+        // therefore needs the same ordering as a relative position (Soldevi Digger).
+        val graveyards = mutableSetOf<String>()
+        val positionalReads = mutableSetOf<String>()
         com.wingedsheep.sdk.serialization.ScriptTreeWalker.forEachNode(this) { node ->
             if (node is com.wingedsheep.sdk.scripting.values.ReadsGraveyardOrder) found = true
+            if (node is com.wingedsheep.sdk.scripting.MayCastFromGraveyard && node.topOnly) found = true
+            if (node is com.wingedsheep.sdk.scripting.costs.CostAtom.ExileFrom && node.topOnly) found = true
+            if (node is com.wingedsheep.sdk.scripting.conditions.SourceInZone && node.directlyAbove != null) found = true
+            if (node is com.wingedsheep.sdk.scripting.effects.GatherCardsEffect &&
+                (node.source as? com.wingedsheep.sdk.scripting.effects.CardSource.FromZone)?.zone == com.wingedsheep.sdk.core.Zone.GRAVEYARD
+            ) graveyards += node.storeAs
+            if (node is com.wingedsheep.sdk.scripting.effects.FilterCollectionEffect &&
+                (node.collectionFilter == com.wingedsheep.sdk.scripting.effects.CollectionFilter.LastAdded ||
+                    node.collectionFilter == com.wingedsheep.sdk.scripting.effects.CollectionFilter.FirstAdded)
+            ) positionalReads += node.from
         }
-        found
+        found || graveyards.any { it in positionalReads }
     }
 
     /**
@@ -581,16 +610,12 @@ data class CardDefinition(
      * True if this card has at least one intrinsic activated ability (of any kind — mana,
      * loyalty, or otherwise) activatable from the battlefield or the graveyard. Unlike
      * [hasNonManaActivatedAbility] this counts mana abilities, because "a permanent/card with an
-     * activated ability" (e.g. the craft material clause on The Enigma Jewel — "four or more nonlands
-     * with activated abilities") is satisfied by a mana rock or mana dork just as much as by a tapper.
+     * activated ability" (Zirda's companion condition) is satisfied by a mana rock or mana dork just as much as by a tapper.
      * Reflects printed abilities only; abilities granted by other continuous effects are not counted.
      *
-     * Scoped to abilities that function from the **battlefield or the graveyard** — the two zones a
-     * craft material can be drawn from ("permanents you control and/or cards in your graveyard", CR
-     * 702.167a). So a graveyard card whose only activated ability is graveyard-activated (e.g. Undead
-     * Gladiator's `{1}, Discard a card: Return this from your graveyard …`) still counts as "with an
-     * activated ability." A hand-only ability (cycling) does not, since it never functions on an
-     * object that is being used as material.
+     * Scoped to abilities that function from the **battlefield or the graveyard**, so a card whose only
+     * activated ability is graveyard-activated (e.g. Undead Gladiator's `{1}, Discard a card: Return
+     * this from your graveyard …`) still counts. Keyword activated abilities (cycling) are not read here.
      */
     val hasActivatedAbility: Boolean
         get() = script.activatedAbilities.any {

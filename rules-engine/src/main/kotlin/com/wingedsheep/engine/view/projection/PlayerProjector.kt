@@ -61,6 +61,10 @@ internal class PlayerProjector(
         return ClientPlayer(
             playerId = playerId,
             name = playerComponent?.name ?: "Unknown",
+            draftNotes = container?.get<DraftNotesComponent>()?.let { draft ->
+                draft.notes.publicEntries { id -> state.getEntity(id)?.get<PlayerComponent>()?.name ?: "Other seat" } +
+                    draft.revealedBeforeShuffle.map { "Revealed before shuffling • $it" }
+            }.orEmpty(),
             life = displayedLife ?: 20,
             // CR 810.10a — a player's displayed poison is the team's pooled total in Two-Headed
             // Giant, the same way [life] above is the team's shared total. The team orb and the
@@ -76,7 +80,7 @@ internal class PlayerProjector(
             // Mana pool is public information in MTG - show for all players
             manaPool = container?.get<ManaPoolComponent>()?.let(::manaPool),
             manaPaymentColors = com.wingedsheep.engine.mechanics.mana.ManaSpendingRules.colors(state, playerId)
-                .mapKeys { it.key.symbol.toString() }
+                .mapKeys { it.key?.symbol?.toString() ?: "C" }
                 // Colorless mana that may stand in for a color (Mycosynth Lattice) travels as "C".
                 .mapValues { (_, colors) -> colors.map { it?.symbol?.toString() ?: "C" } },
             activeEffects = activeEffects.project(state, playerId, container, viewingPlayerId, isSpectator),
@@ -85,6 +89,7 @@ internal class PlayerProjector(
             speed = state.speed(playerId),
             // CR 107.14 — public information like poison counters, and 0 outside energy decks.
             energyCounters = container?.get<CountersComponent>()?.getCount(CounterType.ENERGY) ?: 0,
+            ticketCounters = container?.get<CountersComponent>()?.getCount(CounterType.TICKET) ?: 0,
             radCounters = container?.get<CountersComponent>()?.getCount(CounterType.RAD) ?: 0,
             // CR 122.1 — experience counters live on the player too; public, and 0 in nearly every game.
             experienceCounters = container?.get<CountersComponent>()?.getCount(CounterType.EXPERIENCE) ?: 0,

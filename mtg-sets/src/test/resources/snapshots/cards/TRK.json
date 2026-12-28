@@ -4374,7 +4374,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature nonartifact"
+                                "group": {
+                                    "baseFilter": "creature nonartifact"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -4389,7 +4391,10 @@
                         }
                     ]
                 },
-                "interveningIf": "WasCast",
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                },
                 "descriptionOverride": "When this creature enters, if you cast it, destroy all nonartifact creatures."
             }
         ]
@@ -5383,7 +5388,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -7050,7 +7055,9 @@
                                             "type": "GatherCards",
                                             "source": {
                                                 "type": "BattlefieldMatching",
-                                                "filter": "land",
+                                                "group": {
+                                                    "baseFilter": "land"
+                                                },
                                                 "player": "You"
                                             },
                                             "storeAs": "gathered4"
@@ -7803,7 +7810,10 @@
                         "condition": {
                             "type": "All",
                             "conditions": [
-                                "WasCast",
+                                {
+                                    "type": "WasCast",
+                                    "caster": "You"
+                                },
                                 {
                                     "type": "Compare",
                                     "left": {
@@ -7930,45 +7940,55 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards a card"
                 }
             }
         ]
@@ -8514,7 +8534,8 @@
                                     "type": "BoundVariable",
                                     "name": "t0"
                                 },
-                                "destination": "Battlefield"
+                                "destination": "Battlefield",
+                                "fromZone": "Exile"
                             }
                         }
                     ]
@@ -8596,8 +8617,9 @@
                             "gate": {
                                 "type": "Gate.WhenCondition",
                                 "condition": {
-                                    "type": "SacrificedPermanentHadSubtype",
-                                    "subtype": "Klingon"
+                                    "type": "EntityMatches",
+                                    "entity": "SacrificedAsCost",
+                                    "filter": "Klingon"
                                 }
                             },
                             "then": {
@@ -8676,15 +8698,13 @@
                     "scope": "Self"
                 },
                 "powerBonus": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "artifact Treasure ctrl:you"
                 },
                 "toughnessBonus": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "artifact Treasure ctrl:you"
                 }
             }
@@ -11336,7 +11356,7 @@
                 {
                     "type": "DrawCards",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     }
@@ -11621,7 +11641,8 @@
                     "duration": {
                         "type": "WhileSourceTapped",
                         "sourceDescription": "Lwaxana Troi"
-                    }
+                    },
+                    "gainsAbility": false
                 },
                 "targetRequirements": [
                     {
@@ -16731,7 +16752,7 @@
                 "count": 1,
                 "selfOnly": true,
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             }

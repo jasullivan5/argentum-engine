@@ -16,7 +16,7 @@ import com.wingedsheep.sdk.scripting.ProtectionScope
 object ProtectionKeywords {
 
     /**
-     * Empty for a scope with no creature-protection keyword (non-color, monocolored, everything);
+     * Empty for a scope with no creature-protection keyword (non-color, chosen card name);
      * `GrantProtectionFromToGroup` rejects those at construction. A source-bound
      * [ProtectionScope.ChosenCardType] or [ProtectionScope.ChosenSubtype] is also empty here —
      * [resolveChosen] it against the granting permanent first.
@@ -24,6 +24,7 @@ object ProtectionKeywords {
     fun keywordsFor(scope: ProtectionScope): Set<String> = when (scope) {
         is ProtectionScope.Color -> setOf("PROTECTION_FROM_${scope.color.name}")
         is ProtectionScope.Colors -> scope.colors.mapTo(linkedSetOf()) { "PROTECTION_FROM_${it.name}" }
+        ProtectionScope.Monocolored -> setOf(ColorProtection.PROTECTION_FROM_MONOCOLORED)
         ProtectionScope.Multicolored -> setOf(ColorProtection.PROTECTION_FROM_MULTICOLORED)
         is ProtectionScope.CardType -> setOf(scope.protectionKeyword())
         is ProtectionScope.Subtype -> setOf(scope.protectionKeyword())
@@ -37,13 +38,13 @@ object ProtectionKeywords {
         ProtectionScope.TriggeredAbilities,
         is ProtectionScope.ManaValueParity ->
             setOf(SourceKindProtection.protectionKeyword(checkNotNull(SourceKind.of(scope))))
-        is ProtectionScope.ManaValueOtherThan -> setOf(SourceKindProtection.manaValueOtherThanKeyword(scope.value))
+        is ProtectionScope.WithCounter -> setOf(scope.protectionKeyword())
+        is ProtectionScope.ManaValue -> setOf(SourceKindProtection.manaValueKeyword(scope))
         is ProtectionScope.NonColor,
         is ProtectionScope.ChosenCardType,
         is ProtectionScope.ChosenSubtype,
-        is ProtectionScope.ChosenCardName,
-        ProtectionScope.Monocolored,
-        ProtectionScope.Everything -> emptySet()
+        is ProtectionScope.ChosenCardName -> emptySet()
+        ProtectionScope.Everything -> setOf(ColorProtection.PROTECTION_FROM_EVERYTHING)
     }
 
     /**

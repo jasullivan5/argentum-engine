@@ -3,6 +3,7 @@ package com.wingedsheep.engine.mechanics.combat
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.combat.AttackingComponent
+import com.wingedsheep.engine.state.components.combat.BlockersDeclaredThisCombatComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.sdk.model.EntityId
 
@@ -17,6 +18,20 @@ import com.wingedsheep.sdk.model.EntityId
  * order starting from the active player (APNAP, CR 101.4).
  */
 object CombatDefenders {
+
+    /** Keep both the defending seat and the original kind of defender if it leaves combat (CR 702.19e). */
+    fun attackAt(
+        state: GameState,
+        defenderId: EntityId,
+        bandId: String? = null,
+        hadToAttack: Boolean = false,
+    ) = AttackingComponent(
+        defenderId = defenderId,
+        bandId = bandId,
+        defendingPlayerId = defendingPlayerOf(state, defenderId),
+        hadToAttack = hadToAttack,
+        attackedPlaneswalker = defenderId !in state.turnOrder && state.projectedState.isPlaneswalker(defenderId),
+    )
 
     /**
      * The player defending against an attack aimed at [defenderId]: a player defends as
@@ -94,9 +109,11 @@ object CombatDefenders {
         when (state.attackMode) {
             com.wingedsheep.sdk.core.AttackMode.MULTIPLE -> state.getOpponents(attackingPlayer).toSet()
             com.wingedsheep.sdk.core.AttackMode.LEFT ->
-                adjacentOpponent(state, attackingPlayer, state.getNextPlayer(attackingPlayer))
+                adjacentOpponent(state, attackingPlayer,
+                    if (state.turnOrderReversed) state.getPreviousPlayer(attackingPlayer) else state.getNextPlayer(attackingPlayer))
             com.wingedsheep.sdk.core.AttackMode.RIGHT ->
-                adjacentOpponent(state, attackingPlayer, state.getPreviousPlayer(attackingPlayer))
+                adjacentOpponent(state, attackingPlayer,
+                    if (state.turnOrderReversed) state.getNextPlayer(attackingPlayer) else state.getPreviousPlayer(attackingPlayer))
         }
 
     private fun adjacentOpponent(state: GameState, attackingPlayer: EntityId, neighbour: EntityId): Set<EntityId> =
@@ -218,5 +235,22 @@ object CombatDefenders {
         return (order.indices)
             .map { order[(startIdx + it) % order.size] }
             .filter { it in defenders }
+    }
+
+    /**
+     * Who is next once a defending player's blocks are in. With more than one defending player,
+     * each declares in APNAP order and nobody receives priority until every declaration is made
+     * (CR 802.4), so the baton goes straight to the next defender who still owes one — not on a lap
+     * of the table, where a seat that isn't being attacked would get a window mid-declaration. Once
+     * every defender has declared, the active player gets priority (CR 509.2).
+     *
+     * Every path that finishes a block declaration ends here: the plain one, one that paused for a
+     * block tax, and one made by splitting blockers into piles.
+     */
+    fun handOnAfterBlockDeclaration(state: GameState): GameState {
+        val next = defendingPlayersInApnapOrder(state).firstOrNull { defender ->
+            state.getEntity(defender)?.has<BlockersDeclaredThisCombatComponent>() != true
+        }
+        return state.withPriority(next ?: state.activePlayerId)
     }
 }

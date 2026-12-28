@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.handlers.effects.mana
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.core.ExecutionResult
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.PermanentTappedForManaEvent
@@ -9,24 +11,25 @@ import com.wingedsheep.engine.event.SourceTriggerDoublers
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
-import com.wingedsheep.engine.handlers.PredicateContext
+import com.wingedsheep.engine.mechanics.mana.matchesTap
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.effects.EffectExecutorRegistry
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
+import com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent
 import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.battlefield.chosenColor
 import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.engine.state.components.identity.ControllerComponent
+import com.wingedsheep.engine.state.components.identity.functioningPrintedStatics
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AdditionalManaOnSourceTap
+import com.wingedsheep.sdk.scripting.BonusManaRecipient
 import com.wingedsheep.sdk.scripting.AdditionalManaOnTap
 import com.wingedsheep.sdk.scripting.DampLandManaProduction
 import com.wingedsheep.sdk.scripting.TappedForManaType
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Everything that happens *after* a mana ability's own effect has resolved: the Damping Sphere
@@ -60,7 +63,8 @@ class ManaAbilityResolutionPipeline(
 
     private data class AdditionalManaResult(
         val state: GameState,
-        val events: List<GameEvent>
+        val events: List<GameEvent>,
+        val choices: List<com.wingedsheep.engine.core.AnyColorTapBonus> = emptyList()
     )
 
     /**
@@ -110,11 +114,9 @@ class ManaAbilityResolutionPipeline(
      * (Forbidden Orchard), and finally the any-color tap bonuses (Fertile Ground), which may pause
      * for a color decision.
      *
-     * [manaEvent] describes what the ability itself produced; it gates the `whenProducing` clause
-     * and supplies the color a mirror bonus copies. [producedColors] is every color the whole ability
-     * added — a land adding {G}{U} through two effects reports both, which [manaEvent] (its first
-     * mana-producing part) cannot — and is what the [PermanentTappedForManaEvent] carries (C.A.M.P.). [carriedEvents] is the event list to append to
-     * — the caller has already put [manaEvent] (or its dampened replacement) into it.
+     * [producedColors] and [producedColorless] describe the whole ability, before any tap bonuses.
+     * [manaEvent] alone can report just the first part of a composite like "{T}: Add {G}{U}".
+     * [carriedEvents] already includes [manaEvent] or its dampened replacement.
      */
     fun finishTapBonuses(
         state: GameState,
@@ -124,24 +126,31 @@ class ManaAbilityResolutionPipeline(
         manaEvent: ManaAddedEvent?,
         carriedEvents: List<GameEvent>,
         producedColors: Set<Color> = manaEvent.producedColors(),
+        producedColorless: Boolean = (manaEvent?.colorless ?: 0) > 0,
     ): ExecutionResult {
-        val onTap = resolveAdditionalManaOnTap(state, sourceId, tapperId, carriedEvents)
+        // Permission to tap another player's land doesn't transfer its aura bonuses.
+        val landController = state.projectedState.getController(sourceId) ?: tapperId
+        val onTap = resolveAdditionalManaOnTap(state, sourceId, landController, carriedEvents)
         val onSourceTap = resolveAdditionalManaOnSourceTap(
-            onTap.state, sourceId, tapperId, manaEvent, producedColors, onTap.events
+            onTap.state, sourceId, tapperId, producedColors, producedColorless, onTap.events
         )
         var allManaEvents = onSourceTap.events
 
         // "Whenever you tap a land for mana" triggers (Forbidden Orchard) watch this event; the
         // auto-pay paths emit the same one through `tapForMana`. Only a mana ability with {T} in
         // its cost taps the land for mana — a tapped source is how that shows here, since the
-        // color-choice resume path no longer holds the activation's TappedEvent.
-        if (onSourceTap.state.getEntity(sourceId)?.has<TappedComponent>() == true) {
+        // color-choice resume path no longer holds the activation's TappedEvent. One that its own
+        // ability sacrificed (Gemstone Mine's last counter) left the battlefield tapped.
+        val source = onSourceTap.state.getEntity(sourceId)
+        if (source?.has<TappedComponent>() == true ||
+            source?.get<LastKnownPermanentComponent>()?.snapshot?.wasTapped == true
+        ) {
             permanentTappedForManaEvent(onSourceTap.state, sourceId, tapperId, producedColors)
                 ?.let { allManaEvents = allManaEvents + it }
         }
 
-        val anyColorBonuses = tappedForManaBonusResolver.collect(onSourceTap.state, sourceId, tapperId)
-        return tappedForManaBonusResolver.drive(onSourceTap.state, anyColorBonuses, allManaEvents)
+        val anyColorBonuses = tappedForManaBonusResolver.collect(onSourceTap.state, sourceId, landController)
+        return tappedForManaBonusResolver.drive(onSourceTap.state, onSourceTap.choices + anyColorBonuses, allManaEvents)
     }
 
     /**
@@ -152,7 +161,7 @@ class ManaAbilityResolutionPipeline(
     private fun resolveAdditionalManaOnTap(
         state: GameState,
         sourceId: EntityId,
-        controllerId: EntityId,
+        landController: EntityId,
         existingEvents: List<GameEvent>
     ): AdditionalManaResult {
         var currentState = state
@@ -165,15 +174,11 @@ class ManaAbilityResolutionPipeline(
             if (attachedTo?.targetId != sourceId) continue
 
             val card = container.get<CardComponent>() ?: continue
-            val cardDef = cardRegistry.getCard(card.cardDefinitionId) ?: continue
+            val cardDef = currentState.functioningCardDefinition(entityId, cardRegistry) ?: continue
 
             // Check each static ability for AdditionalManaOnTap
-            for (staticAbility in cardDef.script.staticAbilities) {
+            for (staticAbility in cardDef.script.staticAbilities.withTextChangesOf(currentState, entityId)) {
                 val additionalMana = staticAbility as? AdditionalManaOnTap ?: continue
-
-                // The controller of the enchanted land gets the mana
-                val landController = currentState.getEntity(sourceId)
-                    ?.get<ControllerComponent>()?.playerId ?: controllerId
 
                 val context = EffectContext(
                     sourceId = entityId,
@@ -187,13 +192,12 @@ class ManaAbilityResolutionPipeline(
 
                 // Resolve the color: if the ability specifies null, read the aura's chosen color.
                 // If no color is chosen (e.g., somehow on battlefield without a choice), skip.
-                val manaColor = additionalMana.color
-                    ?: container.chosenColor()
-                    ?: continue
+                val printedColor = additionalMana.color ?: container.chosenColor() ?: continue
 
                 // Triggered mana ability — apply AdditionalSourceTriggers doublers
                 // (e.g., Twinflame Travelers) so the bonus fires N+1 times.
-                val auraController = container.get<ControllerComponent>()?.playerId ?: landController
+                val auraController = currentState.projectedState.getController(entityId) ?: landController
+                val manaColor = currentState.projectedState.coloredManaReplacement(auraController) ?: printedColor
                 val extraFirings = countAdditionalSourceTriggerDoublers(currentState, entityId, auraController)
                 val firings = 1 + extraFirings
                 // The aura is the source of this mana (CR 106.3), so a snow aura's bonus is snow
@@ -227,7 +231,7 @@ class ManaAbilityResolutionPipeline(
     /**
      * After a permanent's mana ability resolves, check for [AdditionalManaOnSourceTap]
      * statics anywhere on the battlefield whose `sourceFilter` matches the tapped source.
-     * Each match adds bonus mana to the tapping player's pool.
+     * Each match adds bonus mana to the pool of its [AdditionalManaOnSourceTap.recipient].
      *
      * Filter matching uses projected state so animated creature-lands and typeshifted
      * lands count under their projected types (Rule 613.1). The static-ability source's
@@ -240,25 +244,14 @@ class ManaAbilityResolutionPipeline(
         state: GameState,
         sourceId: EntityId,
         tappingPlayerId: EntityId,
-        manaEvent: ManaAddedEvent?,
         producedColors: Set<Color>,
+        producedColorless: Boolean,
         existingEvents: List<GameEvent>
     ): AdditionalManaResult {
         state.getEntity(sourceId) ?: return AdditionalManaResult(state, existingEvents)
 
-        // The mirror-color form (color = null) needs the actual produced color from manaEvent.
-        // The fixed-color form does not.
-        val producedColor: Color? = manaEvent?.let {
-            when {
-                it.white > 0 -> Color.WHITE
-                it.blue > 0 -> Color.BLUE
-                it.black > 0 -> Color.BLACK
-                it.red > 0 -> Color.RED
-                it.green > 0 -> Color.GREEN
-                else -> null
-            }
-        }
-        val producedColorless = manaEvent != null && producedColor == null && manaEvent.colorless > 0
+        val producedColor = producedColors.firstOrNull()
+        val choices = mutableListOf<com.wingedsheep.engine.core.AnyColorTapBonus>()
 
         var currentState = state
         val events = existingEvents.toMutableList()
@@ -267,12 +260,11 @@ class ManaAbilityResolutionPipeline(
         // what lets a *spell* create one of these at all — High Tide has no permanent to print it
         // on and grants it to its controller for the turn.
         val holders: List<Pair<EntityId, AdditionalManaOnSourceTap>> =
-            currentState.getBattlefield().flatMap { entityId ->
-                val cardDef = currentState.faceUpCardDefinition(entityId, cardRegistry)
-                cardDef?.script?.staticAbilities.orEmpty()
+            currentState.abilitySources().flatMap { entityId ->
+                currentState.functioningPrintedStatics(entityId, cardRegistry)
                     .filterIsInstance<AdditionalManaOnSourceTap>()
                     .map { entityId to it }
-            } + currentState.grantedStaticAbilities.mapNotNull { granted ->
+            } + currentState.projectedState.liveStaticGrants.mapNotNull { granted ->
                 (granted.ability as? AdditionalManaOnSourceTap)?.let { granted.entityId to it }
             }
 
@@ -297,18 +289,23 @@ class ManaAbilityResolutionPipeline(
                     ?: entityId.takeIf { currentState.turnOrder.contains(it) }
                     ?: continue
 
-                // Filter is evaluated from the static-ability controller's perspective so
-                // `youControl` on the source filter means "controlled by you, the static
-                // controller" — see AdditionalManaOnSourceTap kdoc.
-                val filterContext = PredicateContext(controllerId = staticController, sourceId = entityId)
-                if (!predicateEvaluator.matches(
-                        currentState, currentState.projectedState, sourceId, onSourceTap.sourceFilter, filterContext
+                if (!onSourceTap.matchesTap(
+                        currentState, sourceId, tappingPlayerId, entityId, staticController, predicateEvaluator
                     )) continue
 
+                // The land may be gone: a mana ability can sacrifice its own source.
+                val recipientId = when (onSourceTap.recipient) {
+                    BonusManaRecipient.TAPPING_PLAYER -> tappingPlayerId
+                    BonusManaRecipient.PERMANENT_CONTROLLER ->
+                        currentState.projectedState.getController(sourceId)
+                            ?: currentState.getEntity(sourceId)?.get<LastKnownPermanentComponent>()?.snapshot?.controllerId
+                            ?: tappingPlayerId
+                }
                 val effectContext = EffectContext(
                     programOrigin = com.wingedsheep.engine.handlers.effects.composite.EffectProgramInterpreter
                         .startedBy(ManaAbilityResolutionPipeline::class),
                     sourceId = entityId,
+                    triggeringEntityId = sourceId,
                     controllerId = tappingPlayerId,
                     targets = emptyList(),
                     xValue = null
@@ -316,9 +313,21 @@ class ManaAbilityResolutionPipeline(
                 val bonusAmount = dynamicAmountEvaluator.evaluate(currentState, onSourceTap.amount, effectContext)
                 if (bonusAmount <= 0) continue
 
-                // Resolve the bonus color: explicit color wins; null means mirror the produced color.
-                val bonusColor: Color? = onSourceTap.color ?: chosenColor ?: producedColor
-                val bonusColorless = onSourceTap.color == null && bonusColor == null && producedColorless
+                if (onSourceTap.anyColor) {
+                    repeat(1 + countAdditionalSourceTriggerDoublers(currentState, entityId, staticController)) {
+                        choices += com.wingedsheep.engine.core.AnyColorTapBonus(entityId, recipientId, bonusAmount)
+                    }
+                    continue
+                }
+
+                // A fixed or gated bonus has no choice. A mirror chooses separately for each firing.
+                val colorlessOnly = onSourceTap.whenProducing == TappedForManaType.COLORLESS
+                val original = onSourceTap.color ?: chosenColor ?: if (colorlessOnly) null else producedColor
+                val bonusColor = original?.let { currentState.projectedState.coloredManaReplacement(staticController) ?: it }
+                val bonusColorless = bonusColor == null && producedColorless
+                val copyColorless = producedColorless && onSourceTap.whenProducing == TappedForManaType.ANY
+                val mirrorChoice = onSourceTap.color == null && chosenColor == null && !colorlessOnly &&
+                    (producedColors.size > 1 || (copyColorless && producedColor != null))
                 if (bonusColor == null && !bonusColorless) continue
 
                 // Triggered mana abilities bypass the stack but are still triggered
@@ -329,24 +338,41 @@ class ManaAbilityResolutionPipeline(
                 // This static's permanent is the mana's source (CR 106.3): snow if it is snow.
                 val snowSource = ManaProvenanceTracker.isSnowSource(currentState, entityId)
                 repeat(firings) {
-                    currentState = currentState.updateEntity(tappingPlayerId) { c ->
-                        val pool = c.get<ManaPoolComponent>() ?: ManaPoolComponent()
-                        val newPool = if (bonusColor != null) pool.add(bonusColor, bonusAmount)
-                                      else pool.addColorless(bonusAmount)
-                        c.with(if (snowSource) newPool.markSnow(bonusColor, bonusAmount) else newPool)
+                    if (onSourceTap.optional && bonusColor != null) {
+                        choices += com.wingedsheep.engine.core.AnyColorTapBonus(
+                            entityId, recipientId, bonusAmount,
+                            fixedColor = bonusColor, restriction = onSourceTap.restriction
+                        )
+                        return@repeat
                     }
+                    if (mirrorChoice) {
+                        // Each additional mana can independently mirror any produced type.
+                        val types = if (copyColorless) producedColors.toList() + listOf(null) else producedColors.toList()
+                        repeat(bonusAmount) {
+                            choices += com.wingedsheep.engine.core.AnyColorTapBonus(
+                                entityId, recipientId, 1, producedTypes = types
+                            )
+                        }
+                    } else {
+                        currentState = currentState.updateEntity(recipientId) { c ->
+                            val pool = c.get<ManaPoolComponent>() ?: ManaPoolComponent()
+                            val newPool = if (bonusColor != null) pool.add(bonusColor, bonusAmount)
+                                          else pool.addColorless(bonusAmount)
+                            c.with(if (snowSource) newPool.markSnow(bonusColor, bonusAmount) else newPool)
+                        }
 
-                    events.add(ManaAddedEvent(
-                        playerId = tappingPlayerId,
-                        sourceId = entityId,
-                        sourceName = card?.name ?: "",
-                        white = if (bonusColor == Color.WHITE) bonusAmount else 0,
-                        blue = if (bonusColor == Color.BLUE) bonusAmount else 0,
-                        black = if (bonusColor == Color.BLACK) bonusAmount else 0,
-                        red = if (bonusColor == Color.RED) bonusAmount else 0,
-                        green = if (bonusColor == Color.GREEN) bonusAmount else 0,
-                        colorless = if (bonusColorless) bonusAmount else 0
-                    ))
+                        events.add(ManaAddedEvent(
+                            playerId = recipientId,
+                            sourceId = entityId,
+                            sourceName = card?.name ?: "",
+                            white = if (bonusColor == Color.WHITE) bonusAmount else 0,
+                            blue = if (bonusColor == Color.BLUE) bonusAmount else 0,
+                            black = if (bonusColor == Color.BLACK) bonusAmount else 0,
+                            red = if (bonusColor == Color.RED) bonusAmount else 0,
+                            green = if (bonusColor == Color.GREEN) bonusAmount else 0,
+                            colorless = if (bonusColorless) bonusAmount else 0
+                        ))
+                    }
 
                     // Inline non-mana rider (Overabundance: "deals 1 damage to the player").
                     // Resolved with controllerId = the tapping player, sourceId = this static's
@@ -354,7 +380,9 @@ class ManaAbilityResolutionPipeline(
                     // enchantment. Riders here must not require player input (no stack).
                     val rider = onSourceTap.rider
                     if (rider != null) {
-                        val riderResult = effectExecutorRegistry.execute(currentState, rider, effectContext)
+                        val riderResult = effectExecutorRegistry.execute(
+                            currentState, rider, effectContext
+                        )
                         currentState = riderResult.state
                         events.addAll(riderResult.events)
                     }
@@ -362,7 +390,7 @@ class ManaAbilityResolutionPipeline(
             }
         }
 
-        return AdditionalManaResult(currentState, events)
+        return AdditionalManaResult(currentState, events, choices)
     }
 
     /**
@@ -403,16 +431,9 @@ class ManaAbilityResolutionPipeline(
     /**
      * Check if any permanent on the battlefield has DampLandManaProduction static ability.
      */
-    private fun hasDampLandManaProduction(state: GameState): Boolean {
-        for (playerId in state.turnOrder) {
-            for (entityId in state.getBattlefield(playerId)) {
-                val cardDef = state.getEntity(entityId)?.faceUpCardDefinition(cardRegistry) ?: continue
-                if (cardDef.script.staticAbilities.any { it is DampLandManaProduction }) {
-                    return true
-                }
-            }
-        }
-        return false
+    private fun hasDampLandManaProduction(state: GameState): Boolean = state.getBattlefield().any { entityId ->
+        state.functioningCardDefinition(entityId, cardRegistry)?.script?.staticAbilities.orEmpty()
+            .any { it is DampLandManaProduction }
     }
 }
 
@@ -428,11 +449,15 @@ private fun ManaAddedEvent?.producedColors(): Set<Color> {
     }
 }
 
-/**
- * The colors [playerId]'s pool gained between [before] and [after] — every color a mana ability's
- * resolution added, however many effects it took (restricted mana included). Empty when only
- * colorless was added.
- */
+/** Whether the activation added any colorless mana, including restricted units. */
+internal fun manaColorlessAdded(before: GameState, after: GameState, playerId: EntityId): Boolean {
+    fun total(state: GameState): Int {
+        val pool = state.getEntity(playerId)?.get<ManaPoolComponent>() ?: return 0
+        return pool.colorless + pool.restrictedMana.count { it.color == null }
+    }
+    return total(after) > total(before)
+}
+
 /**
  * How much mana [playerId]'s pool gained between [before] and [after] — "the amount of mana this
  * creature produced" for [com.wingedsheep.engine.core.ManaAbilityResolvedEvent]. Read before
@@ -444,6 +469,7 @@ fun manaAmountAdded(before: GameState, after: GameState, playerId: EntityId): In
     return (new.total - old.total).coerceAtLeast(0)
 }
 
+/** Every color the whole ability produced, including restricted units. */
 fun manaColorsAdded(before: GameState, after: GameState, playerId: EntityId): Set<Color> {
     val old = before.getEntity(playerId)?.get<ManaPoolComponent>() ?: ManaPoolComponent()
     val new = after.getEntity(playerId)?.get<ManaPoolComponent>() ?: ManaPoolComponent()

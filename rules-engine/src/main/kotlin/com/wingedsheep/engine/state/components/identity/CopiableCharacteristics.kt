@@ -26,7 +26,8 @@ fun ComponentContainer.copiableCardComponent(): CardComponent? {
         val specified = modeComponent?.characteristics
         val typeLine = TypeLine(
             // Printed order: "Artifact Creature".
-            cardTypes = specified?.addedCardTypes.orEmpty().filterNotTo(linkedSetOf()) { it == CardType.CREATURE } + CardType.CREATURE,
+            cardTypes = specified?.faceDownCardTypes
+                ?: (specified?.addedCardTypes.orEmpty().filterNotTo(linkedSetOf()) { it == CardType.CREATURE } + CardType.CREATURE),
             subtypes = specified?.creatureSubtypes.orEmpty() + specified?.addedSubtypes.orEmpty(),
         )
         return CardComponent(
@@ -34,8 +35,8 @@ fun ComponentContainer.copiableCardComponent(): CardComponent? {
             name = "",
             manaCost = ManaCost.ZERO,
             typeLine = typeLine,
-            baseStats = CreatureStats(specified?.power ?: 2, specified?.toughness ?: 2),
-            colors = specified?.addedColors.orEmpty(),
+            baseStats = if (typeLine.isCreature) CreatureStats(specified?.power ?: 2, specified?.toughness ?: 2) else null,
+            colors = specified?.overrideColors.orEmpty() + specified?.addedColors.orEmpty(),
             baseKeywords = if (ward == null) emptySet() else setOf(Keyword.WARD),
             copyWardCosts = listOfNotNull(ward),
             ownerId = card.ownerId,
@@ -78,8 +79,10 @@ fun ComponentContainer.copiableNumericKeywords(registry: CardRegistry? = null): 
                 addAll(upright.copyNumericKeywords)
             } else {
                 get<ToxicComponent>()?.let { add(KeywordAbility.Numeric(Keyword.TOXIC, it.amount)) }
-                get<NumericKeywordValuesComponent>()?.values?.forEach { (keyword, n) ->
-                    add(KeywordAbility.Numeric(keyword, n))
+                val numeric = get<NumericKeywordValuesComponent>()
+                numeric?.values?.forEach { (keyword, n) -> add(KeywordAbility.Numeric(keyword, n)) }
+                numeric?.dynamic?.forEach { (keyword, amounts) ->
+                    amounts.forEach { add(KeywordAbility.Numeric(keyword, 0, amount = it)) }
                 }
             }
         }
@@ -101,7 +104,7 @@ fun EntitySnapshot.copiableContainer(): ComponentContainer? {
 fun captureCopiableSnapshot(
     state: com.wingedsheep.engine.state.GameState,
     entityId: com.wingedsheep.sdk.model.EntityId,
-    registry: CardRegistry,
+    registry: CardRegistry? = null,
 ): EntitySnapshot? {
     val container = state.getEntity(entityId) ?: return null
     val card = container.copiableCardComponent() ?: return null

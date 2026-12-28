@@ -1,13 +1,16 @@
 package com.wingedsheep.engine.event
 
 import com.wingedsheep.sdk.scripting.AbilityTriggerCause
+import com.wingedsheep.engine.mechanics.targeting.ControllingOpponentTargets
 import com.wingedsheep.engine.mechanics.targeting.withTargetConstraints
+import com.wingedsheep.engine.mechanics.targeting.withSetRestrictions
 import com.wingedsheep.engine.mechanics.targeting.withTotalCap
 import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.handlers.DependentTargetSelection
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.DecisionHandler
 import com.wingedsheep.engine.handlers.TargetFinder
+import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils
 import com.wingedsheep.engine.mechanics.modal.ChosenModeMemory
 import com.wingedsheep.engine.mechanics.stack.StackResolver
 import com.wingedsheep.engine.state.GameState
@@ -246,11 +249,14 @@ class TriggerProcessor(
         // enforces. CR 603.3d (applying 601.2c): X / target counts on triggered abilities are locked when
         // the ability triggers. TargetObject and AnyTarget carry dynamicMaxCount.
         val allRequirements = ability.allTargetRequirements.map { snapshotDynamicCount(state, trigger, it) }
+            .map { req -> trigger.opponentTargetChooserId?.let { ControllingOpponentTargets.bind(req, it) } ?: req }
 
         val sequential = DependentTargetSelection.isRequired(allRequirements)
         val targetingContext = com.wingedsheep.engine.handlers.PredicateContext(
             controllerId = trigger.controllerId,
             sourceId = trigger.sourceId,
+            objectReferences = trigger.objectReferences,
+            lastKnownSourceSnapshot = trigger.lastKnownSourceSnapshot,
             triggeringEntityId = trigger.triggerContext.triggeringEntityId,
             triggeringPlayerId = trigger.triggerContext.triggeringPlayerId,
             // The trigger's event numbers, for a dynamic target cap like "mana value X or less,
@@ -284,7 +290,9 @@ class TriggerProcessor(
                 // resolve at legality time — Fear of Burning Alive's delirium payoff.
                 pipelineContext = targetingContext,
             )
-            allLegalTargets[index] = com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality.eligible(state, legalTargets, req)
+            allLegalTargets[index] =
+                if (ControllingOpponentTargets.nobodyCanChoose(state, req, trigger.controllerId, legalTargets)) emptyList()
+                else com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality.eligible(state, legalTargets, req)
         }
 
         // If no legal targets exist for any required requirement, the ability is not put on the stack
@@ -335,7 +343,10 @@ class TriggerProcessor(
         if (allRequirements.size == 1 && allRequirements[0].chooser == TargetChooser.Random) {
             val legalTargets = allLegalTargets[0].orEmpty()
             val (pick, advanced) = state.nextRandom { nextInt(legalTargets.size) }
-            return putTriggerOnStack(advanced, trigger, listOf(createChosenTarget(advanced, legalTargets[pick])))
+            val placed = putTriggerOnStack(advanced, trigger, listOf(createChosenTarget(advanced, legalTargets[pick])))
+            return placed.copy(events = listOf(com.wingedsheep.engine.core.PlayerActionTakenEvent(
+                trigger.controllerId, "Selected a target at random", randomChoice = true
+            )) + placed.events)
         }
 
         // Auto-select player targets when there's exactly one legal target and requirement is for exactly one target.
@@ -356,7 +367,7 @@ class TriggerProcessor(
         // decision below before raising it. Deliberately after the fizzle loop and the auto-select
         // shortcut, so a trigger with no legal target or exactly one never bothers anybody with the
         // question — the same order the activated-ability path takes.
-        pinOpponentTargetChooserOrPause(state, trigger, allRequirements, targetRequirement)
+        pinOpponentTargetChooserOrPause(state, trigger, allRequirements, allLegalTargets, targetRequirement)
             ?.let { return it }
 
         val chooserId = resolveTargetChooser(state, trigger, allRequirements)
@@ -385,7 +396,7 @@ class TriggerProcessor(
             }
             TargetRequirementInfo(
                 index = index,
-                description = req.description,
+                description = ControllingOpponentTargets.describeTo(req, chooserId),
                 mustDifferFromEarlier = req is com.wingedsheep.sdk.scripting.targets.TargetOther,
                 // A dependent slot is optional only if every slot after it is (DependentTargetSelection).
                 minTargets = when {
@@ -397,14 +408,10 @@ class TriggerProcessor(
                 selectionGroups = (req as? com.wingedsheep.sdk.scripting.targets.TargetObject)?.sameNumericProperty?.let {
                     com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality.groups(state, allLegalTargets[index].orEmpty(), it)
                 },
-                sameOwner = (req as? com.wingedsheep.sdk.scripting.targets.TargetObject)?.sameOwner == true,
-                differentNames = (req as? com.wingedsheep.sdk.scripting.targets.TargetObject)?.differentNames == true,
-                differentControllers =
-                    (req as? com.wingedsheep.sdk.scripting.targets.TargetObject)?.differentControllers == true
-            ).withTargetConstraints(state, req, allLegalTargets[index].orEmpty())
-                .withTotalCap(state, req, allLegalTargets[index].orEmpty(), amountEvaluator) {
-                    triggerTargetContext(trigger)
-                }
+                sameOwner = (req as? com.wingedsheep.sdk.scripting.targets.TargetObject)?.sameOwner == true
+            ).withSetRestrictions(state, req, allLegalTargets[index].orEmpty(), amountEvaluator) {
+                triggerTargetContext(trigger)
+            }
         }
 
         // Create the target selection decision. The hint banner tells the player *what*
@@ -457,7 +464,10 @@ class TriggerProcessor(
                 sequentialTargets = if (sequential) emptyList() else null,
                 carriedPipeline = trigger.carriedPipeline,
                 interveningIf = ability.interveningIf,
-                isBackup = ability.isBackup
+                isBackup = ability.isBackup,
+                sagaChapterInfo = trigger.sagaChapterInfo,
+                granterId = trigger.granterId,
+                sourceFaceChanges = sourceFaceChanges(state, trigger)
             ),
         )
 
@@ -497,13 +507,7 @@ class TriggerProcessor(
             description = ability.description,
             abilityIdentity = state.triggerIdentityFromCurrentCardDefinition(trigger.sourceId, ability.id),
             granterId = trigger.granterId,
-            // CR 701.28f — freeze the source's face-change clock as the trigger goes on the stack,
-            // so an instruction inside it to transform that same permanent is ignored if the
-            // permanent turns over first (a second trigger of a countdown card such as
-            // Soulcipher Board must not flip it straight back).
-            sourceFaceChanges = state.getEntity(trigger.sourceId)
-                ?.get<com.wingedsheep.engine.state.components.identity.DoubleFacedComponent>()
-                ?.faceChanges,
+            sourceFaceChanges = sourceFaceChanges(state, trigger),
             descriptionOverride = ability.descriptionOverride,
             triggerContext = trigger.triggerContext,
             xValue = trigger.triggerContext.xValue ?: computeXForDisplay(state, trigger),
@@ -935,7 +939,13 @@ class TriggerProcessor(
             targetRequirements = flatRequirements,
             triggerCause = triggerCause
         )
-        return if (dilemmaEvents.isEmpty()) placed else placed.copy(events = dilemmaEvents + placed.events)
+        // A random mode is chosen before targets. Report it once, even when target selection paused.
+        val choiceEvents = if (randomMode) listOf(
+            com.wingedsheep.engine.core.PlayerActionTakenEvent(
+                ability.controllerId, "Chose a mode at random", randomChoice = true
+            )
+        ) else dilemmaEvents
+        return if (choiceEvents.isEmpty()) placed else placed.copy(events = choiceEvents + placed.events)
     }
 
     /** The context a mode's target-time amounts read: the ability going on the stack. */
@@ -1004,28 +1014,6 @@ class TriggerProcessor(
     }
 
     /**
-     * What caused [trigger] to trigger, stamped as `triggerCause` on the emitted
-     * `AbilityTriggeredEvent` for the CR 603.3b meta-triggers that key on it:
-     *  - [AbilityTriggerCause.ATTACK] — a creature's own "whenever this creature attacks" ability, a
-     *    SELF-bound per-attacker [com.wingedsheep.sdk.scripting.EventPattern.AttackEvent]
-     *    (Firebender Ascension). Other in-combat triggers (deals damage, dies, …) carry no cause, and
-     *    an anthem-style ANY-bound "whenever a creature you control attacks" ability lives on a
-     *    different permanent than "that [attacking] creature", so it is excluded too.
-     *  - [AbilityTriggerCause.PERMANENT_ENTERING] — a trigger an entry caused ([PendingTrigger.isEntryCaused],
-     *    the same classification Torpor Orb's suppression uses — Strict Proctor). Wherever its source is: the
-     *    current Oracle text counts a graveyard card's landfall ability too.
-     *  - [AbilityTriggerCause.FINAL_SAGA_CHAPTER] — a Saga's final chapter ability (CR 714.2e,
-     *    Historian's Boon), read off the [SagaChapterInfo] chapter detection stamped on it.
-     */
-    private fun triggerCauseOf(trigger: PendingTrigger): AbilityTriggerCause? = when {
-        trigger.sagaChapterInfo?.isFinalChapter == true -> AbilityTriggerCause.FINAL_SAGA_CHAPTER
-        trigger.ability.trigger is com.wingedsheep.sdk.scripting.EventPattern.AttackEvent &&
-            trigger.ability.binding == com.wingedsheep.sdk.scripting.TriggerBinding.SELF -> AbilityTriggerCause.ATTACK
-        trigger.isEntryCaused() -> AbilityTriggerCause.PERMANENT_ENTERING
-        else -> null
-    }
-
-    /**
      * Create a ChosenTarget from an EntityId based on what the entity is in the game state.
      *
      * @param state The current game state
@@ -1074,6 +1062,17 @@ class TriggerProcessor(
         // Fallback to permanent (shouldn't happen if the target is valid)
         return com.wingedsheep.engine.state.components.stack.ChosenTarget.Permanent(targetId)
     }
+
+    /**
+     * CR 701.27g — freeze the source's face-change clock as the trigger goes on the stack, so an
+     * instruction inside it to transform that same permanent is ignored if the permanent turns
+     * over first (a second trigger of a countdown card such as Soulcipher Board must not flip it
+     * straight back).
+     */
+    private fun sourceFaceChanges(state: GameState, trigger: PendingTrigger): Int? =
+        state.getEntity(trigger.sourceId)
+            ?.get<com.wingedsheep.engine.state.components.identity.DoubleFacedComponent>()
+            ?.faceChanges
 
     /**
      * Compute the X value for display on the stack for triggered abilities that use a variable
@@ -1156,7 +1155,8 @@ class TriggerProcessor(
      * Returns null when there is nothing to settle — no requirement carries
      * [TargetChooser.Opponent], the decider is already pinned, or the controller has no opponents
      * left (in which case [resolveTargetChooser] falls back to the controller, since a target was
-     * already found legal and somebody has to pick it).
+     * already found legal and somebody has to pick it). For a target the chooser must control
+     * ([TargetChooser.ControllingOpponent]), only opponents controlling a legal one are in the running.
      *
      * Otherwise it re-enters [processTargetedTrigger] with the decider pinned onto the trigger.
      * With exactly one opponent that is immediate; with two or more, *which* opponent decides is
@@ -1173,12 +1173,17 @@ class TriggerProcessor(
         state: GameState,
         trigger: PendingTrigger,
         allRequirements: List<TargetRequirement>,
+        allLegalTargets: Map<Int, List<EntityId>>,
         targetRequirement: TargetRequirement
     ): ExecutionResult? {
         if (trigger.opponentTargetChooserId != null) return null
-        if (allRequirements.none { it.chooser == TargetChooser.Opponent }) return null
+        if (allRequirements.none(ControllingOpponentTargets::isOpponentChosen)) return null
 
-        val opponentIds = state.getOpponents(trigger.controllerId).filter { state.hasEntity(it) }
+        val opponentIds = allRequirements.foldIndexed(
+            state.getOpponents(trigger.controllerId).filter { state.hasEntity(it) }
+        ) { index, opponents, req ->
+            ControllingOpponentTargets.deciders(state, req, opponents, allLegalTargets[index].orEmpty())
+        }
         if (opponentIds.isEmpty()) return null
 
         if (opponentIds.size == 1) {
@@ -1229,15 +1234,26 @@ class TriggerProcessor(
             TargetChooser.Controller, TargetChooser.Random -> controller
             // "… of an opponent's choice" (Mausoleum Turnkey). Pinned before the decision is
             // raised; see the note above for why it cannot be computed from the trigger alone.
-            TargetChooser.Opponent -> trigger.opponentTargetChooserId ?: controller
+            TargetChooser.Opponent, TargetChooser.ControllingOpponent,
+            TargetChooser.OpponentControllingFirstTarget -> trigger.opponentTargetChooserId ?: controller
             TargetChooser.TriggeringPlayer ->
                 trigger.triggerContext.triggeringPlayerId
                     ?: trigger.triggerContext.triggeringEntityId
                     ?: controller
+            TargetChooser.DefendingPlayer ->
+                TargetResolutionUtils.defendingPlayerOfTriggerOrSource(
+                    state, trigger.triggerContext.triggeringEntityId, trigger.sourceId
+                ) ?: controller
             TargetChooser.ControllerOfTriggeringEntity ->
-                trigger.triggerContext.triggeringEntityId
-                    ?.let { state.projectedState.getController(it) }
-                    ?: controller
+                // One that is already gone (0 toughness, the legend rule) is asked for by its
+                // last-known controller (CR 608.2h).
+                trigger.triggerContext.triggeringEntityId?.let { id ->
+                    state.projectedState.getController(id)
+                        ?: trigger.triggerContext.triggeringLastKnownSnapshot?.takeIf { it.entityId == id }?.controllerId
+                        ?: state.getEntity(id)
+                            ?.get<com.wingedsheep.engine.state.components.battlefield.LastKnownPermanentComponent>()
+                            ?.snapshot?.controllerId
+                } ?: controller
         }
     }
 
@@ -1358,6 +1374,7 @@ class TriggerProcessor(
             // cards looked at while scrying" (ContextPropertyKey.TRIGGER_SCRY_COUNT).
             // Without this the cap resolves to 0 and the player can pick no targets.
             triggerContext = trigger.triggerContext,
+            sacrificedPermanents = trigger.triggerContext.sacrificedPermanents,
             // A reflexive trigger's dynamic cap may read what its action half stashed
             // (e.g. `VariableReference("discarded_count")`, Amass's army reference), and a
             // batch trigger's cap may count what it captured (The Wise Mothman's "up to X
@@ -1378,6 +1395,7 @@ class TriggerProcessor(
         triggeringPlayerId = trigger.triggerContext.triggeringPlayerId,
         xValue = trigger.triggerContext.xValue,
         triggerContext = trigger.triggerContext,
+        sacrificedPermanents = trigger.triggerContext.sacrificedPermanents,
         pipeline = targetingPipeline(trigger),
     )
 
@@ -1536,4 +1554,29 @@ class TriggerProcessor(
             else -> false
         }
     }
+}
+
+/**
+ * What caused [trigger] to trigger, stamped as `triggerCause` on the emitted
+ * `AbilityTriggeredEvent` for the CR 603.3b meta-triggers that key on it:
+ *  - [AbilityTriggerCause.ATTACK] — a creature's own "whenever this creature attacks" ability, a
+ *    SELF-bound per-attacker [com.wingedsheep.sdk.scripting.EventPattern.AttackEvent]
+ *    (Firebender Ascension). Other in-combat triggers (deals damage, dies, …) carry no cause, and
+ *    an anthem-style ANY-bound "whenever a creature you control attacks" ability lives on a
+ *    different permanent than "that [attacking] creature", so it is excluded too.
+ *  - [AbilityTriggerCause.PERMANENT_ENTERING] — a trigger an entry caused ([PendingTrigger.isEntryCaused],
+ *    the same classification Torpor Orb's suppression uses — Strict Proctor). Wherever its source is: the
+ *    current Oracle text counts a graveyard card's landfall ability too.
+ *  - [AbilityTriggerCause.FINAL_SAGA_CHAPTER] — a Saga's final chapter ability (CR 714.2e,
+ *    Historian's Boon), read off the [SagaChapterInfo] chapter detection stamped on it.
+ */
+internal fun triggerCauseOf(trigger: PendingTrigger): AbilityTriggerCause? = when {
+    trigger.sagaChapterInfo?.isFinalChapter == true -> AbilityTriggerCause.FINAL_SAGA_CHAPTER
+    trigger.ability.trigger is com.wingedsheep.sdk.scripting.EventPattern.AttackEvent &&
+        trigger.ability.binding == com.wingedsheep.sdk.scripting.TriggerBinding.SELF -> AbilityTriggerCause.ATTACK
+    trigger.ability.trigger is com.wingedsheep.sdk.scripting.EventPattern.CreatureTurnedFaceUpEvent ||
+        trigger.ability.trigger == com.wingedsheep.sdk.scripting.EventPattern.TurnFaceUpEvent ->
+        AbilityTriggerCause.TURNED_FACE_UP
+    trigger.isEntryCaused() -> AbilityTriggerCause.PERMANENT_ENTERING
+    else -> null
 }

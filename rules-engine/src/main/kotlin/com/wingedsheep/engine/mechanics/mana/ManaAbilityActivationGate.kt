@@ -52,17 +52,18 @@ internal class ManaAbilityActivationGate(
 
     /** Per-source lock/tax verdicts, filled only once [restricted] is true. */
     private val verdicts = ConcurrentHashMap<EntityId, Boolean>()
+    private val tapVerdicts = ConcurrentHashMap<EntityId, Boolean>()
 
     /** Whether this gate answers for [state] (by identity — states are immutable) and [playerId]. */
     fun isFor(state: GameState, playerId: EntityId): Boolean = this.state === state && this.playerId == playerId
 
     /** True when [playerId] may activate [sourceId]'s mana abilities at their printed cost. */
-    fun allows(sourceId: EntityId): Boolean {
+    fun allows(sourceId: EntityId, hasTapSymbol: Boolean = false): Boolean {
         if (!state.manaAbilitySourceAllowed(playerId, sourceId, predicateEvaluator)) return false
         if (!restricted) return true
-        return verdicts.getOrPut(sourceId) {
+        return (if (hasTapSymbol) tapVerdicts else verdicts).getOrPut(sourceId) {
             val utils = permissions()
-            !utils.isActivationForbidden(state, sourceId, playerId, abilityIsManaAbility = true) &&
+            !utils.isActivationForbidden(state, sourceId, playerId, abilityIsManaAbility = true, hasTapSymbol = hasTapSymbol) &&
                 !utils.taxesManaAbilities(state, sourceId, playerId)
         }
     }
@@ -94,12 +95,12 @@ internal class ManaAbilityActivationGate(
         ): Boolean {
             fun unwrapped(ability: StaticAbility): Boolean =
                 if (ability is ConditionalStaticAbility) unwrapped(ability.ability) else matches(ability)
-            for (permanentId in state.getBattlefield()) {
+            for (permanentId in state.projectedState.staticAbilityHolders(state, cardRegistry)) {
                 val card = state.getEntity(permanentId)?.get<CardComponent>() ?: continue
                 val def = cardRegistry.getCard(card.cardDefinitionId) ?: continue
                 if (def.liveStaticAbilities(state, permanentId).any(::unwrapped)) return true
             }
-            return state.grantedStaticAbilities.any { unwrapped(it.ability) }
+            return state.projectedState.liveStaticGrants.any { unwrapped(it.ability) }
         }
 
         private fun restrictsManaAbilities(ability: StaticAbility): Boolean = when (ability) {
@@ -110,6 +111,7 @@ internal class ManaAbilityActivationGate(
         }
 
         private fun changesManaAbilityCosts(ability: StaticAbility): Boolean = when (ability) {
+            is com.wingedsheep.sdk.scripting.SacrificePerManaSymbol -> true
             is IncreaseActivatedAbilityCost -> taxesManaAbilities(ability)
             is ReduceActivatedAbilityCost -> !ability.excludeManaAbilities
             else -> false

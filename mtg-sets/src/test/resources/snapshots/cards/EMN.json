@@ -1781,7 +1781,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -3032,7 +3040,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "instant|sorcery"
@@ -4898,11 +4906,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -4910,32 +4919,6 @@
                         "baseFilter": "creature ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Faith Unbroken:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ],
@@ -5436,7 +5419,7 @@
                     "amount": 2
                 },
                 "right": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "name:Galvanic Bombardment"
@@ -5957,7 +5940,8 @@
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "gainsAbility": false
                 }
             ]
         },
@@ -6363,7 +6347,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Graveyard",
                                         "filter": {
@@ -6947,7 +6931,8 @@
                                         "type": "BoundVariable",
                                         "name": "t0"
                                     },
-                                    "destination": "Battlefield"
+                                    "destination": "Battlefield",
+                                    "fromZone": "Exile"
                                 }
                             },
                             {
@@ -7782,13 +7767,13 @@
                     "scope": "Self"
                 },
                 "powerBonus": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "creature"
                 },
                 "toughnessBonus": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "creature"
@@ -7955,9 +7940,8 @@
                                     "amount": 2
                                 },
                                 "right": {
-                                    "type": "Count",
+                                    "type": "AggregateBattlefield",
                                     "player": "You",
-                                    "zone": "Battlefield",
                                     "filter": "permanent Zombie"
                                 }
                             },
@@ -11449,7 +11433,7 @@
                 "powerBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -11488,13 +11472,15 @@
         "spellEffect": {
             "type": "DividedDamage",
             "totalDamage": 6,
+            "minTargets": 0,
             "maxTargets": 6
         },
         "targetRequirements": [
             {
                 "type": "TargetObject",
                 "count": 6,
-                "minCount": 1,
+                "minCount": 0,
+                "optional": true,
                 "filter": {
                     "baseFilter": "creature"
                 }
@@ -11748,7 +11734,7 @@
                 "effect": {
                     "type": "GrantKeyword",
                     "keyword": "DOESNT_UNTAP",
-                    "target": "EquippedCreature",
+                    "target": "TriggeringEntity",
                     "duration": "UntilAfterAffectedControllersNextUntap"
                 },
                 "descriptionOverride": "Whenever equipped creature attacks, it doesn't untap during its controller's next untap step."
@@ -12193,7 +12179,7 @@
                 {
                     "type": "DrawCards",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "name:Take Inventory"
@@ -14133,7 +14119,8 @@
                                 "amount": 2
                             }
                         },
-                        "storeSelected": "discarded"
+                        "storeSelected": "discarded",
+                        "randomDiscard": true
                     },
                     {
                         "type": "MoveCollection",
@@ -14175,7 +14162,8 @@
                                 "amount": 1
                             }
                         },
-                        "storeSelected": "discarded"
+                        "storeSelected": "discarded",
+                        "randomDiscard": true
                     },
                     {
                         "type": "MoveCollection",

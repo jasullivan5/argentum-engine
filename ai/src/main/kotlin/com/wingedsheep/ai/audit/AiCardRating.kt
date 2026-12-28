@@ -1,6 +1,7 @@
 package com.wingedsheep.ai.audit
 
 import com.wingedsheep.engine.mechanics.targeting.UntargetableByRules
+import com.wingedsheep.sdk.scripting.KeywordAbility
 import com.wingedsheep.sdk.scripting.CantBeTargetedBy
 import com.wingedsheep.ai.draftsim.DraftsimData
 import com.wingedsheep.ai.engine.AiProfile
@@ -8,6 +9,8 @@ import com.wingedsheep.ai.engine.LimitedCardRater
 import com.wingedsheep.ai.engine.advisor.CardAdvisorRegistry
 import com.wingedsheep.ai.engine.evaluation.BoardPresence
 import com.wingedsheep.ai.engine.evaluation.StatRelevance
+import com.wingedsheep.ai.engine.knowledge.ChosenBody
+import com.wingedsheep.ai.engine.knowledge.EntryCounters
 import com.wingedsheep.ai.engine.knowledge.CardIntent
 import com.wingedsheep.ai.engine.knowledge.CardIntentAnalyzer
 import com.wingedsheep.ai.engine.knowledge.IntentTag
@@ -16,12 +19,10 @@ import com.wingedsheep.ai.engine.knowledge.VehicleBody
 import com.wingedsheep.ai.engine.knowledge.SelfAnimation
 import com.wingedsheep.ai.engine.knowledge.Speed
 import com.wingedsheep.sdk.core.CardType
-import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.scripting.CanBlockAdditionalForCreatureGroup
 import com.wingedsheep.sdk.scripting.CanBlockAnyNumber
-import com.wingedsheep.sdk.scripting.EntersWithCounters
 import com.wingedsheep.sdk.scripting.GrantDynamicStats
 import com.wingedsheep.sdk.scripting.filters.unified.Scope
 
@@ -143,17 +144,12 @@ object AiCardRating {
         if (type.isCreature) {
             // "This creature enters with five +1/+1 counters on it" (Noosegraf Mob, a 0/0): in play it
             // is the body the counters make, which is what the live evaluator reads off the board.
-            val entryCounters = card.script.replacementEffects.filterIsInstance<EntersWithCounters>()
-                .filter { it.selfOnly && it.condition == null }
-                .sumOf {
-                    when (it.counterType) {
-                        CounterType.PLUS_ONE_PLUS_ONE -> it.count
-                        CounterType.MINUS_ONE_MINUS_ONE -> -it.count
-                        else -> 0
-                    }
-                }
-            val power = card.creatureStats?.basePower?.plus(entryCounters)
-            val toughness = card.creatureStats?.baseToughness?.plus(entryCounters)
+            val (addedPower, addedToughness) = EntryCounters.statChange(card)
+            // A body chosen as it enters (Primal Clay) is written into the permanent, so in play the
+            // evaluator reads the option, keywords included.
+            val chosen = ChosenBody.of(card)
+            val power = (chosen?.power ?: card.creatureStats?.basePower)?.plus(addedPower)
+            val toughness = (chosen?.toughness ?: card.creatureStats?.baseToughness)?.plus(addedToughness)
             // "This creature gets +X/+X, where X is …" (Nighthowler, Eidolon of Countless Battles — a
             // printed 0/0): the body is the bonus, known only in play, where the evaluator reads
             // projected P/T. A self-penalty keeps the printed body as its ceiling.
@@ -189,10 +185,12 @@ object AiCardRating {
                 if (abilityValue > 0.0) {
                     val label = when {
                         card.script.replacementEffects.any(LossShields::reads) -> "Second life"
+                        card.script.replacementEffects.any(CardIntentAnalyzer::regeneratesItself) -> "Regenerates itself"
                         IntentTag.DAMAGE_AMPLIFIER in inPlayIntent.tags -> "Damage amplification"
                         IntentTag.REMOVAL in inPlayIntent.tags || IntentTag.EXILE_REMOVAL in inPlayIntent.tags -> "Repeatable removal"
                         IntentTag.GRAVEYARD_HATE in inPlayIntent.tags -> "Repeatable graveyard hate"
-                        IntentTag.PROTECTION in inPlayIntent.tags -> "Counters what targets it"
+                        card.script.triggeredAbilities.any(CardIntentAnalyzer::countersWhatTargetsIt) -> "Counters what targets it"
+                        card.script.triggeredAbilities.any { CardIntentAnalyzer.taxesAttacksOnUs(it) } -> "Taxes attacks on us"
                         else -> "Ability value"
                     }
                     add(Part(label, abilityValue))
@@ -200,9 +198,18 @@ object AiCardRating {
                 add(Part("Power", body(power, 0, none), statDetail(power, 1.0, StatRelevance.POWER_KNEE)))
                 add(Part("Toughness", body(0, toughness, none), statDetail(toughness, 0.4, StatRelevance.TOUGHNESS_KNEE)))
                 val base = body(power, toughness, none)
-                for (keyword in card.keywords.sortedBy { it.name }) {
+                for (keyword in (card.keywords + chosen?.keywords.orEmpty()).sortedBy { it.name }) {
                     val v = body(power, toughness, setOf(keyword.name)) - base
                     if (v != 0.0) add(Part(keyword.displayName, v))
+                }
+                // Printed protection ("protection from black", "… from mana value 3 or greater")
+                // projects as its scoped PROTECTION_FROM_* keyword, which the body prices once.
+                // "Protection from each opponent" carries its own Keyword, priced by the loop above.
+                val protections = card.keywordAbilities.filterIsInstance<KeywordAbility.Protection>()
+                    .filter { it.keyword == null }
+                if (protections.isNotEmpty()) {
+                    val v = body(power, toughness, setOf(Keyword.PROTECTION.name)) - base
+                    if (v != 0.0) add(Part(protections.first().description, v))
                 }
                 // Printed flags project as keywords too ("can't be blocked" is evasion the body prices).
                 for (flag in card.flags.sortedBy { it.name }) {
@@ -344,6 +351,16 @@ object AiCardRating {
         IntentTag.COUNTERSPELL to "Counterspell",
         IntentTag.SPELL_REDIRECT to "Redirects a spell",
         IntentTag.SPELL_COPY to "Copies a spell",
+        IntentTag.CHANGE_X to "Changes X on a spell or ability",
+        IntentTag.BECOME_MONARCH to "Becomes the monarch",
+        IntentTag.PLANESWALK to "Changes the active planes",
+        IntentTag.PLANAR_RULE to "Changes how a plane or the planar die works",
+        IntentTag.CHAOS to "Triggers a plane’s chaos ability",
+        IntentTag.SCHEME_MOTION to "Sets additional schemes in motion",
+        IntentTag.ABANDON_SCHEME to "Gives up an ongoing scheme",
+        IntentTag.TAKE_INITIATIVE to "Takes the initiative",
+        IntentTag.GRANT_DESIGNATION to "Gives a player the monarchy or initiative",
+        IntentTag.CONJURE to "Conjures cards",
         IntentTag.GRAVEYARD_HATE to "Graveyard hate",
         IntentTag.LIFEGAIN to "Life gain",
         IntentTag.DISCARD to "Discard",
@@ -359,7 +376,7 @@ object AiCardRating {
         IntentTag.CAST_BAN to "Stops opponents casting spells",
         IntentTag.FORCED_ATTACK to "Forces opponents' creatures to attack",
         IntentTag.MILL to "Mills opponents toward running out of cards",
-        IntentTag.TRIBAL_ENABLER to "Enables a chosen creature type",
+        IntentTag.TRIBAL_ENABLER to "Gives your creatures another creature type",
         IntentTag.DAMAGE_AMPLIFIER to "Amplifies damage from our sources",
         IntentTag.DAMAGE_TO_PLAYERS to "Damages or drains players",
         IntentTag.TRIGGER_LOCK to "Locks out enter/dies triggers",
@@ -370,7 +387,9 @@ object AiCardRating {
         IntentTag.PREVENTION_LOCK to "Stops damage being prevented",
         IntentTag.DRAW_LOCK to "Caps opponents' card draw",
         IntentTag.CAST_CAP to "Caps how many spells opponents cast each turn",
+        IntentTag.UNTAP_LOCK to "Caps how many permanents each player untaps",
         IntentTag.TOKEN_THEFT to "Takes opponents' tokens",
+        IntentTag.ENTRY_THEFT to "Takes the creatures opponents put onto the battlefield",
         IntentTag.DISCARD_SHIELD to "Keeps cards an effect discards",
         IntentTag.GAME_WIN to "Wins the game outright",
         IntentTag.GAME_END_DENIAL to "Can't win / opponents can't lose while out",
@@ -380,10 +399,15 @@ object AiCardRating {
         IntentTag.FREE_SPELL to "Casts spells for free",
         IntentTag.HIDDEN_INFO to "Shows hidden information",
         IntentTag.OFF_TURN_PLAY to "Plays on opponents' turns",
-        IntentTag.MANA_DENIAL to "Changes an opponent's land type",
+        IntentTag.MANA_DENIAL to "Denies an opponent's mana",
         IntentTag.NO_HAND_SIZE_LIMIT to "Lifts its controller's maximum hand size",
+        IntentTag.BORROWED_ABILITIES to "Borrows activated abilities from other cards",
+        IntentTag.RECOLOR to "Rewrites colors or card types across the board",
+        IntentTag.CONTROL_TRANSFER to "Transfers control of permanents",
+        IntentTag.SYMMETRIC_RULE to "Changes a rule for every player alike",
+        IntentTag.UPKEEP_TAX to "Adds a recurring cost to keep a permanent",
         IntentTag.SPELL_TAX to "Taxes opponents' spells",
-        IntentTag.OWN_SPELL_TAX to "Taxes its controller's own spells",
+        IntentTag.OWN_SPELL_TAX to "Taxes or restricts its controller's own spells",
         IntentTag.COMBAT_RESTRICTION to "Combat restriction",
         IntentTag.EXTRA_BLOCKING to "Blocks more attackers",
     )

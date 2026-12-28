@@ -37,11 +37,12 @@ class PhantomCardCopiesCheck : StateBasedActionCheck {
     override val order = SbaOrder.PHANTOM_CARD_COPIES
 
     override fun check(state: GameState): ExecutionResult {
+        if (!state.anyEntityHas<CopyOfComponent>() && !state.anyEntityHas<com.wingedsheep.engine.state.components.battlefield.PreparedSpellCopyComponent>()) return ExecutionResult.success(state)
         var newState = state
         val copiesToRemove = mutableListOf<Pair<EntityId, ZoneKey>>()
 
         for (playerId in state.turnOrder) {
-            for (zoneType in listOf(Zone.HAND, Zone.GRAVEYARD, Zone.LIBRARY, Zone.EXILE)) {
+            for (zoneType in listOf(Zone.HAND, Zone.GRAVEYARD, Zone.LIBRARY, Zone.EXILE, Zone.SIDEBOARD)) {
                 val zoneKey = ZoneKey(playerId, zoneType)
                 for (entityId in state.getZone(zoneKey)) {
                     val container = state.getEntity(entityId) ?: continue

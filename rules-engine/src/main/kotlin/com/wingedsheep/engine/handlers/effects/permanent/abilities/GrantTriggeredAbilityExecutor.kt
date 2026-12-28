@@ -1,6 +1,7 @@
 package com.wingedsheep.engine.handlers.effects.permanent.abilities
 
 import com.wingedsheep.engine.core.EffectResult
+import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.engine.event.GrantedTriggeredAbility
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
@@ -27,7 +28,7 @@ class GrantTriggeredAbilityExecutor : EffectExecutor<GrantTriggeredAbilityEffect
         effect: GrantTriggeredAbilityEffect,
         context: EffectContext
     ): EffectResult {
-        val targetId = context.resolveTarget(effect.target)
+        val targetId = context.resolveTarget(effect.target, state)
             ?: return EffectResult.error(state, "No valid target for triggered ability grant")
 
         val targetContainer = state.getEntity(targetId)
@@ -45,20 +46,65 @@ class GrantTriggeredAbilityExecutor : EffectExecutor<GrantTriggeredAbilityEffect
         // resolved, and no trigger ever fired). Whether a given effect may legally pick a
         // noncreature is the TargetRequirement's job, not this executor's.
 
+        return grant(state, targetId, effect, context)
+    }
+
+    /** Also used for an entering object, before it necessarily appears in the battlefield zone. */
+    internal fun grant(
+        state: GameState,
+        targetId: EntityId,
+        effect: GrantTriggeredAbilityEffect,
+        context: EffectContext
+    ): EffectResult {
+        // The printed ability ID is shared by copies of the same granting card. Other
+        // triggers with the same event but a different effect still stack normally.
+        if (effect.onlyIfAbsent && state.grantedTriggeredAbilities.any {
+                it.entityId == targetId && it.ability.id == effect.ability.id
+            }
+        ) return EffectResult.success(state)
+
+        // A spell granting an ability may already have left the stack when damage is dealt.
+        // Capture the granting controller here, independently for every copy of the grant.
+        val trigger = effect.ability.trigger as? com.wingedsheep.sdk.scripting.EventPattern.DealsDamageEvent
+        val recipient = trigger?.recipient as? com.wingedsheep.sdk.scripting.events.Recipient.Player
+        val granted = if (trigger != null && recipient != null &&
+            recipient.player == com.wingedsheep.sdk.scripting.references.Player.ControllerOfGrantingSource
+        ) {
+            effect.ability.copy(trigger = trigger.copy(recipient = recipient.copy(fixedPlayer = context.controllerId)))
+        } else effect.ability.remembering(effect.carryCollections, context)
         val grant = GrantedTriggeredAbility(
             entityId = targetId,
-            ability = effect.ability,
+            ability = granted,
             duration = effect.duration,
             // Carried so a source-keyed "for as long as …" duration can be ended by
             // EndedDurationExpiryCheck. Unused by the affected-object-keyed durations
             // (WhileAffectedHasCounter — Makeshift Mannequin) and by EndOfTurn/Permanent.
-            sourceId = context.sourceId
+            sourceId = context.sourceId,
+            // Stamp, then tick, so an effect created later sorts after this one (CR 613.7).
+            timestamp = state.timestamp
         )
 
         val newState = state.copy(
             grantedTriggeredAbilities = state.grantedTriggeredAbilities + grant
-        )
+        ).tick()
 
         return EffectResult.success(newState)
+    }
+
+    /** The ability with the granting resolution's [collections] written into its body, object by object. */
+    private fun com.wingedsheep.sdk.scripting.TriggeredAbility.remembering(
+        collections: List<String>, context: EffectContext
+    ): com.wingedsheep.sdk.scripting.TriggeredAbility {
+        if (collections.isEmpty()) return this
+        val seeds = collections.flatMap { name ->
+            context.pipeline.storedCollections[name].orEmpty().map { id ->
+                com.wingedsheep.sdk.scripting.effects.GatherCardsEffect(
+                    com.wingedsheep.sdk.scripting.effects.CardSource.Entity(
+                        com.wingedsheep.sdk.scripting.targets.EffectTarget.SpecificEntity(id)
+                    ), storeAs = name
+                )
+            }.take(1)
+        }
+        return copy(effect = com.wingedsheep.sdk.scripting.effects.CompositeEffect(seeds + effect))
     }
 }

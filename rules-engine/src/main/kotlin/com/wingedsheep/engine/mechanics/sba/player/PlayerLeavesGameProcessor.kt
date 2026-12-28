@@ -13,6 +13,8 @@ import com.wingedsheep.engine.mechanics.initiative.InitiativeService
 import com.wingedsheep.engine.mechanics.monarch.MonarchService
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.isResolving
+import com.wingedsheep.engine.mechanics.combat.CombatDeclarationControl
+import com.wingedsheep.engine.mechanics.combat.CombatDefenders
 import com.wingedsheep.engine.mechanics.combat.CombatRemovalHelper
 import com.wingedsheep.engine.state.components.combat.AttackingComponent
 import com.wingedsheep.engine.state.components.combat.BlockedComponent
@@ -24,6 +26,7 @@ import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComp
 import com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.Duration
+import com.wingedsheep.sdk.scripting.effects.CombatDeclaration
 
 /**
  * Applies the "leaving the game" processing for a player who has lost (CR 800.4a–c).
@@ -38,7 +41,8 @@ import com.wingedsheep.sdk.scripting.Duration
  * - **CR 800.4a (stack)** — the leaver's stack objects not represented by cards (their
  *   triggered/activated abilities) cease to exist.
  * - **CR 800.4a (priority)** — if the leaver held priority, it passes to the next player
- *   still in the game (the redirect lives in [GameState.withPriority]).
+ *   still in the game (the redirect lives in [GameState.withPriority]). While blockers are being
+ *   declared it goes to the next defending player who owes blocks, else to the active player.
  *
  * The leaver's *player entity* itself is kept (marked [PlayerLostComponent] +
  * [PlayerLeftGameComponent]) so it remains in [GameState.turnOrder] for history and the
@@ -165,6 +169,10 @@ object PlayerLeavesGameProcessor {
         //    doesn't stop the leave: CR 800.4a happens all at once, so steps 7–11 still run on the
         //    paused state (none of them touches the continuation stack), and the result is paused
         //    on that question at the end.
+        //    A replaced loss of the leaver's own goes with it: they have left, so nobody can choose.
+        s = s.copy(pendingReplacementRiders = s.pendingReplacementRiders.filterNot {
+            it.replacesGameLoss && it.subjectId == leaver
+        })
         val abandoned = abandonLeaversDecision(s, leaver, finishAbandonedResolution)
         if (abandoned.outcome is com.wingedsheep.engine.core.Outcome.Rejected) return abandoned
         s = abandoned.state
@@ -176,6 +184,16 @@ object PlayerLeavesGameProcessor {
             s.getEntity(priorityHolder)?.has<PlayerLostComponent>() == true
         ) {
             s = s.withPriority(priorityHolder)
+        }
+        //    While defenders still owe blocks the baton marks who declares next, not a priority
+        //    window: whether the leaver owed them or left while another defender did (abandoning
+        //    a trigger's choice, say), the round moves on to the next defender who owes blocks, or
+        //    to the active player (CR 802.4, 509.2).
+        if (listOfNotNull(leaver, state.priorityPlayerId).any {
+                CombatDeclarationControl.owedDeclaration(state, it) == CombatDeclaration.BLOCKERS
+            }
+        ) {
+            s = CombatDefenders.handOnAfterBlockDeclaration(s)
         }
 
         // 8. Mark the leave processing done so the SBA loop never re-applies it.
@@ -203,10 +221,13 @@ object PlayerLeavesGameProcessor {
             com.wingedsheep.engine.core.ResolutionControlEvent(it, com.wingedsheep.engine.core.ResolutionControlEvent.Stage.ENDED)
         }
 
+        val (afterPhasing, phaseEvents) = zones.phaseInHeldBy(s, toRemove)
+        s = afterPhasing
+
         // 11. Leaving the game ends zone-return durations without producing a return trigger.
         val returns = com.wingedsheep.engine.handlers.effects.ZoneReturnService.returnDepartedSources(zones, s)
         val events = listOf(PlayerLeftGameEvent(leaver, reason, toRemove.size)) + abandoned.events +
-            monarchEvents + initiativeEvents + controlEvents + returns.events
+            monarchEvents + initiativeEvents + controlEvents + phaseEvents + returns.events
         return if (abandoned.outcome is com.wingedsheep.engine.core.Outcome.Paused) {
             ExecutionResult.propagatePause(returns.state, events)
         } else ExecutionResult.success(returns.state, events)
@@ -257,6 +278,9 @@ object PlayerLeavesGameProcessor {
                 is FinishResolvingSpellContinuation -> onStack(it.spellObject)
                 is FinishResolvingAbilityContinuation -> onStack(it.abilityObject)
                 is EndResolutionControlContinuation -> true
+                // The leaver was choosing for someone else's free cast: that card still goes where
+                // an uncast card goes, without its grant.
+                is com.wingedsheep.engine.core.FinishFreeCastContinuation -> it.cast.casterId != leaver
                 else -> false
             }
         }

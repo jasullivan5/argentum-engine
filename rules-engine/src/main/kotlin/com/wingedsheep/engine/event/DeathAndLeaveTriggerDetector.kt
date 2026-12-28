@@ -8,9 +8,11 @@ import com.wingedsheep.engine.state.components.battlefield.DamageDealtToCreature
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
 import com.wingedsheep.engine.state.components.identity.TokenComponent
+import com.wingedsheep.engine.state.components.stack.captureLastKnown
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityId
 import com.wingedsheep.sdk.scripting.EventPattern
 import com.wingedsheep.sdk.scripting.TriggerBinding
@@ -78,22 +80,20 @@ class DeathAndLeaveTriggerDetector(
         event: ZoneChangeEvent,
         triggers: MutableList<PendingTrigger>
     ) {
-        // The entity had its abilities stripped at leaving time (e.g. Xu-Ifit's
-        // "It's a Skeleton ... and has no abilities" rider). Its own dies triggers don't
-        // fire. Other creatures' "Whenever a creature dies" triggers are detected from
-        // their own sources elsewhere, so they're unaffected by this short-circuit.
-        if (event.lastKnown?.lostAllAbilities == true) return
-
         val entityId = event.entityId
         val info = resolveDyingEntity(state, event) ?: return
 
         // For "When this creature dies" - the creature might be in graveyard now
-        // Look up abilities by card definition
+        // Look up abilities by card definition, less any it had lost as it left (Xu-Ifit's
+        // "It's a Skeleton … and has no abilities")
         val abilities = abilityResolver.getDepartedTriggeredAbilities(event, info.cardDefinitionId, state, statics)
         val controllerId = event.lastKnown?.controllerId ?: event.ownerId
 
         for (ability in abilities) {
             if (!matcher.isDeathTrigger(ability.trigger)) continue
+            // "Whenever a Dragon you control dies while this card is in your graveyard" (Boneyard
+            // Scourge): it wasn't there yet as it died itself.
+            if (ability.binding == TriggerBinding.ANY && Zone.BATTLEFIELD !in ability.activeZones) continue
 
             when (ability.binding) {
                 TriggerBinding.SELF, TriggerBinding.ANY -> {
@@ -131,7 +131,8 @@ class DeathAndLeaveTriggerDetector(
      * leaving. The main battlefield loop misses these because the sources are already gone.
      *
      * Checks departed permanents' non-self triggers (OTHER/ANY binding) against the batch's other
-     * battlefield departures. Only abilities that are themselves leaves-the-battlefield abilities
+     * battlefield departures — those that left before it or in the same event, not those a later
+     * instruction of the batch removed after it was gone. Only abilities that are themselves leaves-the-battlefield abilities
      * ([TriggerMatcher.battlefieldExitAtoms]) look back — the class CR 603.10a names — whichever
      * zone either side went to: Slagstone Refinery exiled alongside another artifact still sees it.
      * A "put into a graveyard from anywhere" ability is never a leaves-the-battlefield ability
@@ -148,41 +149,63 @@ class DeathAndLeaveTriggerDetector(
         val departures = events.filterIsInstance<ZoneChangeEvent>().filter { it.isBattlefieldDeparture }
         if (departures.size < 2) return // Need at least 2 simultaneous departures
 
-        for (departedEvent in departures) {
+        for ((departedIndex, departedEvent) in departures.withIndex()) {
             val departedId = departedEvent.entityId
 
             // Skip if this permanent is still on the battlefield (already handled by main loop)
             if (departedId in state.getBattlefield()) continue
-
-            // Skip permanents whose abilities were stripped at leaving time (Xu-Ifit's
-            // ability-stripped reanimate target contributes no triggers of its own even
-            // when it dies alongside other creatures).
-            if (departedEvent.lastKnown?.lostAllAbilities == true) continue
 
             val info = resolveDyingEntity(state, departedEvent) ?: continue
 
             val abilities = abilityResolver.getDepartedTriggeredAbilities(departedEvent, info.cardDefinitionId, state, statics)
             val controllerId = departedEvent.lastKnown?.controllerId ?: departedEvent.ownerId
 
+            // Abilities that already saw the departed source itself reach the same player's library.
+            val batchesFired = abilities.filter {
+                it.binding == TriggerBinding.ANY &&
+                    matcher.matchesTrigger(it.trigger, it.binding, departedEvent, departedId, controllerId, state)
+            }.mapTo(HashSet()) { it.id to departedEvent.ownerId }
             for (ability in abilities) {
                 if (matcher.battlefieldExitAtoms(ability.trigger).isEmpty()) continue
-                for (otherEvent in departures) {
+                // One that functions only from the graveyard (Boneyard Scourge, Nether Traitor) wasn't
+                // functioning while its source was still on the battlefield, so it has nothing to look back to.
+                if (Zone.BATTLEFIELD !in ability.activeZones) continue
+                for ((otherIndex, otherEvent) in departures.withIndex()) {
                     if (otherEvent.entityId == departedId) continue // Skip self
+                    // The source saw the other leave only if it was still there: the other left
+                    // first, or in the same event. One a later instruction removed left after it.
+                    if (otherIndex > departedIndex && !sameEvent(departedEvent, otherEvent)) continue
 
-                    if (matcher.matchesTrigger(ability.trigger, ability.binding, otherEvent, departedId, controllerId, state)) {
+                    if (matcher.matchesTrigger(
+                            ability.trigger, ability.binding, otherEvent, departedId, controllerId, state,
+                            departedSource = departedEvent.oldObject,
+                        )) {
+                        // "One or more cards" is one trigger per library, its own departure included.
+                        if ((ability.trigger as? EventPattern.ZoneChangeEvent)?.batch == true &&
+                            !batchesFired.add(ability.id to otherEvent.ownerId)) continue
                         triggers.add(
                             PendingTrigger(
                                 ability = ability,
                                 sourceId = departedId,
                                 sourceName = info.name,
                                 controllerId = controllerId,
-                                triggerContext = TriggerContext.fromEvent(otherEvent)
+                                triggerContext = destructionContext(ability.trigger, otherEvent, TriggerContext.fromEvent(otherEvent))
                             )
                         )
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Whether two battlefield departures were one simultaneous event ([LookBackGrants.event]). A
+     * departure that doesn't say which event it was part of is taken as simultaneous with the batch.
+     */
+    private fun sameEvent(a: ZoneChangeEvent, b: ZoneChangeEvent): Boolean {
+        val event = a.lastKnown?.lookBackGrants?.event ?: return true
+        val other = b.lastKnown?.lookBackGrants?.event ?: return true
+        return event == other
     }
 
     /**
@@ -200,15 +223,13 @@ class DeathAndLeaveTriggerDetector(
         events: List<EngineGameEvent>,
         triggers: MutableList<PendingTrigger>
     ) {
-        val battlefield = state.getBattlefield().toSet()
         for ((index, event) in events.withIndex()) {
             if (event !is com.wingedsheep.engine.core.CountersRemovedEvent) continue
-            if (event.entityId in battlefield) continue
+            if (event.entityId in state.getBattlefield()) continue
             // Only a removal from a permanent that then left the battlefield in this batch.
             val departure = events.subList(index + 1, events.size).filterIsInstance<ZoneChangeEvent>()
                 .firstOrNull { it.entityId == event.entityId && it.isBattlefieldDeparture } ?: continue
             val lastKnown = departure.lastKnown
-            if (lastKnown?.lostAllAbilities == true || lastKnown?.wasFaceDown == true) continue
             val info = resolveDyingEntity(state, departure) ?: continue
             val controllerId = lastKnown?.controllerId ?: departure.ownerId
             for (ability in abilityResolver.getDepartedTriggeredAbilities(departure, info.cardDefinitionId, state, statics)) {
@@ -251,7 +272,6 @@ class DeathAndLeaveTriggerDetector(
             val sourceId = sourceEvent.entityId
             // Still on the battlefield → the live tracker path already saw it.
             if (sourceId in state.getBattlefield()) continue
-            if (sourceEvent.lastKnown?.lostAllAbilities == true) continue
 
             val info = resolveDyingEntity(state, sourceEvent) ?: continue
             val abilities = abilityResolver.getDepartedTriggeredAbilities(sourceEvent, info.cardDefinitionId, state, statics)
@@ -294,60 +314,69 @@ class DeathAndLeaveTriggerDetector(
     }
 
     /**
-     * Detect ATTACHED zone-change triggers on auras that went to graveyard with their creature.
-     * When an aura goes to graveyard because its enchanted creature died/left, the ZoneChangeEvent
-     * for the aura carries [ZoneChangeEvent.lastKnown?.attachedTo] = the creature's ID.
-     * We look up the aura's card definition for ATTACHED-bound ZoneChangeEvent triggers.
+     * The departure, in this batch, of the host the attachment [event] took off the battlefield was
+     * attached to: before the attachment (which then kept the host's snapshot) or in the same event
+     * (CR 603.10a). An attachment gone before its host left didn't see it leave, even in one batch.
+     * A host that came back and left again is a new object (CR 400.7), not that host.
+     */
+    fun hostDeparture(
+        event: ZoneChangeEvent,
+        battlefieldDepartures: Map<EntityId, ZoneChangeEvent>,
+    ): ZoneChangeEvent? {
+        val attachment = event.lastKnown ?: return null
+        val departure = battlefieldDepartures[attachment.attachedTo ?: return null] ?: return null
+        if (attachment.attachedHost == null && !sameEvent(event, departure)) return null
+        val sameObject = attachment.attachedToRef == null || departure.oldObject == null ||
+            attachment.attachedToRef == departure.oldObject
+        return departure.takeIf { sameObject }
+    }
+
+    /**
+     * Detect ATTACHED zone-change triggers on attachments that left the battlefield with their host
+     * or after it: "when enchanted creature dies", "when enchanted permanent leaves the battlefield".
      *
-     * Handles both "enchanted creature dies" and "enchanted permanent leaves the battlefield".
+     * The attachment's own [ZoneChangeEvent] carries the host it was on. The host's departure is read
+     * from this batch ([battlefieldDepartures]) or, when the host left in an earlier one, from the
+     * snapshot the attachment kept of it ([EntitySnapshot.attachedHost][com.wingedsheep.engine.state.components.stack.EntitySnapshot.attachedHost]).
+     * Neither depends on where the host is now: a token has ceased to exist (CR 704.5d) and a card
+     * may have moved on. A host that never left triggers nothing.
      */
     fun detectDeadAuraAttachmentTriggers(
         state: GameState,
         statics: BattlefieldStaticsIndex,
         event: ZoneChangeEvent,
-        triggers: MutableList<PendingTrigger>
+        triggers: MutableList<PendingTrigger>,
+        battlefieldDepartures: Map<EntityId, ZoneChangeEvent> = emptyMap(),
     ) {
-        // An aura whose abilities were stripped at leaving time (e.g. via a Xu-Ifit-shaped
-        // reanimate on an aura, or Humility-style suppression in effect at LTB) contributes
-        // no attached zone-change triggers.
-        if (event.lastKnown?.lostAllAbilities == true) return
-
-        val attachedEntityId = event.lastKnown?.attachedTo ?: return
+        if (event.lastKnown?.attachedTo == null) return
+        val hostDeparture = hostDeparture(event, battlefieldDepartures)
+        val departedHost = event.lastKnown.attachedHost
+        val hostWentTo = hostDeparture?.toZone ?: departedHost?.leftTo ?: return
 
         val auraEntityId = event.entityId
         val info = resolveDyingEntity(state, event) ?: return
         val abilities = abilityResolver.getDepartedTriggeredAbilities(event, info.cardDefinitionId, state, statics)
         val controllerId = event.lastKnown.controllerId ?: event.ownerId
-        // The player tied to "enchanted creature dies" is the host's last-known controller (CR
-        // 608.2h) — the same player an Equipment's dies trigger reads off the host's own zone
-        // change — so Player.TriggeringPlayer / TargetChooser.TriggeringPlayer name a player, not
-        // the dead creature. When the host's snapshot is missing (it left alongside the Aura) this
-        // falls back to the host's owner — an approximation that is wrong only for a stolen host.
-        val hostControllerId = event.lastKnown.attachedHost?.controllerId
-            ?: state.getEntity(attachedEntityId)?.get<CardComponent>()?.ownerId
+        // The triggering player is the host's last-known controller (CR 608.2h), as for an
+        // Equipment's dies trigger.
+        val triggerContext = hostDeparture?.let(TriggerContext::fromEvent)
+            ?: departedHost?.let { TriggerContext.ofDepartedPermanent(it, state) } ?: return
 
         for (ability in abilities) {
             if (ability.binding != TriggerBinding.ATTACHED) continue
             val trigger = ability.trigger
             if (trigger !is EventPattern.ZoneChangeEvent) continue
             if (trigger.from != null && trigger.from != Zone.BATTLEFIELD) continue
-            val toZone = trigger.to
-            if (toZone != null) {
-                // "Dies" / "is put into exile" trigger: verify the permanent actually went to that
-                // zone (a dies trigger doesn't fire when it was exiled or bounced, and vice versa).
-                val inTargetZone = state.turnOrder.any { attachedEntityId in state.getZone(it, toZone) }
-                if (!inTargetZone) continue
-            }
+            // "Dies" / "is put into exile": a dies trigger doesn't fire for a host that was exiled
+            // or bounced, and vice versa.
+            if ((trigger.to != null && trigger.to != hostWentTo) || trigger.excludeTo == hostWentTo) continue
             triggers.add(
                 PendingTrigger(
                     ability = ability,
                     sourceId = auraEntityId,
                     sourceName = info.name,
                     controllerId = controllerId,
-                    triggerContext = TriggerContext(
-                        triggeringEntityId = attachedEntityId,
-                        triggeringPlayerId = hostControllerId,
-                    )
+                    triggerContext = triggerContext,
                 )
             )
         }
@@ -374,6 +403,9 @@ class DeathAndLeaveTriggerDetector(
                 if (Zone.BATTLEFIELD !in ability.activeZones) continue
 
                 val sourceFilter = trigger.sourceFilter
+                val host = if (ability.binding == TriggerBinding.ATTACHED) {
+                    state.getEntity(entry.entityId)?.get<AttachedToComponent>()?.targetId ?: continue
+                } else null
                 val fires = if (sourceFilter == null) {
                     // SELF shape (Soul Collector): the permanent bearing the trigger must itself have
                     // dealt damage to the dying creature this turn.
@@ -383,11 +415,7 @@ class DeathAndLeaveTriggerDetector(
                     // Equipment. Resolved here, at detection time — which is when the creature dies, and
                     // the Scythe's own ruling says the Equipment must be attached *then*, not when the
                     // damage was dealt. An unattached Equipment simply never fires.
-                    val damagingSourceId = if (ability.binding == TriggerBinding.ATTACHED) {
-                        state.getEntity(entry.entityId)?.get<AttachedToComponent>()?.targetId ?: continue
-                    } else {
-                        entry.entityId
-                    }
+                    val damagingSourceId = host ?: entry.entityId
                     val container = state.getEntity(damagingSourceId) ?: continue
                     val damageTracking = container.get<DamageDealtToCreaturesThisTurnComponent>() ?: continue
                     dyingEntityId in damageTracking.creatureIds
@@ -395,7 +423,7 @@ class DeathAndLeaveTriggerDetector(
                     // Observer shape (Shelob): any source that dealt damage to the dying creature this
                     // turn must match the filter, evaluated against its last-known state when it dealt
                     // the damage (CR 608.2h). "you control" resolves to the trigger's controller.
-                    (event.lastKnown?.damageSources ?: emptySet()).any { it.matches(sourceFilter, entry.controllerId) }
+                    (event.lastKnown?.damageSources ?: emptySet()).any { it.matches(sourceFilter, entry.controllerId, state) }
                 }
                 // "another creature": never fire for the source observing its own death.
                 if (fires && ability.binding == com.wingedsheep.sdk.scripting.TriggerBinding.ANY &&
@@ -426,13 +454,19 @@ class DeathAndLeaveTriggerDetector(
                     )
                 ) continue
 
+                // The dying object is the triggering entity. Preserve the damage source separately
+                // so moving the Aura in response cannot redirect the counter to a different host.
+                val context = TriggerContext.fromEvent(event)
                 triggers.add(
                     PendingTrigger(
                         ability = ability,
                         sourceId = entry.entityId,
                         sourceName = entry.cardComponent.name,
                         controllerId = entry.controllerId,
-                        triggerContext = TriggerContext.fromEvent(event)
+                        triggerContext = if (host == null) context else context.copy(
+                            damageSourceId = host,
+                            damageSourceSnapshot = captureLastKnown(state, host)
+                        )
                     )
                 )
             }
@@ -644,10 +678,6 @@ class DeathAndLeaveTriggerDetector(
         event: ZoneChangeEvent,
         triggers: MutableList<PendingTrigger>
     ) {
-        // See [detectDeathTriggers]: an entity that lost all its abilities at leaving time
-        // contributes no SELF/ANY leaves-battlefield triggers from itself.
-        if (event.lastKnown?.lostAllAbilities == true) return
-
         val entityId = event.entityId
         val info = resolveDyingEntity(state, event) ?: return
 
@@ -693,4 +723,15 @@ class DeathAndLeaveTriggerDetector(
             }
         }
     }
+}
+
+/**
+ * [context] for a departure [trigger] matched. "Whenever a spell or ability an opponent controls
+ * destroys …" (Karmic Justice) names the destroying player, so "that opponent" is them rather than
+ * the player the permanent left from. Every departure path binds through here.
+ */
+internal fun destructionContext(trigger: EventPattern, event: ZoneChangeEvent, context: TriggerContext): TriggerContext {
+    val destroyer = event.destroyedBy ?: return context
+    if ((trigger as? EventPattern.ZoneChangeEvent)?.destroyedByOpponent != true) return context
+    return context.copy(triggeringPlayerId = destroyer)
 }

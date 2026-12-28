@@ -2,6 +2,7 @@ package com.wingedsheep.sdk.model
 
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.CounterType
+import com.wingedsheep.sdk.core.Step
 import com.wingedsheep.sdk.scripting.ClassLevelAbility
 import com.wingedsheep.sdk.scripting.SagaChapterAbility
 import com.wingedsheep.sdk.scripting.*
@@ -15,11 +16,12 @@ import kotlinx.serialization.Serializable
 // Type alias for clarity - replacement effects are in the scripting package
 
 /**
- * Source zone for cast-time creature type choice.
- * Determines where to scan for available creature types during casting.
+ * Which creature types are eligible for a choice made while casting a spell.
  */
 @Serializable
 enum class CastTimeCreatureTypeSource {
+    /** Any creature type, including those absent from all game zones. */
+    ANY,
     /** Scan the caster's graveyard for creature subtypes */
     GRAVEYARD
 }
@@ -226,6 +228,17 @@ data class CardScript(
      * you may cast this spell as though it had flash" abilities.
      */
     val conditionalFlash: @Serializable Condition? = null,
+    /** Life paid per previous command-zone cast in place of the generic commander tax. */
+    val commanderTaxLife: Int? = null,
+    val chooseCommanderColor: Boolean = false,
+    val commanderDeckRule: CommanderDeckRule? = null,
+
+    /**
+     * Offers flash timing with a delayed sacrifice at the next [flashSacrificeAtStep]. Only casts
+     * using this permission outside sorcery timing incur the sacrifice, even if another effect
+     * offers flash as well. The controller at resolution of the delayed trigger sacrifices it.
+     */
+    val flashSacrificeAtStep: Step? = null,
 
     /**
      * Alternate target requirements used when this spell declared an optional additional cost.
@@ -427,10 +440,16 @@ data class CardScript(
      * offered X slider at it and the cast validator rejects a larger announced X. Null (the
      * default) means only the mana the caster can pay bounds X.
      *
+     * On a spell with no {X} in its mana cost the cap also asks for the number itself: the caster
+     * chooses `xMinimum..xMaximum` as the spell is cast, for no mana (Liquid Fire's "choose a
+     * number between 0 and 5"), and `DynamicAmount.XValue` reads it.
+     *
      * A spell copied on the stack isn't cast, so it keeps its copied X uncapped. Declared with
      * `spell { xMaximum = ... }`.
      */
     val xMaximum: DynamicAmount? = null,
+    /** X is defined at announcement by a value for an opponent chosen by the caster. */
+    val xDefinedByOpponent: DynamicAmount? = null,
 
     /**
      * "X can't be 0." — the smallest X this spell may be cast with (Mind Grind: `xMinimum = 1`),
@@ -472,6 +491,10 @@ data class CardScript(
      */
     val openingHandReveal: Effect? = null,
 
+    /** Draft-table and deck preparation instructions are not battlefield abilities. */
+    val conspiracy: Conspiracy? = null,
+    val draftAbility: DraftAbility? = null,
+
     /**
      * "As you cast this spell" captures (CR 601.2i). Each is a named amount the engine evaluates
      * the moment this spell finishes being cast; the numbers are frozen onto the spell on the stack
@@ -511,7 +534,7 @@ data class CardScript(
      * Vanilla creatures and basic lands return false.
      */
     val hasBehavior: Boolean
-        get() = spellEffect != null ||
+        get() = conspiracy != null || draftAbility != null || spellEffect != null ||
                 targetRequirements.isNotEmpty() ||
                 triggeredAbilities.isNotEmpty() ||
                 stateTriggeredAbilities.isNotEmpty() ||
@@ -544,6 +567,23 @@ data class CardScript(
      */
     val castAuraTarget: TargetRequirement?
         get() = auraCastTarget ?: auraTarget
+
+    /**
+     * A single-target spell may get flash only for a subset of its normal targets: [conditionalFlash]
+     * is `Conditions.TargetMatchesFilter(filter)` and the spell's one target, or the target of an
+     * Aura spell ([castAuraTarget]), must match [filter][com.wingedsheep.sdk.scripting.conditions.EntityMatches.filter]
+     * too. Restrict the cast offer and announcement, leaving the printed requirement intact for
+     * resolution. Null when the card has no such permission.
+     */
+    val conditionalFlashTarget: com.wingedsheep.sdk.scripting.targets.TargetObject?
+        get() {
+            val condition = conditionalFlash as? com.wingedsheep.sdk.scripting.conditions.EntityMatches ?: return null
+            if (condition.entity != com.wingedsheep.sdk.scripting.targets.EffectTarget.ContextTarget(0)) return null
+            val target = (targetRequirements + listOfNotNull(castAuraTarget)).singleOrNull()
+                as? com.wingedsheep.sdk.scripting.targets.TargetObject ?: return null
+            if (target.count != 1 || target.unlimited || target.minCount != 1) return null
+            return target.copy(filter = target.filter.copy(baseFilter = target.filter.baseFilter and condition.filter))
+        }
 
     /**
      * Whether this spell requires targets when cast.

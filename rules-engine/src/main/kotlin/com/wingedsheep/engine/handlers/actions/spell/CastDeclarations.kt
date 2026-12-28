@@ -5,6 +5,10 @@ import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.sdk.scripting.ChoiceSlot
 import com.wingedsheep.sdk.scripting.KeywordAbility
 
+/** Replicate buys copies. Paying it never selects an alternate effect or set of targets. */
+internal val ChoiceSlot?.usesOptionalSpellText: Boolean
+    get() = this != null && this != ChoiceSlot.REPLICATED
+
 /** Bound optional-cost menu growth at the engine's token-materialization safety limit. */
 internal const val MAX_OPTIONAL_COST_REPEATS = com.wingedsheep.engine.core.GameLimits.MAX_TOKENS_PER_EFFECT
 
@@ -148,6 +152,22 @@ internal fun optionalCostDeclarations(
         }
     }
 
+/** Repeatable costs that can be paid independently, such as a printed and a granted replicate. */
+internal fun List<KeywordAbility.OptionalAdditionalCost>.hasSplitRepeatableCost(): Boolean =
+    size > 1 && all { it.multi } && (
+        all { it.declaredSlot == ChoiceSlot.REPLICATED } ||
+            (size == 2 && all { it.declaredSlot == ChoiceSlot.ADDITIONAL_COST_PAID && it.manaCost != null && it.additionalCost == null })
+        )
+
+private fun List<KeywordAbility.OptionalAdditionalCost>.payments(index: Int, times: Int, second: Int, counts: List<Int>): Int =
+    when {
+        !hasSplitRepeatableCost() -> times
+        counts.isNotEmpty() -> counts.getOrNull(index)?.takeIf { it in 0..MAX_OPTIONAL_COST_REPEATS } ?: 0
+        index == 0 -> times - second
+        index == 1 -> second
+        else -> 0
+    }
+
 /**
  * The mana half of [costs] each paid [times] times over, summed — "kicked with both" pays both
  * kickers' mana (CR 702.33b). Null when none of them has a mana half.
@@ -155,8 +175,13 @@ internal fun optionalCostDeclarations(
 internal fun optionalCostsManaPaid(
     costs: List<KeywordAbility.OptionalAdditionalCost>,
     times: Int,
+    second: Int = 0,
+    counts: List<Int> = emptyList(),
 ): com.wingedsheep.sdk.core.ManaCost? =
-    costs.mapNotNull { it.manaCostPaid(times) }
+    costs.mapIndexedNotNull { index, cost ->
+        val count = costs.payments(index, times, second, counts)
+        if (count > 0) cost.manaCostPaid(count) else null
+    }
         .reduceOrNull { a, b -> com.wingedsheep.sdk.core.ManaCost(a.symbols + b.symbols) }
 
 /**
@@ -167,8 +192,13 @@ internal fun optionalCostsManaPaid(
 internal fun optionalCostsAdditionalPaid(
     costs: List<KeywordAbility.OptionalAdditionalCost>,
     times: Int,
+    second: Int,
+    counts: List<Int>,
 ): com.wingedsheep.sdk.scripting.AdditionalCost? {
-    val halves = costs.mapNotNull { if (it.additionalCost != null) it.additionalCostPaid(times) else null }
+    val halves = costs.mapIndexedNotNull { index, cost ->
+        val count = costs.payments(index, times, second, counts)
+        if (count > 0) cost.additionalCostPaid(count) else null
+    }
     return if (halves.size <= 1) halves.firstOrNull() else com.wingedsheep.sdk.scripting.AdditionalCost.Composite(halves)
 }
 
@@ -178,3 +208,30 @@ internal fun optionalCostsAdditionalPaid(
  */
 internal fun chosenKickersLabel(costs: List<KeywordAbility.OptionalAdditionalCost>): String =
     "Kicked " + costs.joinToString(" + ") { it.manaCost?.toString() ?: it.additionalCost?.description.orEmpty() }
+
+/**
+ * The targets a non-modal cast's own text names (CR 601.2c), for the face, kicker, cleave or
+ * overload it was announced with. A target "of an opponent's choice they control" is bound to the
+ * opponent once they have chosen it ([CastSpell.opponentTargetChooserId]).
+ */
+internal fun ownTargetRequirements(
+    action: CastSpell,
+    cardDef: com.wingedsheep.sdk.model.CardDefinition,
+    transformedFace: com.wingedsheep.sdk.model.CardDefinition?,
+): List<com.wingedsheep.sdk.scripting.targets.TargetRequirement> {
+    val script = cardDef.script
+    val printed = when {
+        action.declaredCostSlot.usesOptionalSpellText && script.kickerTargetRequirements.isNotEmpty() -> script.kickerTargetRequirements
+        // Cleave (CR 702.148): removing bracketed text can change the legal target set (e.g.
+        // Fierce Retribution's "target [attacking] creature" → "target creature").
+        isCleaveCast(action, cardDef) && script.cleaveTargetRequirements.isNotEmpty() -> script.cleaveTargetRequirements
+        // Overload (CR 702.96b): "target" became "each", so the spell takes no targets.
+        isOverloadCast(action, cardDef) -> emptyList()
+        // Adventure / split face cast (CR 715 / 709) — the face's script; a disturb cast reads the
+        // back face's (CR 712.8c).
+        else -> (action.faceIndex?.let { cardDef.cardFaces.getOrNull(it)?.script } ?: transformedFace?.script ?: script)
+            .targetRequirements
+    }
+    val deciderId = action.opponentTargetChooserId ?: return printed
+    return printed.map { com.wingedsheep.engine.mechanics.targeting.ControllingOpponentTargets.bind(it, deciderId) }
+}

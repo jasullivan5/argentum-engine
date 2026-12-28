@@ -1,9 +1,10 @@
 package com.wingedsheep.engine.core
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
-import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.BattlefieldEntryTimestampComponent
@@ -18,7 +19,6 @@ import com.wingedsheep.sdk.scripting.NoMaximumHandSize
 import com.wingedsheep.sdk.scripting.SetMaximumHandSize
 import com.wingedsheep.sdk.scripting.StaticAbility
 import com.wingedsheep.sdk.scripting.references.Player
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * The single source of truth for a player's effective maximum hand size (CR 402.2).
@@ -75,10 +75,14 @@ object MaximumHandSize {
             candidates += it.timestamp to Op.NoMaximum
         }
         val projected = state.projectedState
-        for (permanentId in state.getBattlefield()) {
+        for (permanentId in state.abilitySources()) {
             val controllerId = projected.getController(permanentId) ?: continue
+            val projectedAbilities = projectedTimestamps(state, permanentId)
+            val printed = state.functioningCardDefinition(permanentId, cardRegistry)?.script?.staticAbilities.orEmpty()
+                .withTextChangesOf(state, permanentId)
+            if (projectedAbilities.isEmpty() && printed.isEmpty()) continue
             val context = EffectContext(sourceId = permanentId, controllerId = controllerId)
-            for ((ability, timestamp) in projectedTimestamps(state, permanentId)) {
+            for ((ability, timestamp) in projectedAbilities) {
                 when (ability) {
                     is NoMaximumHandSize ->
                         if (playerScopeIncludes(ability.player, playerId, controllerId, state, permanentId)) {
@@ -91,11 +95,8 @@ object MaximumHandSize {
                     else -> Unit
                 }
             }
-            val container = state.getEntity(permanentId) ?: continue
-            val cardDef = container.faceUpCardDefinition(cardRegistry) ?: continue
-            if (cardDef.script.staticAbilities.isEmpty()) continue
             val timestamp = entryTimestamp(state, permanentId)
-            for (raw in cardDef.script.staticAbilities) {
+            for (raw in printed) {
                 val setAbility = activeSetMaximumHandSize(state, raw, context, conditionEvaluator) ?: continue
                 if (!playerScopeIncludes(setAbility.player, playerId, controllerId, state, permanentId)) continue
                 val value = dynamicAmountEvaluator.evaluate(state, setAbility.amount, context)
@@ -142,14 +143,10 @@ object MaximumHandSize {
             val ability = abilities[index]
             val sourceId = sourceIds.getOrNull(index) ?: permanentId
             val timestamp = if (sourceId == permanentId) {
-                // Only grants projection itself applied (same filters as StateProjector's
-                // resolved-grant pass), so an expired grant can't re-date a printed instance.
-                val resolvedGrantTimestamp = state.grantedStaticAbilities
-                    .filter {
-                        it.entityId == permanentId && it.ability == ability && it.layerTimestamp != null &&
-                            GrantDurationGate.holds(state, permanentId, it.sourceId, it.duration)
-                    }
-                    .maxOfOrNull { it.layerTimestamp!! } ?: 0L
+                // Only live grants, so an expired or lost one can't re-date a printed instance.
+                val resolvedGrantTimestamp = projected.liveStaticGrants
+                    .filter { it.entityId == permanentId && it.ability == ability }
+                    .maxOfOrNull { it.layerTimestamp ?: 0L } ?: 0L
                 maxOf(holderTimestamp, resolvedGrantTimestamp)
             } else {
                 maxOf(holderTimestamp, entryTimestamp(state, sourceId))
@@ -204,7 +201,7 @@ object MaximumHandSize {
     ): Boolean =
         when (scope) {
             Player.You -> playerId == controllerId
-            Player.EachOpponent -> playerId != controllerId
+            Player.EachOpponent -> state.areOpponents(playerId, controllerId)
             Player.Each, Player.Any, Player.ActivePlayerFirst, Player.EachStartingWithYou,
             Player.EachStartingWithNextOpponent -> true
             // The opponent durably chosen as the source entered (Cursed Rack), read from the

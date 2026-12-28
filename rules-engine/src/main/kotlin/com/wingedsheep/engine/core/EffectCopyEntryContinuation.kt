@@ -13,6 +13,7 @@ data class EffectCopyEntryContinuation(
     val context: EffectContext,
     val entityId: EntityId,
     val replacement: EntersAsCopy,
+    val exilePair: CopyExilePair? = null,
 ) : AnswerContinuation
 
 /**
@@ -81,6 +82,19 @@ data class EffectEntryPaymentContinuation(
 ) : AnswerContinuation
 
 /**
+ * What [entityId], which an effect is putting onto the battlefield, devours (CR 702.82a). The
+ * resumer sacrifices the picks, records them on [context] and replays [effect]; the counters go on
+ * as it enters.
+ */
+@Serializable
+data class EffectEntryDevourContinuation(
+    val effect: Effect,
+    val context: EffectContext,
+    val entityId: EntityId,
+    val controllerId: EntityId,
+) : AnswerContinuation
+
+/**
  * Pauses a resolving permanent spell to ask whether to pay its
  * [com.wingedsheep.sdk.scripting.EntersOnlyIfPaid] [cost]. Paid, the rest of its entry runs;
  * declined, the card goes from the stack to its owner's graveyard and never enters.
@@ -89,5 +103,12 @@ data class EffectEntryPaymentContinuation(
 data class EntersOnlyIfPaidSpellContinuation(
     val spellId: EntityId,
     val payerId: EntityId,
+    val cost: com.wingedsheep.sdk.scripting.costs.PayCost,
+) : AnswerContinuation
+
+/** Holds a land play before its zone change while the player selects the entry payment. */
+@Serializable
+data class LandEntryPaymentContinuation(
+    val action: PlayLand,
     val cost: com.wingedsheep.sdk.scripting.costs.PayCost,
 ) : AnswerContinuation

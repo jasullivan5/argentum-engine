@@ -1377,7 +1377,7 @@
 // Bottomless Pool // Locker Room
 {
     "name": "Bottomless Pool // Locker Room",
-    "manaCost": "",
+    "manaCost": "{U}{4}{U}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, return up to one target creature to its owner's hand.\n//\nWhenever one or more creatures you control deal combat damage to a player, draw a card.",
     "metadata": {
@@ -1447,8 +1447,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Break Down the Door
@@ -1818,7 +1817,7 @@
 // Central Elevator // Promising Stairs
 {
     "name": "Central Elevator // Promising Stairs",
-    "manaCost": "",
+    "manaCost": "{3}{U}{2}{U}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, search your library for a Room card that doesn't have the same name as a Room you control, reveal it, put it into your hand, then shuffle.\n//\nAt the beginning of your upkeep, surveil 1. You win the game if there are eight or more different names among unlocked doors of Rooms you control.",
     "metadata": {
@@ -1950,8 +1949,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Chainsaw
@@ -2070,7 +2068,7 @@
 // Charred Foyer // Warped Space
 {
     "name": "Charred Foyer // Warped Space",
-    "manaCost": "",
+    "manaCost": "{3}{R}{4}{R}{R}",
     "typeLine": "Enchantment — Room",
     "oracleText": "At the beginning of your upkeep, exile the top card of your library. You may play it this turn.\n//\nOnce each turn, you may pay {0} rather than pay the mana cost for a spell you cast from exile.",
     "metadata": {
@@ -2159,8 +2157,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Clammy Prowler
@@ -2717,7 +2714,7 @@
                 "binding": "ATTACHED",
                 "effect": {
                     "type": "MoveToZone",
-                    "target": "EnchantedCreature",
+                    "target": "TriggeringEntity",
                     "destination": "Graveyard",
                     "byDestruction": true
                 }
@@ -3347,7 +3344,7 @@
 // Dazzling Theater // Prop Room
 {
     "name": "Dazzling Theater // Prop Room",
-    "manaCost": "",
+    "manaCost": "{3}{W}{2}{W}",
     "typeLine": "Enchantment — Room",
     "oracleText": "Creature spells you cast have convoke. (Your creatures can help cast those spells. Each creature you tap while casting a creature spell pays for {1} or one mana of that creature's color.)\n//\nUntap each creature you control during each other player's untap step.",
     "metadata": {
@@ -3389,8 +3386,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Defiant Survivor
@@ -3484,7 +3480,7 @@
 // Defiled Crypt // Cadaver Lab
 {
     "name": "Defiled Crypt // Cadaver Lab",
-    "manaCost": "",
+    "manaCost": "{3}{B}{B}",
     "typeLine": "Enchantment — Room",
     "oracleText": "Whenever one or more cards leave your graveyard, create a 2/2 black Horror enchantment creature token. This ability triggers only once each turn.\n//\nWhen you unlock this door, return target creature card from your graveyard to your hand.",
     "metadata": {
@@ -3557,8 +3553,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Demonic Counsel
@@ -3682,7 +3677,7 @@
 // Derelict Attic // Widow's Walk
 {
     "name": "Derelict Attic // Widow's Walk",
-    "manaCost": "",
+    "manaCost": "{2}{B}{3}{B}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, you draw two cards and you lose 2 life.\n//\nWhenever a creature you control attacks alone, it gets +1/+0 and gains deathtouch until end of turn.",
     "metadata": {
@@ -3772,8 +3767,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Dissection Tools
@@ -4105,7 +4099,7 @@
 // Dollmaker's Shop // Porcelain Gallery
 {
     "name": "Dollmaker's Shop // Porcelain Gallery",
-    "manaCost": "",
+    "manaCost": "{1}{W}{4}{W}{W}",
     "typeLine": "Enchantment — Room",
     "oracleText": "Whenever one or more non-Toy creatures you control attack a player, create a 1/1 white Toy artifact creature token.\n//\nCreatures you control have base power and toughness each equal to the number of creatures you control.",
     "metadata": {
@@ -4187,8 +4181,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Don't Make a Sound
@@ -4266,11 +4259,15 @@
                                 "source": {
                                     "type": "TopOfLibrary",
                                     "count": {
-                                        "type": "IfPositive",
-                                        "amount": {
+                                        "type": "Max",
+                                        "left": {
+                                            "type": "Fixed",
+                                            "amount": 0
+                                        },
+                                        "right": {
                                             "type": "Subtract",
                                             "left": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "You",
                                                 "zone": "Library"
                                             },
@@ -5136,45 +5133,55 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "GatherCards",
-                                        "source": {
-                                            "type": "FromZone",
-                                            "zone": "Hand"
-                                        },
-                                        "storeAs": "hand"
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "ForEach",
+                                    "space": {
+                                        "type": "IterationSpace.Players",
+                                        "players": "EachOpponent"
                                     },
-                                    {
-                                        "type": "SelectFromCollection",
-                                        "from": "hand",
-                                        "selection": {
-                                            "type": "ChooseExactly",
-                                            "count": {
-                                                "type": "Fixed",
-                                                "amount": 1
+                                    "body": {
+                                        "type": "Composite",
+                                        "effects": [
+                                            {
+                                                "type": "GatherCards",
+                                                "source": {
+                                                    "type": "FromZone",
+                                                    "zone": "Hand"
+                                                },
+                                                "storeAs": "gathered1"
+                                            },
+                                            {
+                                                "type": "SelectFromCollection",
+                                                "from": "gathered1",
+                                                "selection": {
+                                                    "type": "ChooseExactly",
+                                                    "count": {
+                                                        "type": "Fixed",
+                                                        "amount": 1
+                                                    }
+                                                },
+                                                "storeSelected": "selected2",
+                                                "prompt": "Choose a card to discard"
                                             }
-                                        },
-                                        "storeSelected": "discarded"
+                                        ]
                                     },
-                                    {
-                                        "type": "MoveCollection",
-                                        "from": "discarded",
-                                        "destination": {
-                                            "type": "ToZone",
-                                            "zone": "Graveyard"
-                                        },
-                                        "moveType": "Discard"
+                                    "collectCollections": {
+                                        "selected2": "collected3"
                                     }
-                                ]
-                            }
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "collected3",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard"
+                                    },
+                                    "moveType": "Discard"
+                                }
+                            ],
+                            "descriptionOverride": "Each opponent discards a card"
                         },
                         {
                             "type": "Gated",
@@ -6661,7 +6668,7 @@
 // Funeral Room // Awakening Hall
 {
     "name": "Funeral Room // Awakening Hall",
-    "manaCost": "",
+    "manaCost": "{2}{B}{6}{B}{B}",
     "typeLine": "Enchantment — Room",
     "oracleText": "Whenever a creature you control dies, each opponent loses 1 life and you gain 1 life.\n//\nWhen you unlock this door, return all creature cards from your graveyard to the battlefield.",
     "metadata": {
@@ -6755,8 +6762,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Get Out
@@ -6884,37 +6890,14 @@
                                 "type": "ToZone",
                                 "zone": "Battlefield"
                             },
-                            "storeMovedAs": "moved1",
                             "addCounterType": "FLYING",
-                            "filter": "creature"
-                        },
-                        {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Collection",
-                                "collection": "moved1"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "SetBaseStats",
-                                        "target": "IterationEntity",
-                                        "power": {
-                                            "type": "Fixed",
-                                            "amount": 1
-                                        },
-                                        "toughness": {
-                                            "type": "Fixed",
-                                            "amount": 1
-                                        }
-                                    },
-                                    {
-                                        "type": "AddCreatureType",
-                                        "subtype": "Spirit",
-                                        "target": "IterationEntity"
-                                    }
-                                ]
+                            "filter": "creature",
+                            "entersWith": {
+                                "addedSubtypes": [
+                                    "Spirit"
+                                ],
+                                "power": 1,
+                                "toughness": 1
                             }
                         },
                         {
@@ -7220,7 +7203,7 @@
 // Glassworks // Shattered Yard
 {
     "name": "Glassworks // Shattered Yard",
-    "manaCost": "",
+    "manaCost": "{2}{R}{4}{R}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, this Room deals 4 damage to target creature an opponent controls.\n//\nAt the beginning of your end step, this Room deals 1 damage to each opponent.",
     "metadata": {
@@ -7296,8 +7279,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Glimmer Seeker
@@ -7622,7 +7604,7 @@
 // Grand Entryway // Elegant Rotunda
 {
     "name": "Grand Entryway // Elegant Rotunda",
-    "manaCost": "",
+    "manaCost": "{1}{W}{2}{W}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, create a 1/1 white Glimmer enchantment creature token.\n//\nWhen you unlock this door, put a +1/+1 counter on each of up to two target creatures.",
     "metadata": {
@@ -7699,8 +7681,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Grasping Longneck
@@ -7749,7 +7730,7 @@
 // Greenhouse // Rickety Gazebo
 {
     "name": "Greenhouse // Rickety Gazebo",
-    "manaCost": "",
+    "manaCost": "{2}{G}{3}{G}",
     "typeLine": "Enchantment — Room",
     "oracleText": "Lands you control have \"{T}: Add one mana of any color.\"\n//\nWhen you unlock this door, mill four cards, then return up to two permanent cards from among them to your hand.",
     "metadata": {
@@ -7850,8 +7831,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Gremlin Tamer
@@ -10196,45 +10176,55 @@
                 },
                 {
                     "effect": {
-                        "type": "ForEach",
-                        "space": {
-                            "type": "IterationSpace.Players",
-                            "players": "EachOpponent"
-                        },
-                        "body": {
-                            "type": "Composite",
-                            "effects": [
-                                {
-                                    "type": "GatherCards",
-                                    "source": {
-                                        "type": "FromZone",
-                                        "zone": "Hand"
-                                    },
-                                    "storeAs": "hand"
+                        "type": "Composite",
+                        "effects": [
+                            {
+                                "type": "ForEach",
+                                "space": {
+                                    "type": "IterationSpace.Players",
+                                    "players": "EachOpponent"
                                 },
-                                {
-                                    "type": "SelectFromCollection",
-                                    "from": "hand",
-                                    "selection": {
-                                        "type": "ChooseExactly",
-                                        "count": {
-                                            "type": "Fixed",
-                                            "amount": 2
+                                "body": {
+                                    "type": "Composite",
+                                    "effects": [
+                                        {
+                                            "type": "GatherCards",
+                                            "source": {
+                                                "type": "FromZone",
+                                                "zone": "Hand"
+                                            },
+                                            "storeAs": "gathered1"
+                                        },
+                                        {
+                                            "type": "SelectFromCollection",
+                                            "from": "gathered1",
+                                            "selection": {
+                                                "type": "ChooseExactly",
+                                                "count": {
+                                                    "type": "Fixed",
+                                                    "amount": 2
+                                                }
+                                            },
+                                            "storeSelected": "selected2",
+                                            "prompt": "Choose 2 cards to discard"
                                         }
-                                    },
-                                    "storeSelected": "discarded"
+                                    ]
                                 },
-                                {
-                                    "type": "MoveCollection",
-                                    "from": "discarded",
-                                    "destination": {
-                                        "type": "ToZone",
-                                        "zone": "Graveyard"
-                                    },
-                                    "moveType": "Discard"
+                                "collectCollections": {
+                                    "selected2": "collected3"
                                 }
-                            ]
-                        }
+                            },
+                            {
+                                "type": "MoveCollection",
+                                "from": "collected3",
+                                "destination": {
+                                    "type": "ToZone",
+                                    "zone": "Graveyard"
+                                },
+                                "moveType": "Discard"
+                            }
+                        ],
+                        "descriptionOverride": "Each opponent discards 2 cards"
                     },
                     "description": "Each opponent discards two cards."
                 },
@@ -10981,7 +10971,10 @@
                         "amount": 5
                     }
                 },
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             },
             {
                 "id": "Marina Vendrell's Grimoire:2",
@@ -11112,7 +11105,7 @@
 // Meat Locker // Drowned Diner
 {
     "name": "Meat Locker // Drowned Diner",
-    "manaCost": "",
+    "manaCost": "{2}{U}{3}{U}{U}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, tap up to one target creature and put two stun counters on it.\n//\nWhen you unlock this door, draw three cards, then discard a card.",
     "metadata": {
@@ -11231,8 +11224,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Meathook Massacre II
@@ -11550,7 +11542,7 @@
 // Mirror Room // Fractured Realm
 {
     "name": "Mirror Room // Fractured Realm",
-    "manaCost": "",
+    "manaCost": "{2}{U}{5}{U}{U}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, create a token that's a copy of target creature you control, except it's a Reflection in addition to its other creature types.\n//\nIf a triggered ability of a permanent you control triggers, that ability triggers an additional time.",
     "metadata": {
@@ -11610,14 +11602,13 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Moldering Gym // Weight Room
 {
     "name": "Moldering Gym // Weight Room",
-    "manaCost": "",
+    "manaCost": "{2}{G}{5}{G}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, search your library for a basic land card, put it onto the battlefield tapped, then shuffle.\n//\nWhen you unlock this door, manifest dread, then put three +1/+1 counters on that creature.",
     "metadata": {
@@ -11767,8 +11758,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Monstrous Emergence
@@ -12195,7 +12185,8 @@
                                     "type": "BoundVariable",
                                     "name": "t0"
                                 },
-                                "destination": "Battlefield"
+                                "destination": "Battlefield",
+                                "fromZone": "Exile"
                             }
                         },
                         {
@@ -12366,7 +12357,7 @@
             }
         ],
         "staticAbilities": [
-            "SuppressHexproofForGroup",
+            "SuppressTargetingKeywordForGroup",
             "SuppressWardForGroup"
         ]
     },
@@ -13925,7 +13916,7 @@
 // Painter's Studio // Defaced Gallery
 {
     "name": "Painter's Studio // Defaced Gallery",
-    "manaCost": "",
+    "manaCost": "{2}{R}{1}{R}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, exile the top two cards of your library. You may play them until the end of your next turn.\n//\nWhenever you attack, attacking creatures you control get +1/+0 until end of turn.",
     "metadata": {
@@ -14024,8 +14015,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Paranormal Analyst
@@ -14092,7 +14082,12 @@
                 "counterType": "MINUS_ONE_MINUS_ONE",
                 "count": 2,
                 "selfOnly": true,
-                "condition": "WasCastFromHand"
+                "condition": {
+                    "type": "WasCast",
+                    "zone": "Hand",
+                    "caster": "You",
+                    "zoneOwner": "You"
+                }
             }
         ]
     },
@@ -14963,7 +14958,7 @@
                 },
                 "binding": "ANY",
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -15018,7 +15013,7 @@
 // Restricted Office // Lecture Hall
 {
     "name": "Restricted Office // Lecture Hall",
-    "manaCost": "",
+    "manaCost": "{2}{W}{W}{5}{U}{U}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, destroy all creatures with power 3 or greater.\n//\nOther permanents you control have hexproof.",
     "metadata": {
@@ -15050,7 +15045,9 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": "creature pow>=3"
+                                        "group": {
+                                            "baseFilter": "creature pow>=3"
+                                        }
                                     },
                                     "storeAs": "destroyAll_gathered"
                                 },
@@ -15088,8 +15085,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Resurrected Cultist
@@ -15377,7 +15373,7 @@
 // Roaring Furnace // Steaming Sauna
 {
     "name": "Roaring Furnace // Steaming Sauna",
-    "manaCost": "",
+    "manaCost": "{1}{R}{3}{U}{U}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, this Room deals damage equal to the number of cards in your hand to target creature an opponent controls.\n//\nYou have no maximum hand size.\nAt the beginning of your end step, draw a card.",
     "metadata": {
@@ -15405,7 +15401,7 @@
                         "effect": {
                             "type": "DealDamage",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
@@ -15455,8 +15451,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Rootwise Survivor
@@ -15631,7 +15626,7 @@
                                 "statePredicates": [
                                     {
                                         "type": "StateNot",
-                                        "predicate": "IsAttachedToBySource"
+                                        "predicate": "IsTriggeringEntity"
                                     }
                                 ]
                             },
@@ -16228,11 +16223,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -16240,32 +16236,6 @@
                         "baseFilter": "nonland permanent ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Sheltered by Ghosts:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ],
@@ -16684,7 +16654,7 @@
 // Smoky Lounge // Misty Salon
 {
     "name": "Smoky Lounge // Misty Salon",
-    "manaCost": "",
+    "manaCost": "{2}{R}{3}{U}",
     "typeLine": "Enchantment — Room",
     "oracleText": "At the beginning of your first main phase, add {R}{R}. Spend this mana only to cast Room spells and unlock doors.\n//\nWhen you unlock this door, create an X/X blue Spirit creature token with flying, where X is the number of unlocked doors among Rooms you control.",
     "metadata": {
@@ -16770,8 +16740,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Spectral Snatcher
@@ -16958,7 +16927,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "creature tapped"
+                                    "group": {
+                                        "baseFilter": "creature tapped"
+                                    }
                                 },
                                 "storeAs": "destroyAll_gathered"
                             },
@@ -16983,7 +16954,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "creature untapped"
+                                    "group": {
+                                        "baseFilter": "creature untapped"
+                                    }
                                 },
                                 "storeAs": "destroyAll_gathered"
                             },
@@ -17155,7 +17128,7 @@
                 "binding": "ATTACHED",
                 "effect": {
                     "type": "MoveToZone",
-                    "target": "EnchantedCreature",
+                    "target": "TriggeringEntity",
                     "destination": "Graveyard",
                     "byDestruction": true
                 },
@@ -17411,7 +17384,7 @@
 // Surgical Suite // Hospital Room
 {
     "name": "Surgical Suite // Hospital Room",
-    "manaCost": "",
+    "manaCost": "{1}{W}{3}{W}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, return target creature card with mana value 3 or less from your graveyard to the battlefield.\n//\nWhenever you attack, put a +1/+1 counter on target attacking creature.",
     "metadata": {
@@ -17489,8 +17462,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // The Jolly Balloon Man
@@ -17587,7 +17559,7 @@
     "script": {
         "replacementEffects": [
             {
-                "type": "ReplaceDamageWithMill",
+                "type": "PreventDamage",
                 "appliesTo": {
                     "type": "DamageEvent",
                     "recipient": {
@@ -17597,6 +17569,33 @@
                     "source": {
                         "controllerPredicate": "ControlledByYou"
                     }
+                },
+                "onPrevented": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "GatherCards",
+                            "source": {
+                                "type": "TopOfLibrary",
+                                "count": {
+                                    "type": "ContextProperty",
+                                    "key": "WOULD_BE_DAMAGE_AMOUNT"
+                                },
+                                "player": "EachOpponent",
+                                "isMill": true
+                            },
+                            "storeAs": "milled"
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "milled",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard",
+                                "player": "EachOpponent"
+                            }
+                        }
+                    ]
                 }
             }
         ]
@@ -18333,7 +18332,7 @@
 // Ticket Booth // Tunnel of Hate
 {
     "name": "Ticket Booth // Tunnel of Hate",
-    "manaCost": "",
+    "manaCost": "{2}{R}{4}{R}{R}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, manifest dread.\n//\nWhenever you attack, target attacking creature gains double strike until end of turn.",
     "metadata": {
@@ -18440,8 +18439,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Toby, Beastie Befriender
@@ -18559,11 +18557,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -18571,32 +18570,6 @@
                         "baseFilter": "artifact|creature|enchantment ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Trapped in the Screen:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -19199,7 +19172,7 @@
                 "count": 1,
                 "selfOnly": true,
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 }
             }
@@ -19327,7 +19300,7 @@
 // Underwater Tunnel // Slimy Aquarium
 {
     "name": "Underwater Tunnel // Slimy Aquarium",
-    "manaCost": "",
+    "manaCost": "{U}{3}{U}",
     "typeLine": "Enchantment — Room",
     "oracleText": "When you unlock this door, surveil 2.\n//\nWhen you unlock this door, manifest dread, then put a +1/+1 counter on that creature.",
     "metadata": {
@@ -19432,14 +19405,13 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Unholy Annex // Ritual Chamber
 {
     "name": "Unholy Annex // Ritual Chamber",
-    "manaCost": "",
+    "manaCost": "{2}{B}{3}{B}{B}",
     "typeLine": "Enchantment — Room",
     "oracleText": "At the beginning of your end step, draw a card. If you control a Demon, each opponent loses 2 life and you gain 2 life. Otherwise, you lose 2 life.\n//\nWhen you unlock this door, create a 6/6 black Demon creature token with flying.",
     "metadata": {
@@ -19558,8 +19530,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Unidentified Hovership
@@ -20918,45 +20889,55 @@
                                 }
                             },
                             "then": {
-                                "type": "ForEach",
-                                "space": {
-                                    "type": "IterationSpace.Players",
-                                    "players": "EachOpponent"
-                                },
-                                "body": {
-                                    "type": "Composite",
-                                    "effects": [
-                                        {
-                                            "type": "GatherCards",
-                                            "source": {
-                                                "type": "FromZone",
-                                                "zone": "Hand"
-                                            },
-                                            "storeAs": "hand"
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "ForEach",
+                                        "space": {
+                                            "type": "IterationSpace.Players",
+                                            "players": "EachOpponent"
                                         },
-                                        {
-                                            "type": "SelectFromCollection",
-                                            "from": "hand",
-                                            "selection": {
-                                                "type": "ChooseExactly",
-                                                "count": {
-                                                    "type": "Fixed",
-                                                    "amount": 1
+                                        "body": {
+                                            "type": "Composite",
+                                            "effects": [
+                                                {
+                                                    "type": "GatherCards",
+                                                    "source": {
+                                                        "type": "FromZone",
+                                                        "zone": "Hand"
+                                                    },
+                                                    "storeAs": "gathered1"
+                                                },
+                                                {
+                                                    "type": "SelectFromCollection",
+                                                    "from": "gathered1",
+                                                    "selection": {
+                                                        "type": "ChooseExactly",
+                                                        "count": {
+                                                            "type": "Fixed",
+                                                            "amount": 1
+                                                        }
+                                                    },
+                                                    "storeSelected": "selected2",
+                                                    "prompt": "Choose a card to discard"
                                                 }
-                                            },
-                                            "storeSelected": "discarded"
+                                            ]
                                         },
-                                        {
-                                            "type": "MoveCollection",
-                                            "from": "discarded",
-                                            "destination": {
-                                                "type": "ToZone",
-                                                "zone": "Graveyard"
-                                            },
-                                            "moveType": "Discard"
+                                        "collectCollections": {
+                                            "selected2": "collected3"
                                         }
-                                    ]
-                                }
+                                    },
+                                    {
+                                        "type": "MoveCollection",
+                                        "from": "collected3",
+                                        "destination": {
+                                            "type": "ToZone",
+                                            "zone": "Graveyard"
+                                        },
+                                        "moveType": "Discard"
+                                    }
+                                ],
+                                "descriptionOverride": "Each opponent discards a card"
                             }
                         },
                         {
@@ -21069,45 +21050,55 @@
                                 }
                             },
                             "then": {
-                                "type": "ForEach",
-                                "space": {
-                                    "type": "IterationSpace.Players",
-                                    "players": "EachOpponent"
-                                },
-                                "body": {
-                                    "type": "Composite",
-                                    "effects": [
-                                        {
-                                            "type": "GatherCards",
-                                            "source": {
-                                                "type": "FromZone",
-                                                "zone": "Hand"
-                                            },
-                                            "storeAs": "hand"
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "ForEach",
+                                        "space": {
+                                            "type": "IterationSpace.Players",
+                                            "players": "EachOpponent"
                                         },
-                                        {
-                                            "type": "SelectFromCollection",
-                                            "from": "hand",
-                                            "selection": {
-                                                "type": "ChooseExactly",
-                                                "count": {
-                                                    "type": "Fixed",
-                                                    "amount": 1
+                                        "body": {
+                                            "type": "Composite",
+                                            "effects": [
+                                                {
+                                                    "type": "GatherCards",
+                                                    "source": {
+                                                        "type": "FromZone",
+                                                        "zone": "Hand"
+                                                    },
+                                                    "storeAs": "gathered1"
+                                                },
+                                                {
+                                                    "type": "SelectFromCollection",
+                                                    "from": "gathered1",
+                                                    "selection": {
+                                                        "type": "ChooseExactly",
+                                                        "count": {
+                                                            "type": "Fixed",
+                                                            "amount": 1
+                                                        }
+                                                    },
+                                                    "storeSelected": "selected2",
+                                                    "prompt": "Choose a card to discard"
                                                 }
-                                            },
-                                            "storeSelected": "discarded"
+                                            ]
                                         },
-                                        {
-                                            "type": "MoveCollection",
-                                            "from": "discarded",
-                                            "destination": {
-                                                "type": "ToZone",
-                                                "zone": "Graveyard"
-                                            },
-                                            "moveType": "Discard"
+                                        "collectCollections": {
+                                            "selected2": "collected3"
                                         }
-                                    ]
-                                }
+                                    },
+                                    {
+                                        "type": "MoveCollection",
+                                        "from": "collected3",
+                                        "destination": {
+                                            "type": "ToZone",
+                                            "zone": "Graveyard"
+                                        },
+                                        "moveType": "Discard"
+                                    }
+                                ],
+                                "descriptionOverride": "Each opponent discards a card"
                             }
                         },
                         {
@@ -21345,7 +21336,7 @@
 // Walk-In Closet // Forgotten Cellar
 {
     "name": "Walk-In Closet // Forgotten Cellar",
-    "manaCost": "",
+    "manaCost": "{2}{G}{3}{G}{G}",
     "typeLine": "Enchantment — Room",
     "oracleText": "You may play lands from your graveyard.\n//\nWhen you unlock this door, you may cast spells from your graveyard this turn, and if a card would be put into your graveyard from anywhere this turn, exile it instead.",
     "metadata": {
@@ -21389,7 +21380,8 @@
                                         "type": "MayCastFromGraveyard",
                                         "filter": "nonland"
                                     },
-                                    "target": "Self"
+                                    "target": "Self",
+                                    "gainsAbility": false
                                 },
                                 {
                                     "type": "GrantReplacementEffect",
@@ -21398,7 +21390,7 @@
                                         "newDestination": "Exile",
                                         "appliesTo": {
                                             "type": "ZoneChangeEvent",
-                                            "filter": "own:you",
+                                            "filter": "nontoken own:you",
                                             "to": "Graveyard"
                                         }
                                     }
@@ -21410,8 +21402,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Waltz of Rage

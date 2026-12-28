@@ -87,15 +87,13 @@
                     "scope": "Self"
                 },
                 "powerBonus": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "artifact Equipment ctrl:you"
                 },
                 "toughnessBonus": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "artifact Equipment ctrl:you"
                 }
             }
@@ -285,12 +283,14 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        "IsLegendary"
-                                    ],
-                                    "controllerPredicate": "ControlledByYou"
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            "IsLegendary"
+                                        ],
+                                        "controllerPredicate": "ControlledByYou"
+                                    }
                                 }
                             },
                             "storeAs": "gathered0"
@@ -472,8 +472,14 @@
         "staticAbilities": [
             {
                 "type": "SetBasePowerToughnessDynamicStatic",
-                "power": "YourLifeTotal",
-                "toughness": "YourLifeTotal",
+                "power": {
+                    "type": "LifeTotal",
+                    "player": "You"
+                },
+                "toughness": {
+                    "type": "LifeTotal",
+                    "player": "You"
+                },
                 "filter": {
                     "baseFilter": "permanent",
                     "scope": "AttachedTo"
@@ -1079,7 +1085,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -1530,7 +1537,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -1902,7 +1910,9 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": "artifact Equipment",
+                                    "group": {
+                                        "baseFilter": "artifact Equipment"
+                                    },
                                     "player": "You"
                                 },
                                 "storeAs": "gathered0"
@@ -1989,7 +1999,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -3314,7 +3325,7 @@
                         "filter": "creature Artificer"
                     },
                     "right": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "Artificer"
@@ -3328,7 +3339,7 @@
                         "filter": "creature Artificer"
                     },
                     "right": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "Artificer"
@@ -3957,7 +3968,7 @@
                     "powerModifier": {
                         "type": "Multiply",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "permanent"
@@ -3967,7 +3978,7 @@
                     "toughnessModifier": {
                         "type": "Multiply",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "permanent"
@@ -4893,7 +4904,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -5555,7 +5567,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -6170,7 +6183,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -6653,7 +6666,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard",
                         "filter": "permanent"
@@ -6676,7 +6689,7 @@
             "power": {
                 "type": "Dynamic",
                 "source": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "permanent"
@@ -7119,7 +7132,7 @@
                     "gate": {
                         "type": "Gate.WhenCondition",
                         "condition": {
-                            "type": "WasCastFromZone",
+                            "type": "WasCast",
                             "zone": "Graveyard"
                         }
                     },
@@ -7638,13 +7651,13 @@
                     "effects": [
                         {
                             "type": "TapUntap",
-                            "target": "EquippedCreature",
+                            "target": "TriggeringEntity",
                             "tap": false
                         },
                         "AddCombatPhase"
                     ]
                 },
-                "oncePerTurn": true
+                "interveningIf": "IsFirstCombatPhaseOfTurn"
             }
         ],
         "activatedAbilities": [
@@ -7832,7 +7845,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "creature Samurai",
+                                            "group": {
+                                                "baseFilter": "creature Samurai"
+                                            },
                                             "player": "You"
                                         },
                                         "storeAs": "gathered6"
@@ -7940,7 +7955,9 @@
                                         "type": "GatherCards",
                                         "source": {
                                             "type": "BattlefieldMatching",
-                                            "filter": "creature Samurai",
+                                            "group": {
+                                                "baseFilter": "creature Samurai"
+                                            },
                                             "player": "You"
                                         },
                                         "storeAs": "gathered6"
@@ -8851,45 +8868,55 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ForEach",
-                    "space": {
-                        "type": "IterationSpace.Players",
-                        "players": "EachOpponent"
-                    },
-                    "body": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "GatherCards",
-                                "source": {
-                                    "type": "FromZone",
-                                    "zone": "Hand"
-                                },
-                                "storeAs": "hand"
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "EachOpponent"
                             },
-                            {
-                                "type": "SelectFromCollection",
-                                "from": "hand",
-                                "selection": {
-                                    "type": "ChooseExactly",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
                                     }
-                                },
-                                "storeSelected": "discarded"
+                                ]
                             },
-                            {
-                                "type": "MoveCollection",
-                                "from": "discarded",
-                                "destination": {
-                                    "type": "ToZone",
-                                    "zone": "Graveyard"
-                                },
-                                "moveType": "Discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
                             }
-                        ]
-                    }
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "collected3",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            },
+                            "moveType": "Discard"
+                        }
+                    ],
+                    "descriptionOverride": "Each opponent discards a card"
                 }
             }
         ]
@@ -10396,9 +10423,8 @@
                 {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "artifact Equipment"
                     },
                     "target": "TargetController"
@@ -10588,65 +10614,47 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "GatherCards",
-                            "source": {
-                                "type": "FromZone",
-                                "zone": "Hand"
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "ActivePlayerFirst"
                             },
-                            "storeAs": "gathered0"
-                        },
-                        {
-                            "type": "SelectFromCollection",
-                            "from": "gathered0",
-                            "selection": {
-                                "type": "ChooseExactly",
-                                "count": {
-                                    "type": "Fixed",
-                                    "amount": 1
-                                }
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
+                                    }
+                                ]
                             },
-                            "storeSelected": "selected1",
-                            "prompt": "Choose a card to discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
+                            }
                         },
                         {
                             "type": "MoveCollection",
-                            "from": "selected1",
+                            "from": "collected3",
                             "destination": {
                                 "type": "ToZone",
                                 "zone": "Graveyard"
-                            },
-                            "moveType": "Discard"
-                        },
-                        {
-                            "type": "GatherCards",
-                            "source": {
-                                "type": "FromZone",
-                                "zone": "Hand",
-                                "player": "AnOpponent"
-                            },
-                            "storeAs": "gathered3"
-                        },
-                        {
-                            "type": "SelectFromCollection",
-                            "from": "gathered3",
-                            "selection": {
-                                "type": "ChooseExactly",
-                                "count": {
-                                    "type": "Fixed",
-                                    "amount": 1
-                                }
-                            },
-                            "chooser": "Opponent",
-                            "storeSelected": "selected4",
-                            "prompt": "Choose a card to discard"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "selected4",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Graveyard",
-                                "player": "AnOpponent"
                             },
                             "moveType": "Discard"
                         },
@@ -10655,8 +10663,7 @@
                             "count": {
                                 "type": "DistinctCardTypesInCollections",
                                 "collections": [
-                                    "selected1",
-                                    "selected4"
+                                    "collected3"
                                 ]
                             }
                         }
@@ -10671,65 +10678,47 @@
                     "type": "Composite",
                     "effects": [
                         {
-                            "type": "GatherCards",
-                            "source": {
-                                "type": "FromZone",
-                                "zone": "Hand"
+                            "type": "ForEach",
+                            "space": {
+                                "type": "IterationSpace.Players",
+                                "players": "ActivePlayerFirst"
                             },
-                            "storeAs": "gathered0"
-                        },
-                        {
-                            "type": "SelectFromCollection",
-                            "from": "gathered0",
-                            "selection": {
-                                "type": "ChooseExactly",
-                                "count": {
-                                    "type": "Fixed",
-                                    "amount": 1
-                                }
+                            "body": {
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GatherCards",
+                                        "source": {
+                                            "type": "FromZone",
+                                            "zone": "Hand"
+                                        },
+                                        "storeAs": "gathered1"
+                                    },
+                                    {
+                                        "type": "SelectFromCollection",
+                                        "from": "gathered1",
+                                        "selection": {
+                                            "type": "ChooseExactly",
+                                            "count": {
+                                                "type": "Fixed",
+                                                "amount": 1
+                                            }
+                                        },
+                                        "storeSelected": "selected2",
+                                        "prompt": "Choose a card to discard"
+                                    }
+                                ]
                             },
-                            "storeSelected": "selected1",
-                            "prompt": "Choose a card to discard"
+                            "collectCollections": {
+                                "selected2": "collected3"
+                            }
                         },
                         {
                             "type": "MoveCollection",
-                            "from": "selected1",
+                            "from": "collected3",
                             "destination": {
                                 "type": "ToZone",
                                 "zone": "Graveyard"
-                            },
-                            "moveType": "Discard"
-                        },
-                        {
-                            "type": "GatherCards",
-                            "source": {
-                                "type": "FromZone",
-                                "zone": "Hand",
-                                "player": "AnOpponent"
-                            },
-                            "storeAs": "gathered3"
-                        },
-                        {
-                            "type": "SelectFromCollection",
-                            "from": "gathered3",
-                            "selection": {
-                                "type": "ChooseExactly",
-                                "count": {
-                                    "type": "Fixed",
-                                    "amount": 1
-                                }
-                            },
-                            "chooser": "Opponent",
-                            "storeSelected": "selected4",
-                            "prompt": "Choose a card to discard"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "selected4",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Graveyard",
-                                "player": "AnOpponent"
                             },
                             "moveType": "Discard"
                         },
@@ -10738,8 +10727,7 @@
                             "count": {
                                 "type": "DistinctCardTypesInCollections",
                                 "collections": [
-                                    "selected1",
-                                    "selected4"
+                                    "collected3"
                                 ]
                             }
                         }
@@ -11704,7 +11692,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -11758,9 +11747,8 @@
                 "powerBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "artifact"
                     },
                     "multiplier": 2
@@ -11768,9 +11756,8 @@
                 "toughnessBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "artifact"
                     },
                     "multiplier": 2
@@ -12553,7 +12540,9 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": "creature|artifact",
+                                        "group": {
+                                            "baseFilter": "creature|artifact"
+                                        },
                                         "player": "You"
                                     },
                                     "storeAs": "gathered0"
@@ -12675,7 +12664,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -12989,7 +12979,7 @@
                     "gate": {
                         "type": "Gate.WhenCondition",
                         "condition": {
-                            "type": "WasCastFromZone",
+                            "type": "WasCast",
                             "zone": "Graveyard"
                         }
                     },
@@ -13074,7 +13064,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -13236,23 +13227,8 @@
             {
                 "type": "MayCastFromGraveyard",
                 "filter": "artifact",
-                "lifeCost": 3
-            }
-        ],
-        "replacementEffects": [
-            {
-                "type": "EntersWithCounters",
-                "counterType": "FINALITY",
-                "count": 1,
-                "condition": {
-                    "type": "WasCastFromZone",
-                    "zone": "Graveyard"
-                },
-                "appliesTo": {
-                    "type": "ZoneChangeEvent",
-                    "filter": "artifact ctrl:you",
-                    "to": "Battlefield"
-                }
+                "lifeCost": 3,
+                "entersWithCounter": "FINALITY"
             }
         ]
     },
@@ -13302,9 +13278,8 @@
                             "type": "AddDynamicCounters",
                             "counterType": "STUN",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateBattlefield",
                                 "player": "You",
-                                "zone": "Battlefield",
                                 "filter": {
                                     "cardPredicates": [
                                         "IsLand",
@@ -13323,9 +13298,8 @@
                         {
                             "type": "GainLife",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateBattlefield",
                                 "player": "You",
-                                "zone": "Battlefield",
                                 "filter": {
                                     "cardPredicates": [
                                         "IsLand",
@@ -13526,7 +13500,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -14084,9 +14059,8 @@
                     "type": "SetBaseStats",
                     "target": "Self",
                     "power": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "land Town"
                     },
                     "duration": "EndOfTurn"
@@ -14945,7 +14919,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -15470,7 +15445,7 @@
                     "gate": {
                         "type": "Gate.WhenCondition",
                         "condition": {
-                            "type": "WasCastFromZone",
+                            "type": "WasCast",
                             "zone": "Graveyard"
                         }
                     },
@@ -15685,15 +15660,13 @@
                 "effect": {
                     "type": "ModifyStats",
                     "powerModifier": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "creature"
                     },
                     "toughnessModifier": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "creature"
                     },
                     "target": {
@@ -16245,7 +16218,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -16423,7 +16397,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -17877,7 +17852,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Graveyard"
                     },
@@ -18786,15 +18761,13 @@
             "amount": {
                 "type": "Add",
                 "left": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "creature"
                 },
                 "right": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "artifact Equipment"
                 }
             },
@@ -20508,30 +20481,32 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        {
-                                            "type": "NotSubtype",
-                                            "subtype": "Kraken"
-                                        },
-                                        {
-                                            "type": "NotSubtype",
-                                            "subtype": "Leviathan"
-                                        },
-                                        {
-                                            "type": "NotSubtype",
-                                            "subtype": "Merfolk"
-                                        },
-                                        {
-                                            "type": "NotSubtype",
-                                            "subtype": "Octopus"
-                                        },
-                                        {
-                                            "type": "NotSubtype",
-                                            "subtype": "Serpent"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "NotSubtype",
+                                                "subtype": "Kraken"
+                                            },
+                                            {
+                                                "type": "NotSubtype",
+                                                "subtype": "Leviathan"
+                                            },
+                                            {
+                                                "type": "NotSubtype",
+                                                "subtype": "Merfolk"
+                                            },
+                                            {
+                                                "type": "NotSubtype",
+                                                "subtype": "Octopus"
+                                            },
+                                            {
+                                                "type": "NotSubtype",
+                                                "subtype": "Serpent"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "returnAllToHand_gathered"
@@ -21074,7 +21049,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -21297,7 +21273,7 @@
                     "condition": {
                         "type": "CounterCondition.UnlessPaysDynamic",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -22177,7 +22153,7 @@
                     "effect": {
                         "type": "DealDamage",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "noncreature nonland"
@@ -22246,11 +22222,11 @@
             "count": {
                 "type": "Conditional",
                 "condition": {
-                    "type": "WasCastFromZone",
+                    "type": "WasCast",
                     "zone": "Graveyard"
                 },
                 "ifTrue": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "You",
                     "zone": "Graveyard",
                     "filter": "creature"
@@ -22805,15 +22781,13 @@
                     "body": {
                         "type": "ModifyStats",
                         "powerModifier": {
-                            "type": "Count",
+                            "type": "AggregateBattlefield",
                             "player": "You",
-                            "zone": "Battlefield",
                             "filter": "land Town"
                         },
                         "toughnessModifier": {
-                            "type": "Count",
+                            "type": "AggregateBattlefield",
                             "player": "You",
-                            "zone": "Battlefield",
                             "filter": "land Town"
                         },
                         "target": "IterationEntity"
@@ -22879,7 +22853,7 @@
                             "source": {
                                 "type": "TopOfLibrary",
                                 "count": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "You",
                                     "zone": "Hand"
                                 },
@@ -23043,7 +23017,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -23968,7 +23943,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "artifact|creature"
+                        "group": {
+                            "baseFilter": "artifact|creature"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -23981,7 +23958,7 @@
                     },
                     "moveType": "Destroy"
                 },
-                "EndTheTurn"
+                "EndTurnOrPhase"
             ]
         }
     },
@@ -24288,7 +24265,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard"
                             },
@@ -25660,7 +25637,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -25845,11 +25823,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -25857,32 +25836,6 @@
                         "baseFilter": "nonland permanent ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "White Auracite:3",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ],
@@ -25938,7 +25891,8 @@
                             "creatureTypes": [
                                 "Hero"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030"
+                            "imageUri": "https://cards.scryfall.io/normal/front/d/0/d0657ce1-bf75-4007-ac1b-0623eb263357.jpg?1748704030",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -26586,7 +26540,7 @@
                             }
                         },
                         {
-                            "type": "MoveAllLastKnownCounters",
+                            "type": "PutSameCounters",
                             "target": {
                                 "type": "BoundVariable",
                                 "name": "t0"
@@ -26764,7 +26718,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "land",
+                                "group": {
+                                    "baseFilter": "land"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"

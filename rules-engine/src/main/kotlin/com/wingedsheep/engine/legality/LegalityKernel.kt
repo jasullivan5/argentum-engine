@@ -1,12 +1,14 @@
 package com.wingedsheep.engine.legality
 
+import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.actions.spell.CastZoneResolver
 import com.wingedsheep.engine.mechanics.OnceOnlyActivationAllowance
 import com.wingedsheep.engine.registry.CardRegistry
-import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ComponentContainer
+import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.AbilityActivatedThisTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.ExileEntryTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.LinkedExileComponent
@@ -14,8 +16,10 @@ import com.wingedsheep.engine.state.components.battlefield.MayCastFromLinkedExil
 import com.wingedsheep.engine.state.components.battlefield.SummoningSicknessComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
-import com.wingedsheep.engine.state.components.identity.FaceDownComponent
-import com.wingedsheep.engine.state.components.identity.RoomFaceStatics
+import com.wingedsheep.engine.state.components.identity.functioningPrintedStatics
+import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
+import com.wingedsheep.sdk.core.Step
+import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.CardScript
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.ActivatedAbility
@@ -24,6 +28,8 @@ import com.wingedsheep.sdk.scripting.CastRestriction
 import com.wingedsheep.sdk.scripting.ConditionalStaticAbility
 import com.wingedsheep.sdk.scripting.GrantMayCastFromLinkedExile
 import com.wingedsheep.sdk.scripting.StaticAbility
+import com.wingedsheep.sdk.scripting.conditions.IsInPhase
+import com.wingedsheep.sdk.scripting.conditions.IsInStep
 
 /**
  * The one place that decides whether an [ActivationRestriction] or a [CastRestriction] holds.
@@ -105,8 +111,11 @@ class LegalityKernel(
         }
         is ActivationRestriction.MaxPerTurn -> {
             val tracker = state.getEntity(sourceId)?.get<AbilityActivatedThisTurnComponent>()
-            if ((tracker?.activationCount(ability.id) ?: 0) >= restriction.count)
-                "This ability can't be activated more than ${restriction.count} times each turn"
+            val maximum = restriction.dynamicCount?.let {
+                conditionEvaluator.amounts.evaluate(state, it, EffectContext(sourceId = sourceId, controllerId = playerId))
+            } ?: restriction.count
+            if ((tracker?.activationCount(ability.id) ?: 0) >= maximum)
+                "This ability can't be activated more than $maximum times each turn"
             else null
         }
         is ActivationRestriction.Once ->
@@ -136,15 +145,6 @@ class LegalityKernel(
         activationRestrictionFailure(state, playerId, sourceId, it, ability)
     }
 
-    /** Boolean spelling of [activationRestrictionFailure]. */
-    fun activationRestrictionMet(
-        state: GameState,
-        playerId: EntityId,
-        sourceId: EntityId,
-        restriction: ActivationRestriction,
-        ability: ActivatedAbility,
-    ): Boolean = activationRestrictionFailure(state, playerId, sourceId, restriction, ability) == null
-
     /** Boolean spelling of [activationRestrictionsFailure]. */
     fun activationRestrictionsMet(
         state: GameState,
@@ -162,9 +162,10 @@ class LegalityKernel(
         state: GameState,
         playerId: EntityId,
         restrictions: List<CastRestriction>,
+        spellCardId: EntityId? = null,
     ): String? {
         if (restrictions.isEmpty()) return null
-        val context = EffectContext(sourceId = null, controllerId = playerId, targets = emptyList(), xValue = 0)
+        val context = EffectContext(sourceId = spellCardId, controllerId = playerId)
         return restrictions.firstNotNullOfOrNull { castRestrictionFailure(state, it, context) }
     }
 
@@ -179,9 +180,30 @@ class LegalityKernel(
         return conditionEvaluator.amounts.evaluate(state, cap, context).coerceAtLeast(0)
     }
 
+    /**
+     * A bounded number chosen as a spell is cast, with no {X} in its mana cost. Its range
+     * applies even when the caster pays no mana. A printed {X} instead follows the paying
+     * route, which can restrict X further or fix it at zero.
+     */
+    fun nonManaSpellX(state: GameState, cast: CastSpell, card: CardDefinition): IntRange? {
+        if (card.script.xMaximum == null || card.manaCost.hasX || cast.castFaceDown || cast.faceIndex != null) return null
+        val cap = spellXMaximum(state, cast.playerId, cast.cardId, card.script) ?: return null
+        return card.script.xMinimum..cap
+    }
+
+    /** Each opponent supplies one legal announcement, never an intermediate value (CR 107.3c). */
+    fun definedSpellXValues(state: GameState, playerId: EntityId, spellCardId: EntityId, script: CardScript): Set<Int>? {
+        val amount = script.xDefinedByOpponent ?: return null
+        return state.getOpponents(playerId).mapTo(mutableSetOf()) { opponent ->
+            val context = EffectContext(sourceId = spellCardId, controllerId = opponent)
+            conditionEvaluator.amounts.evaluate(state, amount, context).coerceAtLeast(0)
+        }
+    }
+
     /** Boolean spelling of [castRestrictionsFailure]. */
-    fun castRestrictionsMet(state: GameState, playerId: EntityId, restrictions: List<CastRestriction>): Boolean =
-        castRestrictionsFailure(state, playerId, restrictions) == null
+    fun castRestrictionsMet(
+        state: GameState, playerId: EntityId, restrictions: List<CastRestriction>, spellCardId: EntityId? = null,
+    ): Boolean = castRestrictionsFailure(state, playerId, restrictions, spellCardId) == null
 
     private fun castRestrictionFailure(state: GameState, restriction: CastRestriction, context: EffectContext): String? =
         when (restriction) {
@@ -195,11 +217,6 @@ class LegalityKernel(
                 else null
             is CastRestriction.OnlyIfCondition ->
                 if (!conditionEvaluator.evaluate(state, restriction.condition, context)) "Casting condition not met" else null
-            // Timing is the caller's sorcery-speed check; this entry only documents the requirement.
-            is CastRestriction.TimingRequirement -> null
-            is CastRestriction.All -> restriction.restrictions.firstNotNullOfOrNull {
-                castRestrictionFailure(state, it, context)
-            }
         }
 
     // =========================================================================
@@ -228,14 +245,15 @@ class LegalityKernel(
     fun linkedExileGranters(state: GameState, playerId: EntityId, usableNow: Boolean = true): List<LinkedExileGranter> {
         val projected = state.projectedState
         val result = mutableListOf<LinkedExileGranter>()
-        for (entityId in state.getBattlefield()) {
+        for (entityId in state.abilitySources()) {
             val container = state.getEntity(entityId) ?: continue
             val controller = projected.getController(entityId) ?: container.get<ControllerComponent>()?.playerId
-            if (controller != playerId) continue
             val linked = container.get<LinkedExileComponent>() ?: continue
-            val grant = functioningStaticAbilities(state, entityId, container, playerId)
+            val grant = functioningStaticAbilities(state, entityId, controller ?: continue)
                 .firstNotNullOfOrNull { it as? GrantMayCastFromLinkedExile } ?: continue
+            if (!grant.eachActivePlayer && controller != playerId) continue
             if (usableNow) {
+                if (grant.eachActivePlayer && !state.isActiveTurnFor(playerId)) continue
                 if (grant.duringYourTurnOnly && !state.isActiveTurnFor(playerId)) continue
                 // The allowance belongs to the permanent: a cast and a land play spend the same marker.
                 if (grant.oncePerTurn && container.has<MayCastFromLinkedExileUsedThisTurnComponent>()) continue
@@ -271,9 +289,9 @@ class LegalityKernel(
             }
             if (cap != null && card.manaCost.cmc > cap) return false
         }
-        return CastZoneResolver.matchesCardFilter(
-            card, grant.filter, state, granter.granterId, state.projectedState.colorSetOf(cardId),
-            subtypes = CastZoneResolver.effectiveSubtypes(state, cardId, card),
+        return conditionEvaluator.predicates.matches(
+            state, state.projectedState, cardId, grant.filter,
+            PredicateContext(controllerId = playerId, sourceId = granter.granterId),
         )
     }
 
@@ -294,19 +312,10 @@ class LegalityKernel(
     private fun functioningStaticAbilities(
         state: GameState,
         entityId: EntityId,
-        container: ComponentContainer,
         controllerId: EntityId,
     ): Sequence<StaticAbility> {
-        val printed = if (container.has<FaceDownComponent>() || state.projectedState.hasLostAllAbilities(entityId)) {
-            emptyList()
-        } else {
-            container.get<CardComponent>()
-                ?.let { cardRegistry.getCard(it.cardDefinitionId) }
-                ?.let { RoomFaceStatics.activeStaticAbilities(container, it) }
-                ?: emptyList()
-        }
-        val granted = state.grantedStaticAbilities.asSequence().filter { it.entityId == entityId }.map { it.ability }
-        return (printed.asSequence() + granted).mapNotNull { ability ->
+        val printed = state.functioningPrintedStatics(entityId, cardRegistry)
+        return (printed.asSequence() + state.projectedState.liveStaticGrantsOn(entityId)).mapNotNull { ability ->
             if (ability !is ConditionalStaticAbility) ability
             else ability.ability.takeIf {
                 conditionEvaluator.evaluate(state, ability.condition, EffectContext(sourceId = entityId, controllerId = controllerId))
@@ -331,6 +340,37 @@ class LegalityKernel(
          */
         fun anyPlayerMay(ability: ActivatedAbility): Boolean =
             ability.restrictionLeaves().any { it is ActivationRestriction.AnyPlayerMay }
+
+        /**
+         * Whether [playerId] is a player who may activate [ability] of the spell [spell] while it is on
+         * the stack: the spell's controller, or anyone when the ability says so (CR 602.2).
+         */
+        fun mayActivateOnStack(spell: ComponentContainer, ability: ActivatedAbility, playerId: EntityId): Boolean =
+            spell.get<SpellOnStackComponent>()?.let { it.casterId == playerId || anyPlayerMay(ability) } == true
+
+        /**
+         * Whether [ability]'s own timing leaves [step] as the only step it can ever be activated in
+         * ("Activate only during your upkeep"): some restriction rules out every other step with a
+         * priority window. Says nothing about whose turn, or whether it can be activated now.
+         */
+        fun usableOnlyIn(ability: ActivatedAbility, step: Step): Boolean {
+            if (ability.restrictions.isEmpty()) return false
+            return Step.entries.all { other ->
+                other == step || !other.hasPriority || ability.restrictionLeaves().any { it.rulesOut(other) }
+            }
+        }
+
+        private fun ActivationRestriction.rulesOut(step: Step): Boolean = when (this) {
+            is ActivationRestriction.DuringStep -> step != this.step
+            is ActivationRestriction.DuringPhase -> step.phase != phase
+            is ActivationRestriction.BeforeStep -> step.ordinal >= this.step.ordinal
+            is ActivationRestriction.OnlyIfCondition -> when (val gate = condition) {
+                is IsInStep -> step !in gate.steps
+                is IsInPhase -> step.phase !in gate.phases
+                else -> false
+            }
+            else -> false
+        }
 
         /** Whether activating [ability] must be tallied on the source's per-turn tracker. */
         fun tracksActivationsPerTurn(ability: ActivatedAbility): Boolean =

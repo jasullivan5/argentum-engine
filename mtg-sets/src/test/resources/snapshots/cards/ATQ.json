@@ -1205,8 +1205,12 @@
                             "target": "Self"
                         },
                         "maxValue": {
-                            "type": "IfPositive",
-                            "amount": {
+                            "type": "Max",
+                            "left": {
+                                "type": "Fixed",
+                                "amount": 0
+                            },
+                            "right": {
                                 "type": "Min",
                                 "left": "XValue",
                                 "right": {
@@ -2059,15 +2063,17 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsPermanent",
-                                        "IsNontoken",
-                                        {
-                                            "type": "OriginallyPrintedInSet",
-                                            "setCode": "ATQ"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsPermanent",
+                                            "IsNontoken",
+                                            {
+                                                "type": "OriginallyPrintedInSet",
+                                                "setCode": "ATQ"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "sacrificeAll_gathered"
@@ -2218,7 +2224,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "artifact own:target-player"
+                        "group": {
+                            "baseFilter": "artifact own:target-player"
+                        }
                     },
                     "storeAs": "returnAllToHand_gathered"
                 },
@@ -2270,8 +2278,12 @@
                 "effect": {
                     "type": "GainLife",
                     "amount": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "Subtract",
                             "left": {
                                 "type": "AggregateZone",
@@ -3524,7 +3536,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "artifact"
+                        "group": {
+                            "baseFilter": "artifact"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -4031,10 +4045,12 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "statePredicates": [
-                                            "CreatedBySource"
-                                        ]
+                                    "group": {
+                                        "baseFilter": {
+                                            "statePredicates": [
+                                                "CreatedBySource"
+                                            ]
+                                        }
                                     }
                                 },
                                 "storeAs": "gathered0"
@@ -4182,57 +4198,62 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantCardType",
-                "cardType": "CREATURE",
-                "filter": {
-                    "baseFilter": {
-                        "cardPredicates": [
-                            "IsArtifact",
-                            {
-                                "type": "Not",
-                                "predicate": "IsCreature"
+                "type": "CompositeStaticAbility",
+                "abilities": [
+                    {
+                        "type": "GrantCardType",
+                        "cardType": "CREATURE",
+                        "filter": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsArtifact",
+                                    {
+                                        "type": "Not",
+                                        "predicate": "IsCreature"
+                                    }
+                                ]
                             }
-                        ]
-                    }
-                }
-            },
-            {
-                "type": "LoseAllAbilities",
-                "filter": {
-                    "baseFilter": {
-                        "cardPredicates": [
-                            "IsArtifact",
-                            {
-                                "type": "Not",
-                                "predicate": "IsCreature"
+                        }
+                    },
+                    {
+                        "type": "LoseAllAbilities",
+                        "filter": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsArtifact",
+                                    {
+                                        "type": "Not",
+                                        "predicate": "IsCreature"
+                                    }
+                                ]
                             }
-                        ]
-                    }
-                }
-            },
-            {
-                "type": "SetBasePowerToughnessDynamicStatic",
-                "power": {
-                    "type": "EntityProperty",
-                    "entity": "AffectedEntity",
-                    "numericProperty": "ManaValue"
-                },
-                "toughness": {
-                    "type": "EntityProperty",
-                    "entity": "AffectedEntity",
-                    "numericProperty": "ManaValue"
-                },
-                "filter": {
-                    "baseFilter": {
-                        "cardPredicates": [
-                            "IsArtifact",
-                            {
-                                "type": "Not",
-                                "predicate": "IsCreature"
+                        }
+                    },
+                    {
+                        "type": "SetBasePowerToughnessDynamicStatic",
+                        "power": {
+                            "type": "EntityProperty",
+                            "entity": "AffectedEntity",
+                            "numericProperty": "ManaValue"
+                        },
+                        "toughness": {
+                            "type": "EntityProperty",
+                            "entity": "AffectedEntity",
+                            "numericProperty": "ManaValue"
+                        },
+                        "filter": {
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsArtifact",
+                                    {
+                                        "type": "Not",
+                                        "predicate": "IsCreature"
+                                    }
+                                ]
                             }
-                        ]
+                        }
                     }
-                }
+                ]
             }
         ]
     },
@@ -4262,7 +4283,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "artifact ctrl:you"
+                        "group": {
+                            "baseFilter": "artifact ctrl:you"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -4689,13 +4712,13 @@
                                     "type": "Exists",
                                     "player": "You",
                                     "zone": "Battlefield",
-                                    "filter": "land name:Urza's Power Plant"
+                                    "filter": "land Urza's Power-Plant"
                                 },
                                 {
                                     "type": "Exists",
                                     "player": "You",
                                     "zone": "Battlefield",
-                                    "filter": "land name:Urza's Tower"
+                                    "filter": "land Urza's Tower"
                                 }
                             ]
                         }
@@ -4801,13 +4824,13 @@
                                     "type": "Exists",
                                     "player": "You",
                                     "zone": "Battlefield",
-                                    "filter": "land name:Urza's Mine"
+                                    "filter": "land Urza's Mine"
                                 },
                                 {
                                     "type": "Exists",
                                     "player": "You",
                                     "zone": "Battlefield",
-                                    "filter": "land name:Urza's Tower"
+                                    "filter": "land Urza's Tower"
                                 }
                             ]
                         }
@@ -4865,13 +4888,13 @@
                                     "type": "Exists",
                                     "player": "You",
                                     "zone": "Battlefield",
-                                    "filter": "land name:Urza's Mine"
+                                    "filter": "land Urza's Mine"
                                 },
                                 {
                                     "type": "Exists",
                                     "player": "You",
                                     "zone": "Battlefield",
-                                    "filter": "land name:Urza's Power Plant"
+                                    "filter": "land Urza's Power-Plant"
                                 }
                             ]
                         }

@@ -34,9 +34,19 @@ class RegenerateExecutor : EffectExecutor<RegenerateEffect> {
         val targetId = context.resolveTarget(effect.target, state)
             ?: return EffectResult.error(state, "Could not resolve target for RegenerateEffect")
 
+        // Nothing is left to shield: whatever the permanent became is another object (CR 400.7).
+        if (targetId !in state.getBattlefield()) return EffectResult.success(state)
+
         val newState = state.addFloatingEffect(
             layer = Layer.ABILITY,
-            modification = SerializableModification.RegenerationShield,
+            modification = SerializableModification.RegenerationShield(
+                effect.whenRegenerated,
+                if (effect.whenRegenerated != null && context.targets.isNotEmpty()) {
+                    context.resolveTarget(com.wingedsheep.sdk.scripting.targets.EffectTarget.ContextTarget(0), state)
+                        ?.takeIf { it in state.turnOrder }
+                } else null,
+                riderTiming = effect.riderTiming,
+            ),
             affectedEntities = setOf(targetId),
             duration = Duration.EndOfTurn,
             context = context

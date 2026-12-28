@@ -11,6 +11,7 @@ import com.wingedsheep.engine.mechanics.mana.SpellPaymentContext
 import com.wingedsheep.engine.mechanics.mana.buildAbilityPaymentContext
 import com.wingedsheep.engine.mechanics.mana.isSatisfiedBy
 import com.wingedsheep.engine.mechanics.mana.spellPaymentContextFor
+import com.wingedsheep.engine.mechanics.mana.spellSubtypesOf
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
@@ -79,8 +80,18 @@ class LegalActionEnricher(
                     isFromHand = action.sourceZone == null || action.sourceZone == "HAND"
                 )
             } else state.getEntity(gameAction.cardId)?.get<CardComponent>()?.let { card ->
-                spellPaymentContextFor(card, colors = state.projectedState.colorSetOf(gameAction.cardId),
+                spellPaymentContextFor(card, caster = gameAction.playerId, subtypes = spellSubtypesOf(state, gameAction.playerId, card),
+                    colors = state.projectedState.colorSetOf(gameAction.cardId),
                     isKicked = gameAction.declaredCostSlot == ChoiceSlot.KICKED,
+                    spellCard = state.objectRef(gameAction.cardId),
+                    isOwnCommander = state.getEntity(gameAction.cardId)
+                        ?.get<com.wingedsheep.engine.state.components.identity.CommanderComponent>()?.ownerId == gameAction.playerId,
+                    hasGrantedAbility = {
+                        cardRegistry.getCard(card.cardDefinitionId)?.let {
+                            com.wingedsheep.engine.mechanics.mana.GrantedKeywordResolver(cardRegistry)
+                                .findGrant(state, gameAction.playerId, it, null, gameAction.cardId)
+                        } != null
+                    },
                     isFromExile = action.sourceZone == "EXILE",
                     // Null sourceZone means the standard hand cast.
                     isFromHand = action.sourceZone == null || action.sourceZone == "HAND",
@@ -104,9 +115,9 @@ class LegalActionEnricher(
                 // isn't on the printed script, so the lookup can miss and the equip fact reads
                 // false — the client then under-reports spendable mana rather than over-reporting
                 // it, and the server's own payment check (which always has the ability) decides.
-                val ability = com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(card, cardRegistry.getCard(card.cardDefinitionId), classLevel = null)
+                val ability = com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(state, gameAction.sourceId, card, cardRegistry.getCard(card.cardDefinitionId), classLevel = null)
                     .find { it.id == gameAction.abilityId }
-                buildAbilityPaymentContext(card, state.projectedState, gameAction.sourceId, ability)
+                buildAbilityPaymentContext(card, state.projectedState, gameAction.sourceId, ability, gameAction.playerId)
             }
             else -> null
         } ?: return null
@@ -136,6 +147,7 @@ class LegalActionEnricher(
             xConstrainsTargetManaValue = action.xConstrainsTargetManaValue,
             xConstrainsTargetManaValueExactly = action.xConstrainsTargetManaValueExactly,
             xConstrainsTargetPower = action.xConstrainsTargetPower,
+            xConstrainsTargetPowerAtMost = action.xConstrainsTargetPowerAtMost,
             xConstrainsTargetCount = action.xConstrainsTargetCount,
             xConstrainsTargetCountExactly = action.xConstrainsTargetCountExactly,
             validAttackers = action.validAttackers,
@@ -150,6 +162,7 @@ class LegalActionEnricher(
             mandatoryBlockerAssignments = action.mandatoryBlockerAssignments,
             hasXCost = action.hasXCost,
             maxAffordableX = action.maxAffordableX,
+            xAlsoPaidInLife = action.xAlsoPaidInLife,
             maxAdditionalManaForCounters = action.maxAdditionalManaForCounters,
             minX = action.minX,
             isManaAbility = action.isManaAbility,
@@ -188,7 +201,8 @@ class LegalActionEnricher(
             maxRepeatableActivations = action.maxRepeatableActivations,
             modalEnumeration = action.modalEnumeration?.toDto(),
             holdPriority = action.holdPriority,
-            inertReason = action.inertReason
+            inertReason = action.inertReason,
+            onlyThisStep = action.onlyThisStep
         )
     }
 
@@ -297,7 +311,7 @@ class LegalActionEnricher(
                 producesColors = source.producesColors.map { it.symbol.toString() },
                 producesColorless = source.producesColorless,
                 manaAmount = source.manaAmount,
-                bonusMana = source.bonusManaPerTap + source.compositeBonusMana.values.sum()
+                bonusMana = source.totalBonusMana
             )
         }
     }
@@ -314,10 +328,12 @@ class LegalActionEnricher(
         selectionGroups = selectionGroups,
         exclusiveGroups = exclusiveGroups,
         distinctCategories = distinctCategories,
+        requiredTargets = requiredTargets,
         targetZone = targetZone,
         xConstrainsManaValue = xConstrainsManaValue,
         xConstrainsManaValueExactly = xConstrainsManaValueExactly,
         xConstrainsPower = xConstrainsPower,
+        xConstrainsPowerAtMost = xConstrainsPowerAtMost,
         xConstrainsCount = xConstrainsCount,
         xConstrainsCountExactly = xConstrainsCountExactly,
         mustDifferFromEarlier = mustDifferFromEarlier
@@ -338,6 +354,7 @@ class LegalActionEnricher(
         discardCount = discardCount,
         discardMaxCount = discardMaxCount,
         discardSelectionGroups = discardSelectionGroups,
+        discardDistinctNames = discardDistinctNames,
         validBounceTargets = validBounceTargets,
         bounceCount = bounceCount,
         validExileTargets = validExileTargets,
@@ -359,6 +376,7 @@ class LegalActionEnricher(
         blightVariableMaxX = blightVariableMaxX,
         payXLifeMaxX = payXLifeMaxX,
         distributedCounterRemovalTotal = distributedCounterRemovalTotal,
+        counterRemovalSingleObject = counterRemovalSingleObject,
         validCraftMaterials = validCraftMaterials,
         craftMinCount = craftMinCount,
         craftMaxCount = craftMaxCount,

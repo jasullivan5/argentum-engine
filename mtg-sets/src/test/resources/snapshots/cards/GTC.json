@@ -162,7 +162,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature attacking"
+                        "group": {
+                            "baseFilter": "creature attacking"
+                        }
                     },
                     "storeAs": "returnAllToHand_gathered"
                 },
@@ -2493,7 +2495,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "EachOpponent",
                 "zone": "Graveyard"
             }
@@ -2501,7 +2503,7 @@
         "toughness": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "EachOpponent",
                 "zone": "Graveyard"
             }
@@ -2797,10 +2799,22 @@
     "script": {
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "TRAMPLE",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -2948,7 +2962,7 @@
                 "powerBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "ControllerOfAffectedEntity",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -2958,7 +2972,7 @@
                 "toughnessBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "ControllerOfAffectedEntity",
                         "zone": "Graveyard",
                         "filter": "creature"
@@ -3266,7 +3280,6 @@
                         {
                             "type": "CastAnyNumberFromCollectionWithoutPayingCost",
                             "from": "gathered0",
-                            "maxCasts": 2147483647,
                             "insteadOfGraveyard": "EXILE"
                         }
                     ]
@@ -5585,8 +5598,10 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "permanent",
-                                "excludeSelf": true
+                                "group": {
+                                    "baseFilter": "permanent",
+                                    "excludeSelf": true
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -5733,7 +5748,7 @@
             }
         ],
         "staticAbilities": [
-            "SuppressHexproofForGroup"
+            "SuppressTargetingKeywordForGroup"
         ]
     },
     "metadata": {
@@ -7420,7 +7435,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature",
+                                "group": {
+                                    "baseFilter": "creature"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -7907,7 +7924,8 @@
                                         ]
                                     }
                                 },
-                                "target": "IterationEntity"
+                                "target": "IterationEntity",
+                                "gainsAbility": false
                             }
                         ]
                     }
@@ -11179,10 +11197,22 @@
     "script": {
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "FLYING",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -15083,7 +15113,8 @@
                             "type": "BoundVariable",
                             "name": "t0"
                         },
-                        "destination": "Battlefield"
+                        "destination": "Battlefield",
+                        "fromZone": "Exile"
                     }
                 }
             ]
@@ -15355,7 +15386,7 @@
                     "amount": {
                         "type": "GreatestAmongPlayers",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -15484,13 +15515,13 @@
                     "scope": "Self"
                 },
                 "powerBonus": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "EachOpponent",
                     "zone": "Graveyard",
                     "filter": "creature"
                 },
                 "toughnessBonus": {
-                    "type": "Count",
+                    "type": "AggregateZone",
                     "player": "EachOpponent",
                     "zone": "Graveyard",
                     "filter": "creature"

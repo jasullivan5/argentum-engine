@@ -11,16 +11,16 @@ import com.wingedsheep.sdk.scripting.effects.RestartGameEffect
 import kotlin.reflect.KClass
 
 /**
- * Executor for [RestartGameEffect] (CR 727, "restart the game").
+ * Executor for [RestartGameEffect] (CR 728, "restart the game").
  *
  * The restart replaces the whole game, so it can't happen in the middle of a resolution whose
  * stack object, resolution bookkeeping and priority hand-off are still to be wrapped up. Like
- * "end the turn" ([EndTheTurnExecutor]) this executor only records the request on the state, and
+ * "end the turn" ([EndTurnOrPhaseExecutor]) this executor only records the request on the state, and
  * the settle boundary ([com.wingedsheep.engine.core.Settler]) carries it out through
  * [com.wingedsheep.engine.core.GameRestarter] once the resolution finishes.
  *
  * The exempted cards are read from the pipeline now. The ability's remaining instructions run later
- * in a fresh context of their own (CR 727.4): the old game's targets and choices mean nothing in the
+ * in a fresh context of their own (CR 728.4): the old game's targets and choices mean nothing in the
  * new one, so only the controller, the source and the exempt collection are kept.
  */
 class RestartGameExecutor : EffectExecutor<RestartGameEffect> {

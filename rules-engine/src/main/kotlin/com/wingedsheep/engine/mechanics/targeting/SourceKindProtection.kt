@@ -7,12 +7,15 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.WasCastComponent
 import com.wingedsheep.engine.state.components.battlefield.EnteredThisTurnComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.RingBearerComponent
 import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
+import com.wingedsheep.engine.state.components.battlefield.CountersComponent
+import com.wingedsheep.sdk.core.CounterType
+import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.Parity
 import com.wingedsheep.sdk.scripting.ProtectionScope
+import com.wingedsheep.sdk.scripting.conditions.ComparisonOperator
 import kotlinx.serialization.Serializable
 import com.wingedsheep.engine.state.components.stack.EntitySnapshot
 
@@ -63,29 +66,54 @@ enum class SourceKind(val phrase: String) {
  */
 object SourceKindProtection {
 
-    fun protectionKeyword(kind: SourceKind): String = "PROTECTION_FROM_SOURCEKIND_${kind.name}"
+    // Asked of every candidate target and blocker, so the names are built once.
+    private val PROTECTION_KEYWORDS = SourceKind.entries.map { "PROTECTION_FROM_SOURCEKIND_${it.name}" }
+    private val HEXPROOF_KEYWORDS = SourceKind.entries.map { "HEXPROOF_FROM_SOURCEKIND_${it.name}" }
 
-    fun hexproofKeyword(kind: SourceKind): String = "HEXPROOF_FROM_SOURCEKIND_${kind.name}"
+    fun protectionKeyword(kind: SourceKind): String = PROTECTION_KEYWORDS[kind.ordinal]
 
-    private const val MANA_VALUE_OTHER_THAN_PREFIX = "PROTECTION_FROM_MANAVALUE_OTHER_THAN_"
+    fun hexproofKeyword(kind: SourceKind): String = HEXPROOF_KEYWORDS[kind.ordinal]
+
+    private val spellTypeKeywords = CardType.entries.associateWith { ProtectionScope.CardType(it.name, spellsOnly = true).protectionKeyword() }
+
+    /** A spell before it goes on the stack still has its card types. The caller establishes
+     * spell status separately so this never treats an ability from an instant as an instant spell. */
+    private fun protectedSpellType(state: GameState, protectedId: EntityId, sourceId: EntityId): CardType? {
+        val keywords = state.projectedState.getKeywords(protectedId)
+        if (keywords.isEmpty()) return null
+        return state.getEntity(sourceId)?.get<CardComponent>()?.typeLine?.cardTypes
+            ?.firstOrNull { spellTypeKeywords.getValue(it) in keywords }
+    }
+
+    private const val MANA_VALUE_PREFIX = "PROTECTION_FROM_MANAVALUE_"
 
     /**
-     * The projected keyword for "protection from each mana value other than [value]"
-     * ([ProtectionScope.ManaValueOtherThan]). Not a [SourceKind]: it names all mana values but
-     * one, so it is matched against the source's mana value rather than looked up by kind.
+     * The projected keyword for "protection from mana value <comparison> <value>"
+     * ([ProtectionScope.ManaValue]) — `PROTECTION_FROM_MANAVALUE_GTE_3`, `PROTECTION_FROM_MANAVALUE_NEQ_2`.
+     * Not a [SourceKind]: a threshold names an open-ended set of mana values, so it is matched
+     * against the source's mana value rather than looked up by kind.
      */
-    fun manaValueOtherThanKeyword(value: Int): String = MANA_VALUE_OTHER_THAN_PREFIX + value
+    fun manaValueKeyword(scope: ProtectionScope.ManaValue): String =
+        "$MANA_VALUE_PREFIX${scope.comparison.name}_${scope.value}"
+
+    /** Parses a [manaValueKeyword] back into its scope, or null for any other keyword. */
+    private fun manaValueScope(keyword: String): ProtectionScope.ManaValue? {
+        if (!keyword.startsWith(MANA_VALUE_PREFIX)) return null
+        val parts = keyword.substring(MANA_VALUE_PREFIX.length).split('_')
+        if (parts.size != 2) return null
+        val op = ComparisonOperator.entries.firstOrNull { it.name == parts[0] } ?: return null
+        val value = parts[1].toIntOrNull() ?: return null
+        return ProtectionScope.ManaValue(op, value)
+    }
 
     /**
-     * True when [protectedId] has protection from each mana value other than some number that
-     * [manaValue] isn't. A source with no mana value (an emblem, or a spell whose {X} is still
-     * unchosen) matches nothing.
+     * True when [protectedId] has a mana-value protection that [manaValue] matches. A source with
+     * no mana value (an emblem, or a spell whose {X} is still unchosen) matches nothing.
      */
     private fun protectedFromManaValue(state: GameState, protectedId: EntityId, manaValue: Int?): Boolean {
         if (manaValue == null) return false
         return state.projectedState.getKeywords(protectedId).any { keyword ->
-            keyword.startsWith(MANA_VALUE_OTHER_THAN_PREFIX) &&
-                keyword.substring(MANA_VALUE_OTHER_THAN_PREFIX.length).toIntOrNull()?.let { it != manaValue } == true
+            manaValueScope(keyword)?.matches(manaValue) == true
         }
     }
 
@@ -115,6 +143,15 @@ object SourceKindProtection {
         if (!container.has<EnteredThisTurnComponent>()) return false
         return container.has<WasCastComponent>()
     }
+
+    internal fun permanentCounters(state: GameState, id: EntityId): Map<CounterType, Int> =
+        if (id in state.getBattlefield()) state.getEntity(id)?.get<CountersComponent>()?.counters.orEmpty()
+        else emptyMap()
+
+    private fun protectedFromCounters(state: GameState, id: EntityId, counters: Map<CounterType, Int>): Boolean =
+        counters.any { (type, count) ->
+            count > 0 && state.projectedState.hasKeyword(id, ProtectionScope.WithCounter(type).protectionKeyword())
+        }
 
     /**
      * A Ring-bearer (CR 701.54): on the battlefield, carrying the designation, and controlled by
@@ -182,6 +219,13 @@ object SourceKindProtection {
         manaValueKind(state, sourceId)?.let(::add)
     }
 
+    /** A departed source can have ceased to exist or become a different object with the same id. */
+    private fun objectKinds(state: GameState, snapshot: EntitySnapshot): Set<SourceKind> = buildSet {
+        if (snapshot.wasCast && snapshot.enteredOnTurn == state.turnNumber) add(SourceKind.PERMANENT_CAST_THIS_TURN)
+        if (snapshot.wasRingBearer) add(SourceKind.RING_BEARER)
+        snapshot.manaValue?.let { add(SourceKind.parity(if (it % 2 == 0) Parity.EVEN else Parity.ODD)) }
+    }
+
     /**
      * The kinds a spell or ability from [sourceId] has *as a targeting source*. A spell is known
      * from [targetingSourceType] (at cast time the card is still in hand, not yet on the stack);
@@ -194,7 +238,8 @@ object SourceKindProtection {
         state: GameState,
         sourceId: EntityId?,
         targetingSourceType: TargetingSourceType,
-        announcedX: Int? = null
+        announcedX: Int? = null,
+        sourceSnapshot: EntitySnapshot? = null
     ): Set<SourceKind> = buildSet {
         when (targetingSourceType) {
             TargetingSourceType.SPELL -> {
@@ -208,9 +253,11 @@ object SourceKindProtection {
                 if (isColored(state, sourceId)) add(SourceKind.COLORED_SPELL)
             }
         }
-        if (sourceId != null) {
-            if (targetingSourceType != TargetingSourceType.SPELL) addAll(objectKinds(state, sourceId))
-            else spellManaValueKind(state, sourceId, announcedX)?.let(::add)
+        when {
+            sourceSnapshot != null -> addAll(objectKinds(state, sourceSnapshot))
+            sourceId == null -> Unit
+            targetingSourceType == TargetingSourceType.SPELL -> spellManaValueKind(state, sourceId, announcedX)?.let(::add)
+            else -> addAll(objectKinds(state, sourceId))
         }
     }
 
@@ -226,26 +273,37 @@ object SourceKindProtection {
         casterId: EntityId,
         targetingSourceType: TargetingSourceType,
         predicateEvaluator: PredicateEvaluator,
-        announcedX: Int? = null
+        announcedX: Int? = null,
+        sourceSnapshot: EntitySnapshot? = null
     ): String? {
         if (targetId !in state.getBattlefield()) return null
         val name = state.getEntity(targetId)?.get<CardComponent>()?.name ?: "target"
-        if (sourceId != null) {
-            val manaValue = targetingManaValue(state, sourceId, targetingSourceType, announcedX)
-            if (protectedFromManaValue(state, targetId, manaValue)) {
-                return "$name has protection from mana value $manaValue"
+        // A departed source retains its own qualities even after the card re-enters.
+        val departed = sourceSnapshot?.takeIf {
+            it.entityId == sourceId && (sourceId !in state.getBattlefield() ||
+                it.objectRef?.let(state::isCurrentObject) == false)
+        }
+        val counters = departed?.counters ?: sourceId?.let { permanentCounters(state, it) }.orEmpty()
+        if (protectedFromCounters(state, targetId, counters)) {
+            return "$name has protection from a permanent with this counter"
+        }
+        val manaValue = if (departed != null) departed.manaValue
+            else sourceId?.let { targetingManaValue(state, it, targetingSourceType, announcedX) }
+        if (protectedFromManaValue(state, targetId, manaValue)) {
+            return "$name has protection from mana value $manaValue"
+        }
+        val kinds = targetingKinds(state, sourceId, targetingSourceType, announcedX, departed)
+        if (kinds.isEmpty()) return null
+        if (sourceId != null && SourceKind.SPELL in kinds) {
+            protectedSpellType(state, targetId, sourceId)?.let {
+                return "$name has protection from ${it.displayName.lowercase()} spells"
             }
         }
-        val kinds = targetingKinds(state, sourceId, targetingSourceType, announcedX)
-        if (kinds.isEmpty()) return null
         val projected = state.projectedState
         kinds.firstOrNull { projected.hasKeyword(targetId, protectionKeyword(it)) }
             ?.let { return "$name has protection from ${it.phrase}" }
         val hexproof = kinds.firstOrNull { projected.hasKeyword(targetId, hexproofKeyword(it)) } ?: return null
-        val controller = projected.getController(targetId)
-            ?: state.getEntity(targetId)?.get<ControllerComponent>()?.playerId
-        if (controller == casterId) return null
-        if (HexproofSuppression.isSuppressedForCaster(state, projected, targetId, casterId, predicateEvaluator = predicateEvaluator)) return null
+        if (!HexproofSuppression.hexproofStops(state, projected, targetId, casterId, predicateEvaluator)) return null
         return "$name has hexproof from ${hexproof.phrase}"
     }
 
@@ -258,17 +316,17 @@ object SourceKindProtection {
     fun isProtectedFromObject(state: GameState, protectedId: EntityId, sourceId: EntityId?, sourceSnapshot: EntitySnapshot? = null): Boolean {
         if (sourceSnapshot != null) {
             val projected = state.projectedState
-            return protectedFromManaValue(state, protectedId, sourceSnapshot.manaValue) ||
-                sourceSnapshot.manaValue?.let { projected.hasKeyword(protectedId, protectionKeyword(
-                    SourceKind.parity(if (it % 2 == 0) Parity.EVEN else Parity.ODD))) } == true ||
-                sourceSnapshot.wasCast && sourceSnapshot.enteredOnTurn == state.turnNumber &&
-                    projected.hasKeyword(protectedId, protectionKeyword(SourceKind.PERMANENT_CAST_THIS_TURN)) ||
-                sourceSnapshot.wasRingBearer && projected.hasKeyword(protectedId, protectionKeyword(SourceKind.RING_BEARER))
+            return protectedFromCounters(state, protectedId, sourceSnapshot.counters) ||
+                protectedFromManaValue(state, protectedId, sourceSnapshot.manaValue) ||
+                objectKinds(state, sourceSnapshot).any { projected.hasKeyword(protectedId, protectionKeyword(it)) }
         }
         if (sourceId == null) return false
         val projected = state.projectedState
-        if (projected.hasKeyword(protectedId, protectionKeyword(SourceKind.SPELL)) && isSpell(state, sourceId)) return true
+        if (isSpell(state, sourceId) && (projected.hasKeyword(protectedId, protectionKeyword(SourceKind.SPELL)) ||
+                protectedSpellType(state, protectedId, sourceId) != null)
+        ) return true
         if (projected.hasKeyword(protectedId, protectionKeyword(SourceKind.COLORED_SPELL)) && isColoredSpell(state, sourceId)) return true
+        if (protectedFromCounters(state, protectedId, permanentCounters(state, sourceId))) return true
         if (protectedFromManaValue(state, protectedId, manaValue(state, sourceId))) return true
         return objectKinds(state, sourceId).any { projected.hasKeyword(protectedId, protectionKeyword(it)) }
     }

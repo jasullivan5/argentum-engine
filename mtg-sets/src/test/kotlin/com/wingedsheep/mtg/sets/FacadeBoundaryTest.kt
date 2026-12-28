@@ -30,8 +30,10 @@ class FacadeBoundaryTest : FunSpec({
             "Conditions.EntityMatches(...) (or Conditions.SourceMatches/TargetMatchesFilter/…)",
         // Every effect data class is named `…Effect`; a card never constructs one directly. The
         // lookbehind lets qualified calls through — `Effects.GrantReplacementEffect(…)`,
-        // `ModalEffect.chooseOne(…)` — and objects (`SacrificeSelfEffect`) aren't constructions.
-        Regex("""((?<![\w.])|\bscripting\.effects\.)[A-Z]\w*Effect\s*\(""") to "the Effects.* facade for that effect",
+        // `ModalEffect.chooseOne(…)` — and objects (`SacrificeSelfEffect`) aren't constructions. The
+        // static ability `GrantReplacementEffect` ("[group] have '<replacement effect>'", Pulmonic
+        // Sliver) isn't an effect — its effect sibling is `GrantReplacementEffectEffect` — so it passes.
+        Regex("""((?<![\w.])|\bscripting\.effects\.)(?!GrantReplacementEffect\s*\()[A-Z]\w*Effect\s*\(""") to "the Effects.* facade for that effect",
         Regex("""(?<![\w.])(GatedEffect\s*\(|Gate\.[A-Z])""") to
             "Effects.If / May / MayPay / MayPayX / IfYouDo",
         // Amounts go through DynamicAmounts (and the `+ - * /` operators); most facades that take an
@@ -106,6 +108,8 @@ class FacadeBoundaryTest : FunSpec({
             "CreateDelayedTriggerEffect.carryCollections names the collections the delayed trigger remembers",
         "ulg/cards/MemoryJar.kt" to
             "CreateDelayedTriggerEffect.carryCollections names the collections the delayed trigger remembers",
+        "tsp/cards/MagusOfTheJar.kt" to
+            "CreateDelayedTriggerEffect.carryCollections names the collections the delayed trigger remembers",
         "iko/cards/YorionSkyNomad.kt" to
             "CreateDelayedTriggerEffect.carryCollections names the collections the delayed trigger remembers",
         "war/cards/UginTheIneffable.kt" to
@@ -122,7 +126,7 @@ class FacadeBoundaryTest : FunSpec({
             "CreateDelayedTriggerEffect.carryCollections names the collections the delayed trigger remembers",
         "mh3/cards/WheelOfPotential.kt" to
             "the per-player May runs its own pipeline, so its tracked move names the slot the enclosing " +
-                "forEachPlayerCollecting aggregates — a handle minted inside the May lambda can't be returned out of it",
+                "collectFrom aggregates — a handle minted inside the May lambda can't be returned out of it",
         "dsk/cards/MonstrousEmergence.kt" to
             "the cost's ChooseEntity storeAs is read by the spell effect — a cost is not inside any pipeline",
         "eoe/cards/CloseEncounter.kt" to

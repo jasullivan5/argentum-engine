@@ -1,11 +1,15 @@
 package com.wingedsheep.engine.replacement
 
+import com.wingedsheep.engine.event.GrantedReplacementEffect
+import com.wingedsheep.engine.handlers.effects.token.TokenEntryGroups
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.BattlefieldEntryTimestampComponent
 import com.wingedsheep.engine.state.components.battlefield.ReplacementEffectSourceComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.EventPattern
 import com.wingedsheep.sdk.scripting.ReplacementEffect
+import kotlinx.serialization.Serializable
 
 /**
  * A replacement effect that is currently in force, together with the player its
@@ -20,6 +24,7 @@ import com.wingedsheep.sdk.scripting.ReplacementEffect
  * @property granted True when this came from [GameState.grantedReplacementEffects] rather
  *   than a permanent's printed [ReplacementEffectSourceComponent]
  */
+@Serializable
 data class ActiveReplacement(
     val effect: ReplacementEffect,
     val controllerId: EntityId,
@@ -72,15 +77,20 @@ object ActiveReplacements {
      * Every printed-on-the-battlefield, emblem-held and granted replacement effect currently in
      * force — or, with [accept], only those it admits. The filter runs before a printed source's
      * projected controller is read, so a read site interested in one kind (the enter-tapped
-     * kernel) never forces a layer projection over sources that hold none of it.
+     * kernel) never forces a layer projection over sources that hold none of it — a granted
+     * kind is looked up in projection only while some permanent grants one
+     * ([GameState.hasReplacementEffectGrants]).
      */
     fun all(state: GameState, accept: (ReplacementEffect) -> Boolean = { true }): List<ActiveReplacement> {
         val results = mutableListOf<ActiveReplacement>()
 
-        for (entityId in state.getBattlefield()) {
+        for (entityId in state.abilitySources()) {
             val container = state.getEntity(entityId) ?: continue
-            // Filter on the base component first: reading the active source projects the state.
-            if (container.get<ReplacementEffectSourceComponent>()?.replacementEffects?.none(accept) != false) continue
+            // Filter on the base component first: reading the active source projects the state. A
+            // permanent with no printed match may still hold a granted one (GrantReplacementEffect).
+            if (container.get<ReplacementEffectSourceComponent>()?.replacementEffects?.none(accept) != false &&
+                (!state.hasReplacementEffectGrants || state.projectedState.getGrantedReplacementEffects(entityId).none(accept))
+            ) continue
             val replacementSource = state.activeReplacementSource(entityId) ?: continue
             val controllerId = state.projectedState.getController(entityId)
                 ?: container.get<ControllerComponent>()?.playerId
@@ -139,12 +149,31 @@ object ActiveReplacements {
      * simultaneously still applies to the rest of them, and never to a later event. The boundary
      * is any completed instruction, nested ones included: an executor that enters several objects
      * simultaneously must do so within one instruction (as the token and mass-return executors do),
-     * not through per-object nested instructions. Only the enters-with read path spends grants
-     * today; a NextUse grant of another replacement kind is never spent and lasts the turn. Returns the
-     * same instance when nothing is spent (the common case: this runs on every instruction).
+     * not through per-object nested instructions. The exception is a loop whose tokens are one creation
+     * event ([TokenEntryGroups]): nothing is purged until that event is over. The enters-with read path spends
+     * grants this way, and the damage chain settles its own ([purgeSpentOnDamage]); a NextUse grant of
+     * another replacement kind is never spent and lasts the turn. Returns the same instance when nothing
+     * is spent (the common case: this runs on every instruction).
      */
     fun purgeSpent(state: GameState): GameState {
-        if (state.grantedReplacementEffects.none { it.spent }) return state
+        if (state.grantedReplacementEffects.none { it.spent } || TokenEntryGroups.anyOpen(state)) return state
         return state.copy(grantedReplacementEffects = state.grantedReplacementEffects.filterNot { it.spent })
+    }
+
+    /** [state] with the one-shot grant at [index] marked as having modified the current event. */
+    fun spend(state: GameState, index: Int): GameState = state.copy(
+        grantedReplacementEffects = state.grantedReplacementEffects.mapIndexed { i, grant ->
+            if (i == index) grant.copy(spent = true) else grant
+        }
+    )
+
+    /**
+     * Drop the one-shot grants a damage event used up, once every replacement of that event is settled:
+     * later damage in the same instruction or step is another event, which they must not see.
+     */
+    fun purgeSpentOnDamage(state: GameState): GameState {
+        fun GrantedReplacementEffect.done() = spent && replacement.appliesTo is EventPattern.DamageEvent
+        if (state.grantedReplacementEffects.none { it.done() }) return state
+        return state.copy(grantedReplacementEffects = state.grantedReplacementEffects.filterNot { it.done() })
     }
 }

@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.handlers.continuations
 
+import com.wingedsheep.engine.core.OrderedResponse
+import com.wingedsheep.engine.mechanics.cost.PutOnLibraryCost
 import com.wingedsheep.engine.core.suspendForDecision
 import com.wingedsheep.engine.core.ActivateAbilityChooseManaXContinuation
 import com.wingedsheep.engine.core.ActivateAbilityChooseXContinuation
@@ -61,6 +63,7 @@ class ActivateAbilityXCostContinuationResumer(
         resumer(ActivateAbilityExileFromGraveyardContinuation::class, ::resumeExileFromGraveyard),
         resumer(ActivateAbilitySacrificeContinuation::class, ::resumeSacrifice),
         resumer(ActivateAbilityPutOnLibraryContinuation::class, ::resumePutOnLibrary),
+        resumer(com.wingedsheep.engine.core.ActivateAbilityRevealContinuation::class, ::resumeReveal),
         resumer(com.wingedsheep.engine.core.ActivateAbilityMillOrderContinuation::class, ::resumeMillOrder),
         resumer(ActivateAbilityVariablePermanentsContinuation::class, ::resumeVariablePermanents),
         resumer(ActivateAbilityControllerTargetContinuation::class, ::resumeControllerTargets)
@@ -77,6 +80,18 @@ class ActivateAbilityXCostContinuationResumer(
         response: DecisionResponse,
         checkForMore: CheckForMore
     ): ExecutionResult {
+        if (continuation.entityChoices.isNotEmpty()) {
+            // Nothing has been paid yet, so cancelling just takes the activation back.
+            if (response is CancelDecisionResponse) {
+                return checkForMore(state.withPriority(continuation.action.playerId), emptyList())
+            }
+            val index = (response as? com.wingedsheep.engine.core.OptionChosenResponse)?.optionIndex
+            val chosen = index?.let { continuation.entityChoices.getOrNull(it) }
+                ?: return ExecutionResult.error(state, "Expected a choice to define X")
+            val action = if (continuation.choosingCard) continuation.action.copy(xCardId = chosen)
+                else continuation.action.copy(xPlayerId = chosen)
+            return reenter(handler.execute(state, action), checkForMore)
+        }
         if (response !is NumberChosenResponse) {
             return ExecutionResult.error(state, "Expected number response for ActivateAbility mana-X choice")
         }
@@ -291,12 +306,7 @@ class ActivateAbilityXCostContinuationResumer(
         return reenter(handler.execute(state, replay), checkForMore)
     }
 
-    /**
-     * Resume after the player picks which hand card(s) to put on top of their library for a
-     * `CostAtom.PutFromHandOnTopOfLibrary` cost (Leashling). Fills the choice into
-     * `costPayment.cardsPutOnLibrary` and re-enters the handler to pay and put the ability on the
-     * stack. A cancel backs out cleanly — nothing has been paid yet.
-     */
+    /** Re-enter with the complete ordered payment only after every choice is made. */
     private fun resumePutOnLibrary(
         state: GameState,
         continuation: ActivateAbilityPutOnLibraryContinuation,
@@ -306,20 +316,67 @@ class ActivateAbilityXCostContinuationResumer(
         if (response is CancelDecisionResponse) {
             return ExecutionResult.success(state.withPriority(continuation.action.playerId))
         }
+        val action = continuation.action
+        val selected = when (response) {
+            is CardsSelectedResponse -> response.selectedCards
+            is OrderedResponse -> PutOnLibraryCost.placementOrder(response.orderedObjects, continuation.placement)
+            else -> return ExecutionResult.error(state, "Expected cards to put into your library")
+        }
+        if (selected.size != continuation.count || selected.distinct().size != selected.size ||
+            selected.any { it !in continuation.candidates }
+        ) {
+            return ExecutionResult.error(state, "Expected ${continuation.count} distinct eligible cards")
+        }
+        if (response is CardsSelectedResponse && selected.size > 1) {
+            val name = state.getEntity(action.sourceId)?.get<CardComponent>()?.name
+            return PutOnLibraryCost.order(
+                state, action.playerId, DecisionContext(action.sourceId, name, DecisionPhase.CASTING),
+                selected, continuation.placement, continuation.copy(candidates = selected)
+            )
+        }
+        val replay = action.copy(
+            costPayment = (action.costPayment ?: AdditionalCostPayment())
+                .copy(cardsPutOnLibrary = selected)
+        )
+        return reenter(handler.execute(state, replay), checkForMore)
+    }
+
+    /**
+     * Resume after the player picks which hand cards to reveal for a `CostAtom.RevealFromHand`
+     * or `AbilityCost.RevealX` activation cost (Illuminated Folio, Martyr of Sands). Fills the choice into `costPayment.revealedCards` and
+     * re-enters the handler to pay and put the ability on the stack. A cancel backs out cleanly —
+     * nothing has been paid yet.
+     */
+    private fun resumeReveal(
+        state: GameState,
+        continuation: com.wingedsheep.engine.core.ActivateAbilityRevealContinuation,
+        response: DecisionResponse,
+        checkForMore: CheckForMore
+    ): ExecutionResult {
+        if (response is CancelDecisionResponse) {
+            return ExecutionResult.success(state.withPriority(continuation.action.playerId))
+        }
         if (response !is CardsSelectedResponse) {
-            return ExecutionResult.error(state, "Expected card-selection response for ActivateAbility PutFromHandOnTopOfLibrary")
+            return ExecutionResult.error(state, "Expected card-selection response for ActivateAbility RevealFromHand")
         }
         val selected = response.selectedCards
-        if (selected.size != continuation.count || selected.toSet().size != selected.size) {
-            return ExecutionResult.error(state, "Expected ${continuation.count} distinct card(s), got ${selected.size}")
+        val count = continuation.count
+        if ((count != null && selected.size != count) || selected.toSet().size != selected.size) {
+            return ExecutionResult.error(state, "Expected ${count ?: "any number of"} distinct card(s), got ${selected.size}")
         }
         if (selected.any { it !in continuation.candidates }) {
             return ExecutionResult.error(state, "Selected card is not in the list of valid candidates")
         }
+        val groups = continuation.selectionGroups
+        if (groups != null && groups.none { group -> selected.all { it in group } }) {
+            return ExecutionResult.error(state, "The revealed cards must share a color")
+        }
         val action = continuation.action
         val replay = action.copy(
+            // "Reveal X cards": the number revealed is X, and stays so whatever happens to them.
+            xValue = if (count == null) selected.size else action.xValue,
             costPayment = (action.costPayment ?: AdditionalCostPayment())
-                .copy(cardsPutOnLibrary = selected)
+                .copy(revealedCards = selected)
         )
         return reenter(handler.execute(state, replay), checkForMore)
     }
@@ -428,6 +485,10 @@ class ActivateAbilityXCostContinuationResumer(
             targets = chosen,
             targetGroupCounts = continuation.requirements.indices.map { response.selectedTargets[it]?.size ?: 0 },
         )
+        // These targets were not present during initial activation validation.
+        if (chosen.isNotEmpty() && state.projectedState.requiredTargetSubtypes.isNotEmpty()) {
+            handler.validate(state.withPriority(replay.playerId), replay)?.let { return ExecutionResult.error(state, it) }
+        }
         return reenter(handler.execute(state, replay), checkForMore)
     }
 

@@ -3,8 +3,10 @@ package com.wingedsheep.sdk.scripting
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.effects.Effect
+import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import kotlinx.serialization.Serializable
 
 /**
@@ -28,12 +30,21 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class StateTriggeredAbility(
     val id: AbilityId,
-    /** The state predicate (CR 603.8). Evaluated against the source permanent's context. */
+    /**
+     * The state predicate (CR 603.8). Evaluated against the source permanent's context, or, when it
+     * is itself `EntityMatches(EffectTarget.TriggeringEntity, …)`, once per permanent on the
+     * battlefield: "whenever a creature has four or more fuse counters on it" (Bomb Squad) triggers
+     * separately for each one, and the effect reads it as the triggering entity. That condition must
+     * be the whole condition; nested in an `All` / `Any` there is no triggering entity to test.
+     */
     val condition: Condition,
     val effect: Effect,
     val activeZone: Zone = Zone.BATTLEFIELD,
     /** Optional human-readable override; otherwise auto-generated from condition + effect. */
-    val descriptionOverride: String? = null
+    val descriptionOverride: String? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val targetRequirements: List<TargetRequirement> = emptyList()
 ) : TextReplaceable<StateTriggeredAbility> {
 
     val description: String
@@ -48,8 +59,9 @@ data class StateTriggeredAbility(
     override fun applyTextReplacement(replacer: TextReplacer): StateTriggeredAbility {
         val newCondition = condition.applyTextReplacement(replacer)
         val newEffect = effect.applyTextReplacement(replacer)
-        return if (newCondition !== condition || newEffect !== effect)
-            copy(condition = newCondition, effect = newEffect) else this
+        val newTargets = targetRequirements.applyTextReplacement(replacer)
+        return if (newCondition !== condition || newEffect !== effect || newTargets !== targetRequirements)
+            copy(condition = newCondition, effect = newEffect, targetRequirements = newTargets) else this
     }
 
     companion object {
@@ -57,13 +69,15 @@ data class StateTriggeredAbility(
             condition: Condition,
             effect: Effect,
             activeZone: Zone = Zone.BATTLEFIELD,
-            descriptionOverride: String? = null
+            descriptionOverride: String? = null,
+            targetRequirements: List<TargetRequirement> = emptyList()
         ): StateTriggeredAbility = StateTriggeredAbility(
             id = AbilityId.next(),
             condition = condition,
             effect = effect,
             activeZone = activeZone,
-            descriptionOverride = descriptionOverride
+            descriptionOverride = descriptionOverride,
+            targetRequirements = targetRequirements
         )
     }
 }

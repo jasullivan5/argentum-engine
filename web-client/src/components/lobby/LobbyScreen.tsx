@@ -19,6 +19,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useGameStore } from '@/store/gameStore'
 import type { LobbyState } from '@/store/slices/types'
+import type { CommanderVariant } from '@/types/messages'
 import type { PrintingRef } from '@/types'
 import { serializePrintings } from '@/store/deckLibrary'
 import { randomBackground } from '@/utils/background'
@@ -52,6 +53,8 @@ import {
   eventCaption,
 } from './LobbyAxes'
 import { SettingsGroup } from './SettingsGroup'
+import { FreeMulligansRow } from './FreeMulligansRow'
+import { freeMulliganLabel } from './freeMulligans'
 import lobby from './Lobby.module.css'
 import { GROUP_IDS, groupLabel, groupTopicId } from './settingsGroups'
 import { LobbyAxisSummary } from './LobbyAxisSummary'
@@ -65,8 +68,27 @@ import { useCaptureRecipe } from './useCaptureRecipe'
 import { useLobbyCommands } from './useLobbyCommands'
 import styles from '../ui/GameUI.module.css'
 
+const commanderVariants: Record<CommanderVariant, { name: string; detail: string }> = {
+  NONE: { name: 'None', detail: '' },
+  MARCH_OF_THE_MACHINE: {
+    name: 'March of the Machine',
+    detail: 'Planechase with a shared deck of 45 planes and four random phenomena. Roll the planar die during your main phase.',
+  },
+  DOCTOR_WHO: {
+    name: 'Doctor Who',
+    detail: 'Planechase with a shared deck of 36 planes and four phenomena. Roll the planar die during your main phase.',
+  },
+  ARCHENEMY: {
+    name: 'Duskmourn',
+    detail: 'Archenemy with 40 schemes. Both players start at 60 life. The host goes first and sets a scheme in motion each turn.',
+  },
+}
+
 export function LobbyScreen() {
   const quickLobby = useGameStore((s) => s.quickGameLobbyState)
+  const setVariant = useGameStore((s) => s.setQuickGameCommanderVariant)
+  const variant = quickLobby?.commanderVariant ?? 'NONE'
+
   const lobbyState = useGameStore((s) => s.lobbyState)
   const aiEnabled = useGameStore((s) => s.aiEnabled)
   const playerId = useGameStore((s) => s.playerId)
@@ -210,6 +232,8 @@ export function LobbyScreen() {
   }
 
   const showSettings = view.isWaiting && view.isHost
+  const freeMulligans = quickLobby ? quickLobby.freeMulligans : lobbyState?.settings.freeMulligans
+  const casualCommander = view.axes.rules === 'COMMANDER' && !view.ranked.on
   const isMomir = view.axes.cards.kind === 'MOMIR'
 
   return (
@@ -233,6 +257,14 @@ export function LobbyScreen() {
           </div>
           <p className={lobby.subtitle}>{view.subtitle}</p>
           <LobbyAxisSummary axes={view.axes} jumpstart={Boolean(lobbyState?.settings.jumpstartActive)} ante={view.ante.on} />
+          {casualCommander && freeMulligans != null && (
+            <p className={lobby.subtitle}>{freeMulliganLabel(freeMulligans)} per player</p>
+          )}
+          {variant !== 'NONE' && (
+            <p className={lobby.subtitle}>
+              <strong>{commanderVariants[variant].name}</strong> · {commanderVariants[variant].detail}
+            </p>
+          )}
           {view.isWaiting && view.isHost && (
             <button
               type="button"
@@ -443,6 +475,41 @@ export function LobbyScreen() {
               const rows: ReactNode[] = []
               if (id === 'CARDS') rows.push(<CardsAxisBody key="axis" view={view} commands={commands} jumpstart={Boolean(lobbyState?.settings.jumpstartActive)} />)
               if (id === 'RULES') rows.push(<RulesAxisBody key="axis" view={view} commands={commands} />)
+              if (id === 'RULES' && casualCommander && !quickLobby?.matchmade) {
+                rows.push(
+                  <FreeMulligansRow
+                    key="free-mulligans"
+                    count={freeMulligans}
+                    onChange={commands.setFreeMulligans}
+                  />,
+                )
+              }
+              if (id === 'RULES' && quickLobby?.rules === 'COMMANDER' && !quickLobby.ranked && !quickLobby.matchmade) {
+                rows.push(
+                  <div key="variants" className={styles.settingsRow}>
+                    <span>Variant deck</span>
+                    <div className={styles.variantGroup}>
+                      <div className={styles.settingsButtons} role="group" aria-label="Commander variant">
+                        {(Object.keys(commanderVariants) as CommanderVariant[]).map((key) => (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`${styles.settingsButton} ${variant === key ? styles.settingsButtonActive : ''}`}
+                            aria-pressed={variant === key}
+                            onClick={() => setVariant(key)}
+                            title={commanderVariants[key].detail}
+                          >
+                            {commanderVariants[key].name}
+                          </button>
+                        ))}
+                      </div>
+                      <div className={styles.variantCaption}>
+                        {commanderVariants[variant].detail || 'Choose a Planechase deck or play Archenemy with Duskmourn schemes.'}
+                      </div>
+                    </div>
+                  </div>,
+                )
+              }
               // Ante is a rules variant (CR 407) — it changes what's at stake, not who sits where.
               if (id === 'RULES' && view.ante.available) {
                 rows.push(

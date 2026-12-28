@@ -15,7 +15,9 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.sdk.core.Color
+import com.wingedsheep.sdk.core.ManaSymbol
 import com.wingedsheep.sdk.scripting.effects.AddManaOfChoiceEffect
+import com.wingedsheep.sdk.scripting.effects.ManaExpiry
 import com.wingedsheep.sdk.scripting.effects.ManaRestriction
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import kotlin.reflect.KClass
@@ -141,24 +143,29 @@ class AddManaOfChoiceExecutor(
         val amount = amountEvaluator.evaluate(state, effect.amount, context.copy(chosenColor = color))
         if (amount <= 0) return EffectResult.success(state)
 
+        val produced: Color? = when (val output = effect.output) {
+            null -> color
+            is ManaSymbol.Colored -> output.color
+            else -> null
+        }?.let { state.projectedState.coloredManaReplacement(context.effectControllerId ?: context.controllerId) ?: it }
         // When riders are attached but no restriction is specified, store the mana as
         // restricted entries under [ManaRestriction.AnySpend] so riders are preserved
         // through the pool while the mana itself remains spendable on anything.
         val effectiveRestriction: ManaRestriction? = ChosenTypeManaRestriction.bind(effect.restriction, state, context.sourceId)
-            ?: if (effect.riders.isNotEmpty()) ManaRestriction.AnySpend else null
+            ?: if (effect.riders.isNotEmpty() || effect.expiry != ManaExpiry.END_OF_TURN) ManaRestriction.AnySpend else null
 
         var newState = state.updateEntity(recipientId) { container ->
             val pool = container.get<ManaPoolComponent>() ?: ManaPoolComponent()
             val updated = if (effectiveRestriction != null) {
-                pool.addRestricted(color, amount, effectiveRestriction, effect.riders)
+                pool.addRestricted(produced, amount, effectiveRestriction, effect.riders, effect.expiry)
             } else {
-                pool.add(color, amount)
+                if (produced == null) pool.addColorless(amount) else pool.add(produced, amount)
             }
             container.with(updated)
         }
 
         newState = if (effectiveRestriction == null) {
-            ManaProvenanceTracker.tagAddedMana(newState, recipientId, context.sourceId, amount, color, context)
+            ManaProvenanceTracker.tagAddedMana(newState, recipientId, context.sourceId, amount, produced, context)
         } else {
             ManaProvenanceTracker.tagAddedRestrictedMana(newState, recipientId, context.sourceId, amount, context)
         }
@@ -168,12 +175,12 @@ class AddManaOfChoiceExecutor(
             playerId = recipientId,
             sourceId = context.sourceId,
             sourceName = sourceName,
-            white = if (color == Color.WHITE) amount else 0,
-            blue = if (color == Color.BLUE) amount else 0,
-            black = if (color == Color.BLACK) amount else 0,
-            red = if (color == Color.RED) amount else 0,
-            green = if (color == Color.GREEN) amount else 0,
-            colorless = 0,
+            white = if (produced == Color.WHITE) amount else 0,
+            blue = if (produced == Color.BLUE) amount else 0,
+            black = if (produced == Color.BLACK) amount else 0,
+            red = if (produced == Color.RED) amount else 0,
+            green = if (produced == Color.GREEN) amount else 0,
+            colorless = if (produced == null) amount else 0,
         )
         return EffectResult.success(newState, listOf(event))
     }

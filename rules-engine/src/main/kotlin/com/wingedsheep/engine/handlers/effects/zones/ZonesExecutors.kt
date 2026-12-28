@@ -17,9 +17,8 @@ import com.wingedsheep.sdk.scripting.effects.Effect
  */
 class ZonesExecutors(
     /**
-     * The registry's re-entrant entry point, so [MoveToZoneEffectExecutor] can run an entering
-     * permanent's OnEnterRunEffect replacement ("as this enters, …") when an effect puts a card
-     * onto the battlefield.
+     * The registry's re-entrant entry point, so [MoveToZoneEffectExecutor] can move both cards of
+     * a departed meld one after the other.
      */
     private val recursion: (GameState, Effect, EffectContext) -> EffectResult,
     private val zones: ZoneTransitionService,
@@ -39,9 +38,9 @@ class ZonesExecutors(
         SacrificeSelfExecutor(zones),
         SacrificeTargetExecutor(zones),
         EmitExploitedEventExecutor(),
-        ReturnCreaturesPutInGraveyardThisTurnExecutor(),
+        ReturnCreaturesPutInGraveyardThisTurnExecutor(zones),
         ReturnSameNamedFromGraveyardExecutor(zones),
-        ReturnSelfToBattlefieldAttachedExecutor(cardRegistry),
+        ReturnSelfToBattlefieldAttachedExecutor(cardRegistry, zones.predicateEvaluator),
         PutOntoBattlefieldAsAuraExecutor(zones, cardRegistry),
         PutOntoBattlefieldAsNonAuraExecutor(zones, cardRegistry),
         PutOntoBattlefieldAttachedToChosenExecutor(zones, cardRegistry, targetFinder),

@@ -1,6 +1,7 @@
 package com.wingedsheep.engine.mechanics.stack
 
 import com.wingedsheep.engine.event.withoutDepartedCaptures
+import com.wingedsheep.engine.event.withoutDepartedCarries
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.EffectContext
@@ -51,6 +52,7 @@ internal class AbilityResolver(
             targetRequirements = targetReqs
         ).forAbilityResolution(state, abilityId)
             .withoutDepartedCaptures(state, abilityComponent.triggerContext)
+            .withoutDepartedCarries(state, abilityComponent.carriedPipeline)
 
         // CR 608.2a, then CR 608.2b — in that lettered order. 608.2a: "If a triggered ability has
         // an intervening 'if' clause, it checks whether the clause's condition is true. If it
@@ -88,12 +90,15 @@ internal class AbilityResolver(
                 xValue = abilityComponent.xValue,
                 triggeringEntityId = abilityComponent.triggerContext?.triggeringEntityId,
                 triggeringPlayerId = abilityComponent.triggerContext?.triggeringPlayerId,
+                requiredControllers = targetsComponent.requiredControllers,
                 targetEntryStamps = targetsComponent.targetEntryStamps,
                 storedCollections = com.wingedsheep.engine.event.triggerStoredCollections(abilityComponent.triggerContext, abilityComponent.carriedPipeline),
                 resolution = context,
                 targetingAttachmentHost = targetsComponent.targetingAttachmentHost,
             )
-            if (validTargets.isEmpty()) {
+            // "This ability still resolves if its target becomes illegal" (Gilded Drake).
+            val resolvesAnyway = abilityComponent.resolvingTriggeredAbility?.resolvesWithIllegalTargets == true
+            if (validTargets.isEmpty() && !resolvesAnyway) {
                 // Fizzle - remove ability entity
                 return abilityFizzled(
                     state, abilityId, abilityComponent.sourceId, abilityComponent.description,
@@ -122,7 +127,10 @@ internal class AbilityResolver(
                 nameVisibleToAll(state, abilityComponent.sourceId, abilityComponent.sourceName),
                 abilityComponent.controllerId,
                 abilityComponent.description,
-                abilityEntityId = abilityId
+                abilityEntityId = abilityId,
+                // Mentoring happens at resolution, even if placing the counter is impossible.
+                mentoredCreatureId = if (abilityComponent.resolvingTriggeredAbility?.keyword == com.wingedsheep.sdk.core.Keyword.MENTOR)
+                    (context.targets.singleOrNull() as? ChosenTarget.Permanent)?.entityId else null,
             ),
             sagaChapterResolvedEvent = sagaChapterResolvedEvent(state, abilityComponent)
         )
@@ -160,6 +168,7 @@ internal class AbilityResolver(
                 sourceId = abilityComponent.sourceId,
                 xValue = abilityComponent.xValue,
                 targetingSourceType = TargetingSourceType.ACTIVATED_ABILITY,
+                requiredControllers = targetsComponent.requiredControllers,
                 targetEntryStamps = targetsComponent.targetEntryStamps,
                 sourceBattlefieldTimestamp = abilityComponent.sourceBattlefieldTimestamp,
                 objectReferences = abilityComponent.objectReferences,
@@ -232,6 +241,8 @@ internal class AbilityResolver(
             exiledAsCostSnapshots = abilityComponent.exiledAsCostSnapshots,
             returnedAttackerDefenders = abilityComponent.returnedAttackerDefenders,
             discardedAsCostCards = abilityComponent.discardedAsCostCards,
+            milledAsCostManaCosts = abilityComponent.milledAsCostManaCosts,
+            putIntoGraveyardAsCostSnapshots = abilityComponent.putIntoGraveyardAsCostSnapshots,
             countersRemovedAsCost = abilityComponent.countersRemovedAsCost,
             lastKnownSourceCounters = abilityComponent.lastKnownSourceCounters,
             lastKnownSourceSnapshot = abilityComponent.lastKnownSourceSnapshot,
@@ -240,6 +251,14 @@ internal class AbilityResolver(
             pipeline = PipelineState(
                 declaredTargetNames = activatedReqs.mapNotNull { it.id }.toSet(),
                 namedTargets = EffectContext.buildNamedTargets(activatedReqs, alignedActivatedTargets),
+                storedCollections = buildMap {
+                    abilityComponent.revealedOpponent?.let {
+                        put(com.wingedsheep.engine.handlers.RESOLUTION_CHOSEN_OPPONENT, listOf(it))
+                    }
+                    abilityComponent.xCardId?.let {
+                        put(com.wingedsheep.sdk.scripting.ActivatedAbility.X_EXILED_CARD, listOf(it))
+                    }
+                },
                 // A "Reveal the creature type you chose" cost hands its type to the effect under the
                 // same key a mid-pipeline ChooseOption write uses, so CardPredicate
                 // .HasSubtypeFromVariable reads it without knowing where it came from.

@@ -78,6 +78,9 @@ data class SelectFromCollectionContinuation(
  *   who keeps knowing the cards once they are in the library
  * @property storeMovedAs The move's `MoveCollectionEffect.storeMovedAs`: the ordered cards are
  *   handed to the frame beneath under this name once placed, as the unpaused move would store them
+ * @property effectContext What the paused move ran in: whose effect it is, and what the permanents
+ *   among [cards] were before the event they leave in (CR 603.10a). Its references are superseded by
+ *   [objectReferences], which follows moves made meanwhile.
  */
 @Serializable
 data class MoveCollectionOrderContinuation(
@@ -91,6 +94,7 @@ data class MoveCollectionOrderContinuation(
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
     val revealed: Boolean = false,
     val storeMovedAs: String? = null,
+    val effectContext: com.wingedsheep.engine.handlers.EffectContext? = null,
 ) : AnswerContinuation
 
 /**
@@ -114,6 +118,7 @@ data class SelectTargetPipelineContinuation(
     val storeAs: String,
     val storedCollections: Map<String, List<EntityId>> = emptyMap(),
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
+    val damageSources: List<com.wingedsheep.engine.handlers.effects.combat.ChosenDamageSource> = emptyList(),
 ) : AnswerContinuation
 
 /**
@@ -139,6 +144,9 @@ data class ChooseOptionPipelineContinuation(
     val storeAs: String,
     val options: List<String>,
     val recordSlot: com.wingedsheep.sdk.scripting.ChoiceSlot? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val noteCardName: Boolean = false,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation
 
@@ -225,6 +233,8 @@ data class MoveCollectionAuraTargetContinuation(
     val excludedHosts: List<EntityId> = emptyList(),
     /** The move puts its cards onto the battlefield tapped ("return them to the battlefield tapped"). */
     val tapped: Boolean = false,
+    /** The batch's simultaneous entry group, which these Auras enter with too; null for a lone card. */
+    val entryGroup: String? = null,
 ) : AnswerContinuation
 
 /**
@@ -252,12 +262,14 @@ data class PutOntoBattlefieldAttachedToChosenContinuation(
  * (AttachToChosenHostEffect — Autumn-Tail, Kitsune Sage). The move is re-checked for legality at
  * resume and does nothing if the attachment or host can no longer be attached (CR 701.3b).
  *
- * @property attachmentId The Aura or Equipment being moved
+ * @property attachmentIds The Auras/Equipment being moved — one, or every attachment of the effect's
+ *   `from` collection, all onto the same host. Any that left the battlefield meanwhile are skipped;
+ *   the rest move only if every one of them can still go there (the Glamer Spinners ruling)
  * @property controllerId The player who chose the host
  */
 @Serializable
 data class AttachToChosenHostContinuation(
-    val attachmentId: EntityId,
+    val attachmentIds: List<EntityId>,
     val controllerId: EntityId
 ) : AnswerContinuation
 
@@ -368,6 +380,8 @@ data class ReturnFromLinkedExileContinuation(
  * @property exiledCards Every card exiled by the cascade walk, in exile order
  * @property cascadeCardId The nonland card with mana value strictly less than the
  *   triggering spell's — the one offered for free cast
+ * @property halves Non-null once the controller said yes to a split card with several castable
+ *   halves: the faces now offered, which the pending option answers
  */
 @Serializable
 data class CascadeMayCastContinuation(
@@ -376,6 +390,9 @@ data class CascadeMayCastContinuation(
     val exiledCards: List<EntityId>,
     val cascadeCardId: EntityId,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
+    val halves: List<Int>? = null,
+    /** The greatest mana value the resulting spell may have (CR 702.85a). */
+    val maxManaValue: Int? = null,
 ) : AnswerContinuation
 
 /**
@@ -408,6 +425,7 @@ data class CascadePutOntoBattlefieldContinuation(
     val rider: CascadeRider,
     val remainingRiders: List<CascadeRider>,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
+    val maxManaValue: Int? = null,
 ) : AnswerContinuation
 
 /**
@@ -435,6 +453,8 @@ data class CascadePutOntoBattlefieldContinuation(
  * @property discoveredCardId The nonland card with mana value ≤ N
  * @property storeDiscoveredAs Pipeline collection to publish [discoveredCardId] to before [thenEffect]
  * @property thenEffect Follow-up effect resolved after the discover completes
+ * @property halves Non-null once the controller said yes to a split card with several castable
+ *   halves: the faces now offered, which the pending option answers
  */
 @Serializable
 data class DiscoverMayCastContinuation(
@@ -450,6 +470,23 @@ data class DiscoverMayCastContinuation(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val programOrigin: ProgramOrigin? = null,
+    val halves: List<Int>? = null,
+    /** The greatest mana value the resulting spell may have (CR 701.57a). */
+    val maxManaValue: Int? = null,
+) : AnswerContinuation
+
+/**
+ * Resume after the caster says which half of a split card (CR 709.3) an effect's cast makes.
+ * The resumer records the answer as the selected spell face of [effect]'s collection and runs
+ * [effect] again, exactly as if an earlier spell selection had chosen that face.
+ *
+ * @property halves The castable faces offered, aligned with the decision's options
+ */
+@Serializable
+data class CastFromCollectionHalfContinuation(
+    val effect: com.wingedsheep.sdk.scripting.effects.CastFromCollectionWithoutPayingCostEffect,
+    val effectContext: com.wingedsheep.engine.handlers.EffectContext,
+    val halves: List<Int>,
 ) : AnswerContinuation
 
 /**
@@ -468,7 +505,7 @@ data class DiscoverMayCastContinuation(
  * @property cardId The card being cast for free
  * @property casterId The controller of the effect (also the decision-maker)
  * @property storeCastTo When set, the cast card's id is published to this pipeline collection
- *   once the cast initiates, so an enclosing `Effects.IfYouDo` can gate a follow-up.
+ *   once the card is cast, so an enclosing `Effects.IfYouDo` can gate a follow-up.
  * @property grantedPermissionId The [com.wingedsheep.engine.state.permissions.MayPlayPermission]
  *   created for this synthesized cast, so a failed cast can revoke exactly that grant (a blanket
  *   per-card removal could clobber an unrelated permission covering the same card).
@@ -491,15 +528,16 @@ data class CastFromCollectionTargetsContinuation(
     /** The grant stamped a fixed alternative mana cost (Jadzi's {1}) to strip if the cast fails. */
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val stampedAlternativeManaCost: Boolean = false,
-    /** The X announced before these targets (CR 601.2b) — a madness or miracle `{X}` — or null. */
+    /** The X announced before these targets (CR 601.2b) — a madness or miracle `{X}`, an additional cost's ("pay X life") — or null. */
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val xValue: Int? = null,
 ) : AnswerContinuation
 
 /**
- * X announced (CR 601.2b) for a synthesized cast whose cost has an `{X}` no client announced — a
- * madness or miracle cast — *before* its targets are chosen (601.2c), because the target count
- * may read X (Avacyn's Judgment: up to X targets when cast for madness). Resumed by building the
+ * X announced (CR 601.2b) for a synthesized cast whose cost has an X no client announced — a
+ * madness or miracle `{X}`, or an additional cost's ("discard X cards") however the spell is cast — *before* its targets
+ * are chosen (601.2c), because the target count may read X (Avacyn's Judgment: up to X targets when
+ * cast for madness; Firestorm: X targets). Resumed by building the
  * target question with that X and suspending on [pending] with it bound.
  */
 @Serializable
@@ -507,6 +545,17 @@ data class CastFromCollectionAnnounceXContinuation(
     val pending: CastFromCollectionTargetsContinuation,
     val castTransformed: Boolean = false,
 ) : AnswerContinuation
+
+/**
+ * Finishes a synthesized cast that paused after it was started (a mode, X, an opponent's target).
+ * Sits beneath the cast's own questions: with the card on the stack it publishes
+ * [CastFromCollectionTargetsContinuation.storeCastTo]; if the cast was cancelled or couldn't be
+ * paid, it revokes the grant and sends the card where [cast] says an uncast card goes.
+ */
+@Serializable
+data class FinishFreeCastContinuation(
+    val cast: CastFromCollectionTargetsContinuation,
+) : AutomaticContinuation
 
 /**
  * Disposition of the card when a synthesized free cast fails to initiate after target
@@ -553,16 +602,8 @@ data class CastAnyNumberFromCollectionContinuation(
     val effectContext: com.wingedsheep.engine.handlers.EffectContext,
     /** When true, each chosen card is cast paying its normal mana cost rather than for free. */
     val payManaCost: Boolean = false,
-    /**
-     * Remaining cast budget for a "cast up to N of them" loop, or `null` when uncapped. This is
-     * the budget *as offered by this iteration*; the resumer re-enters the loop with one fewer
-     * after a card is actually cast.
-     */
+    /** Offered allowances. The next iteration deducts the single spell's reported cast. */
     val maxCasts: Int? = null,
-    /**
-     * Remaining total-mana-value budget for a "spells with total mana value N or less" loop, or
-     * `null` when uncapped. The resumer re-enters the loop with the cast card's mana value spent.
-     */
     val maxTotalManaValue: Int? = null,
     /** "Play lands and cast spells from among them": a chosen land is played, not cast. */
     val playLands: Boolean = false,
@@ -574,5 +615,7 @@ data class CastAnyNumberFromCollectionContinuation(
      * it under this name to the next frame.
      */
     val storeCastTo: String? = null,
+    /** Cards still in their owner's library may be cast from there (ripple). */
+    val fromLibrary: Boolean = false,
 ) : AnswerContinuation
 

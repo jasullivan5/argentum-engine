@@ -1,7 +1,11 @@
 package com.wingedsheep.sdk.scripting.events
 
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
+import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.Color
+import com.wingedsheep.sdk.core.PlayerDesignation
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.scripting.GameObjectFilter
@@ -33,13 +37,17 @@ import kotlinx.serialization.Serializable
  * `Recipient.AnyPlayer`, `Recipient.CreatureYouControl`, `Recipient.Self`, …
  */
 @Serializable
-sealed interface Recipient {
+sealed interface Recipient : TextReplaceable<Recipient> {
     val description: String
 
     /** A player named by a [com.wingedsheep.sdk.scripting.references.Player] reference. */
     @SerialName("RecipientPlayer")
     @Serializable
-    data class Player(val player: com.wingedsheep.sdk.scripting.references.Player) : Recipient {
+    data class Player(
+        val player: com.wingedsheep.sdk.scripting.references.Player,
+        /** A resolving grant can fix a player now, before its source changes zones. */
+        val fixedPlayer: com.wingedsheep.sdk.model.EntityId? = null
+    ) : Recipient {
         override val description: String get() = when (player) {
             com.wingedsheep.sdk.scripting.references.Player.EachOpponent -> "an opponent"
             else -> player.description
@@ -51,6 +59,12 @@ sealed interface Recipient {
     @Serializable
     data class Object(val filter: GameObjectFilter) : Recipient {
         override val description: String get() = filter.description
+
+        override fun applyTextReplacement(replacer: TextReplacer): Recipient {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter === filter) this
+            else copy(filter = newFilter)
+        }
     }
 
     /**
@@ -74,6 +88,12 @@ sealed interface Recipient {
         }
 
         override val description: String get() = options.joinToString(" or ") { it.description }
+
+        override fun applyTextReplacement(replacer: TextReplacer): Recipient {
+            val newOptions = options.applyTextReplacement(replacer)
+            return if (newOptions === options) this
+            else copy(options = newOptions)
+        }
     }
 
     companion object {
@@ -238,6 +258,13 @@ sealed interface AmountFilter {
 sealed interface DamagePredicate {
     val description: String
 
+    /** The damage source was subject to an attack requirement when declared as an attacker this combat. */
+    @SerialName("DamageSourceHadToAttackThisCombat")
+    @Serializable
+    data object SourceHadToAttackThisCombat : DamagePredicate {
+        override val description = "if that creature had to attack this combat"
+    }
+
     /**
      * The damage source has exactly one chosen target, and that target is this damage recipient.
      * Collateral damage to another permanent or player does not satisfy this relationship.
@@ -246,6 +273,28 @@ sealed interface DamagePredicate {
     @Serializable
     data object SourceSoleTargetIsRecipient : DamagePredicate {
         override val description = "and its only target is the damage recipient"
+    }
+
+    /**
+     * The recipient belongs to the source's chosen player pair. Like SourceSoleTargetIsRecipient
+     * this relates the recipient to another fact. Recipient.AnyPlayer cannot test pair membership.
+     * The other member is recorded in the trigger's captured collection at trigger time.
+     */
+    @SerialName("DamageRecipientInChosenPair")
+    @Serializable
+    data object RecipientInChosenPair : DamagePredicate {
+        override val description = "and the recipient is one of the two chosen players"
+    }
+
+    /**
+     * The source had not dealt damage to any player earlier this turn: "deals damage to one or more
+     * players for the first time each turn" (Stensia). Damage dealt before the ability existed counts,
+     * and simultaneous damage to several players is one first time.
+     */
+    @SerialName("DamageSourcesFirstToPlayersThisTurn")
+    @Serializable
+    data object SourcesFirstToPlayersThisTurn : DamagePredicate {
+        override val description = "for the first time this turn"
     }
 }
 
@@ -264,7 +313,7 @@ sealed interface DamagePredicate {
  * was-copied, was-overloaded, paid-additional-life, etc.).
  */
 @Serializable
-sealed interface SpellCastPredicate {
+sealed interface SpellCastPredicate : TextReplaceable<SpellCastPredicate> {
     val description: String
 
     /** The spell was cast from this zone (e.g. HAND for "from your hand"). */
@@ -295,6 +344,12 @@ sealed interface SpellCastPredicate {
         }
     }
 
+    @SerialName("SpellUsedTeamwork")
+    @Serializable
+    data object UsedTeamwork : SpellCastPredicate {
+        override val description = "using teamwork"
+    }
+
     /** The spell was cast with kicker (CR 702.32). */
     @SerialName("SpellWasKicked")
     @Serializable
@@ -312,6 +367,11 @@ sealed interface SpellCastPredicate {
     @Serializable
     data class PaidWithManaFromSubtype(val subtype: Subtype) : SpellCastPredicate {
         override val description = "using mana from a ${subtype.value}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): SpellCastPredicate {
+            val newSubtype = replacer.replaceCreatureType(subtype.value)
+            return if (newSubtype == subtype.value) this else copy(subtype = Subtype(newSubtype))
+        }
     }
 
     /**
@@ -425,8 +485,14 @@ sealed interface SpellCastPredicate {
      */
     @SerialName("SpellCouldTargetOther")
     @Serializable
-    data class CouldTargetOther(val filter: GameObjectFilter) : SpellCastPredicate {
+    data class CouldTargetOther(val filter: GameObjectFilter, val differentController: Boolean = false) : SpellCastPredicate {
         override val description = "that could target another ${filter.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): SpellCastPredicate {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter === filter) this
+            else copy(filter = newFilter)
+        }
     }
 
     /**
@@ -449,6 +515,12 @@ sealed interface SpellCastPredicate {
     data class TargetsMatching(val filter: GameObjectFilter, val only: Boolean = false) : SpellCastPredicate {
         override val description =
             if (only) "that targets only a single ${filter.description}" else "that targets ${filter.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): SpellCastPredicate {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter === filter) this
+            else copy(filter = newFilter)
+        }
     }
 
     /**
@@ -539,6 +611,12 @@ sealed interface SpellCastPredicate {
     @Serializable
     data class SpellMatches(val filter: GameObjectFilter) : SpellCastPredicate {
         override val description = "that is ${filter.description}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): SpellCastPredicate {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter === filter) this
+            else copy(filter = newFilter)
+        }
     }
 
     /**
@@ -559,6 +637,12 @@ sealed interface SpellCastPredicate {
         }
 
         override val description = options.joinToString(" or ") { it.description }
+
+        override fun applyTextReplacement(replacer: TextReplacer): SpellCastPredicate {
+            val newOptions = options.applyTextReplacement(replacer)
+            return if (newOptions === options) this
+            else copy(options = newOptions)
+        }
     }
 }
 
@@ -658,6 +742,17 @@ sealed interface AttackPredicate {
         override val description = "a player"
     }
 
+    /** The attacker was declared as attacking the player who held the given designation at declaration. */
+    @SerialName("AttacksDefenderHasDesignation")
+    @Serializable
+    data class DefenderHasDesignation(val designation: PlayerDesignation) : AttackPredicate {
+        override val description: String
+            get() = when (designation) {
+                PlayerDesignation.MONARCH -> designation.noun
+                PlayerDesignation.INITIATIVE -> "the player with ${designation.noun}"
+            }
+    }
+
     /**
      * The attacker was declared as attacking a **battle** — the defender-kind sibling of
      * [DefenderIsPlayer] (CR 508.1: an attacker is declared as attacking a player, planeswalker,
@@ -719,5 +814,15 @@ sealed interface AttackPredicate {
     @Serializable
     data object AttackedAlongsideGreaterPower : AttackPredicate {
         override val description = "with another creature with greater power"
+    }
+
+    /**
+     * Attacker is goaded at declaration. [DefenderIsPlayer] describes its destination and
+     * [Alone] its companions, neither the designation imposed on that attacker.
+     */
+    @SerialName("AttacksWhileGoaded")
+    @Serializable
+    data object Goaded : AttackPredicate {
+        override val description = "while goaded"
     }
 }

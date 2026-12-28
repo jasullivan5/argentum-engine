@@ -5,7 +5,9 @@ import com.wingedsheep.engine.state.LifePaymentPurpose
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.effects.mana.ManaProvenanceTracker
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.outputsFoldedInto
 import com.wingedsheep.engine.handlers.effects.CoinFlipService
+import com.wingedsheep.engine.handlers.effects.permanent.counters.scheduleCounterRemoval
 import com.wingedsheep.engine.handlers.effects.ReplacementEffectUtils
 import com.wingedsheep.engine.handlers.effects.composite.FlipCoinExecutor
 import com.wingedsheep.engine.handlers.effects.composite.FlipTwoCoinsExecutor
@@ -14,6 +16,7 @@ import com.wingedsheep.sdk.scripting.effects.FlipCoinEffect
 import com.wingedsheep.sdk.scripting.effects.FlipCoinsEffect
 import com.wingedsheep.sdk.scripting.effects.FlipCoinsUntilLossEffect
 import com.wingedsheep.sdk.scripting.effects.FlipTwoCoinsEffect
+import com.wingedsheep.sdk.scripting.effects.PossibleTargetCopies
 import com.wingedsheep.engine.handlers.effects.life.LifePaymentService
 import com.wingedsheep.engine.handlers.effects.permanent.counters.ProliferateExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.counters.MoveChosenCountersFlow
@@ -48,9 +51,7 @@ class MiscContinuationResumer(
         resumer(StormCopyTargetContinuation::class, ::resumeStormCopyTarget),
         resumer(StormCopyModalTargetContinuation::class, ::resumeStormCopyModalTarget),
         resumer(CopyEachSpellContinuation::class, ::resumeCopyEachSpell),
-        resumer(CopyForChosenPossibleTargetContinuation::class, ::resumeCopyForChosenPossibleTarget),
-        resumer(CopyTriggeredAbilityTargetContinuation::class, ::resumeCopyTriggeredAbilityTarget),
-        resumer(CopyActivatedAbilityTargetContinuation::class, ::resumeCopyActivatedAbilityTarget),
+        resumer(CopyForPossibleTargetsContinuation::class, ::resumeCopyForPossibleTargets),
         resumer(CopyAbilityTargetContinuation::class, ::resumeCopyAbilityTarget),
         resumer(DistributeCountersContinuation::class, ::resumeDistributeCounters),
         resumer(RemoveAnyNumberOfCountersContinuation::class, ::resumeRemoveAnyNumberOfCounters),
@@ -107,78 +108,6 @@ class MiscContinuationResumer(
         )
         val newState = exposeCollectionsToNextFrame(rolled, mapOf(continuation.storeTouchedAs to affected))
         return checkForMore(newState, listOf(event))
-    }
-
-    private fun resumeCopyTriggeredAbilityTarget(
-        state: GameState,
-        continuation: CopyTriggeredAbilityTargetContinuation,
-        response: DecisionResponse,
-        checkForMore: CheckForMore
-    ): ExecutionResult {
-        if (response !is TargetsResponse) {
-            return ExecutionResult.error(state, "Expected target selection response for triggered ability copy")
-        }
-
-        val selectedTargets = response.selectedTargets.entries
-            .sortedBy { it.key }
-            .flatMap { (_, targetIds) ->
-                targetIds.map { entityId -> entityIdToChosenTarget(state, entityId) }
-            }
-
-        val sourceAbility = state.getEntity(continuation.abilityEntityId)
-            ?.get<com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent>()
-            ?: return ExecutionResult.error(state, "Source triggered ability no longer on stack")
-
-        val copy = com.wingedsheep.engine.handlers.effects.stack.CopyTargetTriggeredAbilityExecutor
-            .cloneAbility(sourceAbility, continuation.controllerId)
-
-        val stackResult = services.stackResolver.putTriggeredAbility(
-            state = state,
-            ability = copy,
-            targets = selectedTargets,
-            targetRequirements = continuation.targetRequirements
-        )
-        if (stackResult.outcome !is Outcome.Done) return stackResult
-
-        return checkForMore(stackResult.newState, stackResult.events)
-    }
-
-    private fun resumeCopyActivatedAbilityTarget(
-        state: GameState,
-        continuation: CopyActivatedAbilityTargetContinuation,
-        response: DecisionResponse,
-        checkForMore: CheckForMore
-    ): ExecutionResult {
-        if (response !is TargetsResponse) {
-            return ExecutionResult.error(state, "Expected target selection response for activated ability copy")
-        }
-
-        val selectedTargets = response.selectedTargets.entries
-            .sortedBy { it.key }
-            .flatMap { (_, targetIds) ->
-                targetIds.map { entityId -> entityIdToChosenTarget(state, entityId) }
-            }
-
-        val sourceAbility = state.getEntity(continuation.abilityEntityId)
-            ?.get<com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent>()
-            ?: return ExecutionResult.error(state, "Source activated ability no longer on stack")
-
-        // CR 707.10: the copy inherits every cast-time value (X, sacrificed/tapped permanents) and
-        // is controlled by the copier.
-        val copy = sourceAbility.copy(controllerId = continuation.controllerId)
-
-        val stackResult = services.stackResolver.putActivatedAbility(
-            state = state,
-            ability = copy,
-            targets = selectedTargets,
-            targetRequirements = continuation.targetRequirements,
-            // CR 707.10: a copy isn't activated — suppress the AbilityActivatedEvent so the copy
-            // doesn't itself re-trigger "whenever you activate an ability" abilities.
-            emitActivationEvent = false
-        )
-        if (stackResult.outcome !is Outcome.Done) return stackResult
-
-        return checkForMore(stackResult.newState, stackResult.events)
     }
 
     /**
@@ -277,17 +206,16 @@ class MiscContinuationResumer(
         val kind = continuation.counterKinds.getOrNull(response.optionIndex)
             ?: return ExecutionResult.error(state, "Invalid counter kind index: ${response.optionIndex}")
 
-        val addEffect = com.wingedsheep.sdk.scripting.effects.AddCountersEffect(
-            counterType = kind,
-            count = continuation.count,
-            target = com.wingedsheep.sdk.scripting.targets.EffectTarget.SpecificEntity(continuation.recipientId)
-        )
         val addContext = EffectContext(
             sourceId = continuation.sourceId,
             objectReferences = continuation.objectReferences,
             controllerId = continuation.controllerId,
         )
-        val result = services.effectExecutorRegistry.execute(state, addEffect, addContext).toExecutionResult()
+        val result = com.wingedsheep.engine.handlers.effects.permanent.counters.AddCountersOfChosenKindExecutor(
+            services.predicateEvaluator
+        ).placeChosenKind(
+            state, continuation.recipients, kind, continuation.count, continuation.onlyIfMissing, addContext
+        ).toExecutionResult()
         if (result.outcome is Outcome.Paused) return result
 
         return checkForMore(result.state, result.events.toList())
@@ -356,13 +284,16 @@ class MiscContinuationResumer(
             ?: return checkForMore(state, emptyList())
         val context = if (paid != null) continuation.effectContext.copy(xValue = chosen) else continuation.effectContext
 
-        val effectResult = services.effectExecutorRegistry.execute(afterPayment, branch, context)
-            .toExecutionResult()
-        if (effectResult.error != null) return effectResult
+        val branchResult = services.effectExecutorRegistry.execute(afterPayment, branch, context).orNothing()
+        val effectResult = branchResult.toExecutionResult()
         if (effectResult.outcome is Outcome.Paused) {
             return effectResult.copy(events = payEvents + effectResult.events)
         }
-        return checkForMore(effectResult.state, payEvents + effectResult.events)
+        // The branch's pipeline storage belongs to the frame beneath, as for the yes/no gates: a
+        // gate inside a per-player loop or composite feeds the steps after it ("each player may pay
+        // any amount of life … for each 1 life they paid this way" — Plague of Vermin's tally).
+        val handedOn = exposeOutputsToNextFrame(effectResult.state, branchResult.outputsFoldedInto(context))
+        return checkForMore(handedOn, payEvents + effectResult.events)
     }
 
     private fun resumeChooseSpellCastThisTurn(
@@ -538,7 +469,7 @@ class MiscContinuationResumer(
      * answers whether to keep going (Fiery Gambit).
      *
      * "Stop" ends the run and publishes the tally the frame has been carrying; "continue" hands the
-     * tally back to [FlipCoinsUntilLossExecutor.flipOnce], which flips exactly one more coin and
+     * tally back to [FlipCoinsUntilLossExecutor.advance], which flips exactly one more coin and
      * either finishes or pauses again.
      *
      * The tally is published with [exposeCollectionsToNextFrame], not with the resumer's own return
@@ -565,9 +496,12 @@ class MiscContinuationResumer(
             return checkForMore(published, emptyList())
         }
 
-        val result = com.wingedsheep.engine.handlers.effects.composite.FlipCoinsUntilLossExecutor.flipOnce(
+        val result = com.wingedsheep.engine.handlers.effects.composite.FlipCoinsUntilLossExecutor.advance(
             state = state,
-            effect = com.wingedsheep.sdk.scripting.effects.FlipCoinsUntilLossEffect(continuation.storeWinsAs),
+            effect = FlipCoinsUntilLossEffect(
+                continuation.storeWinsAs,
+                maxFlips = continuation.maxFlips?.let { com.wingedsheep.sdk.scripting.values.DynamicAmount.Fixed(it) }
+            ),
             context = com.wingedsheep.engine.handlers.effects.composite.FlipCoinsUntilLossExecutor
                 .contextFor(continuation.flipperId, continuation.sourceId),
             winsSoFar = continuation.winsSoFar,
@@ -651,11 +585,11 @@ class MiscContinuationResumer(
 
             is FlipCoinsUntilLossEffect -> {
                 val result = com.wingedsheep.engine.handlers.effects.composite.FlipCoinsUntilLossExecutor
-                    .afterFlip(
+                    .advance(
                         state = settled.state,
                         effect = effect,
                         context = context,
-                        won = settled.results.firstOrNull() == true,
+                        settledFlip = settled.results.firstOrNull() == true,
                         winsSoFar = continuation.winsSoFar,
                         cardRegistry = services.cardRegistry,
                         decisionHandler = decisionHandler,
@@ -700,21 +634,29 @@ class MiscContinuationResumer(
         return checkForMore(result.stateWithOutputsHandedOn(), flipEvents + result.events)
     }
 
-    /** The copier picked which candidate Beamsplitter Mage's single copy targets; make that copy. */
-    private fun resumeCopyForChosenPossibleTarget(
+    /**
+     * The copier picked which candidate Beamsplitter Mage's single copy targets, or the order the
+     * copies resolve in (CR 707.10d). The last copy put on the stack resolves first, so the chosen
+     * resolution order is stacked from its end.
+     */
+    private fun resumeCopyForPossibleTargets(
         state: GameState,
-        continuation: CopyForChosenPossibleTargetContinuation,
+        continuation: CopyForPossibleTargetsContinuation,
         response: DecisionResponse,
         checkForMore: CheckForMore
     ): ExecutionResult {
-        val chosen = (response as? CardsSelectedResponse)?.selectedCards?.singleOrNull()
-            ?.takeIf { it in continuation.candidates }
-            ?: return ExecutionResult.error(state, "Choose exactly one of the offered creatures for the copy")
+        val copyTargets = when (continuation.effect.selection) {
+            PossibleTargetCopies.ONE_CHOSEN -> (response as? CardsSelectedResponse)?.selectedCards
+                ?.takeIf { it.size == 1 && it.single() in continuation.candidates }
+                ?: return ExecutionResult.error(state, "Choose exactly one of the offered creatures for the copy")
+            PossibleTargetCopies.EACH -> (response as? OrderedResponse)?.orderedObjects?.asReversed()
+                ?: return ExecutionResult.error(state, "Expected an order for the copies")
+        }
         val result = com.wingedsheep.engine.handlers.effects.stack.CopyForOtherPossibleTargetsExecutor(
             services.targetFinder, services.predicateEvaluator
         ).copyOnto(
             state, continuation.effect, continuation.effectContext,
-            continuation.originalId, continuation.copierId, listOf(chosen)
+            continuation.originalId, continuation.copierId, copyTargets
         )
         // A copy-count replacement's extra copy may itself pause for new targets.
         if (result.outcome !is Outcome.Done) return result.toExecutionResult()
@@ -1001,7 +943,10 @@ class MiscContinuationResumer(
             }
         }
 
-        return checkForMore(newState, events)
+        val scheduled = scheduleCounterRemoval(
+            newState, continuation.removeAtStep, continuation.sourceId, continuation.controllerId, events
+        )
+        return checkForMore(scheduled, events)
     }
 
     private fun resumeConvertCountersToTokens(
@@ -1180,7 +1125,8 @@ class MiscContinuationResumer(
         }
 
         val result = com.wingedsheep.engine.handlers.effects.linkedexile.ReturnOneFromLinkedExileExecutor
-            .returnCardToBattlefield(state, selectedCard, continuation.sourceId, services.cardRegistry, services.predicateEvaluator)
+            .returnCardToBattlefield(state, selectedCard, continuation.sourceId, services.effectExecutorRegistry::execute)
+        if (result.outcome is Outcome.Paused) return result.toExecutionResult()
 
         return checkForMore(result.state, result.events)
     }

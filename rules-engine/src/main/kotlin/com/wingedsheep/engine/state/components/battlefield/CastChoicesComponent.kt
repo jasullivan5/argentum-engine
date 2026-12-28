@@ -4,6 +4,7 @@ import com.wingedsheep.engine.state.Component
 import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ObjectRef
+import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.ChoiceSlot
@@ -37,6 +38,11 @@ sealed interface ChoiceValue {
     @SerialName("ChoiceValue.Text")
     @Serializable
     data class TextChoice(val text: String) : ChoiceValue
+
+    /** Public mode choices made by each player as the permanent entered. */
+    @SerialName("ChoiceValue.ModesByPlayer")
+    @Serializable
+    data class ModesByPlayer(val answers: Map<EntityId, String>) : ChoiceValue
 
     /**
      * A chosen entity (e.g. Dauntless Bodyguard's chosen creature). [generation] is the chosen
@@ -114,7 +120,11 @@ data class CastChoicesComponent(
      * this spell" (Orator of Ojutai, Scaleguard Sentinels) via
      * [com.wingedsheep.sdk.scripting.values.DynamicAmount.CapturedAtCast].
      */
-    val castTimeValues: Map<String, Int> = emptyMap()
+    val castTimeValues: Map<String, Int> = emptyMap(),
+    /** Card names already chosen by this object's resolving abilities, including declined copies. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val notedCardNames: Set<String> = emptySet()
 ) : Component {
     /** Return a copy with [slot] set to [value], replacing any prior value for that slot. */
     fun withChoice(slot: ChoiceSlot, value: ChoiceValue): CastChoicesComponent =
@@ -152,6 +162,7 @@ fun colorChoiceValue(color: Color, colors: List<Color>): ChoiceValue =
 /** The creature type chosen as this object entered, or null. */
 fun ComponentContainer.chosenCreatureType(): String? =
     (get<CastChoicesComponent>()?.chosen?.get(ChoiceSlot.CREATURE_TYPE) as? ChoiceValue.TextChoice)?.text
+        ?: get<SpellOnStackComponent>()?.chosenCreatureType
 
 /** The planeswalker type chosen as this object entered (Deification), or null. */
 fun ComponentContainer.chosenPlaneswalkerType(): String? =
@@ -159,13 +170,17 @@ fun ComponentContainer.chosenPlaneswalkerType(): String? =
 
 /**
  * The subtype [com.wingedsheep.sdk.scripting.predicates.CardPredicate.HasChosenSubtype] matches:
- * the creature type chosen as this object entered, else its chosen planeswalker type.
+ * the creature type chosen as this object entered, else its chosen planeswalker or land type.
  */
-fun ComponentContainer.chosenSubtype(): String? = chosenCreatureType() ?: chosenPlaneswalkerType()
+fun ComponentContainer.chosenSubtype(): String? = chosenCreatureType() ?: chosenPlaneswalkerType() ?: chosenLandType()
 
-/** The basic land type chosen as this object entered, or null. */
+/** The land type chosen as this object entered, or null. */
 fun ComponentContainer.chosenLandType(): String? =
     (get<CastChoicesComponent>()?.chosen?.get(ChoiceSlot.LAND_TYPE) as? ChoiceValue.TextChoice)?.text
+
+/** Each player’s answer if everyone chose a mode on entry. */
+fun ComponentContainer.playerModes(): Map<EntityId, String> =
+    (get<CastChoicesComponent>()?.chosen?.get(ChoiceSlot.MODE) as? ChoiceValue.ModesByPlayer)?.answers.orEmpty()
 
 /** The named mode id chosen as this object entered, or null. */
 fun ComponentContainer.chosenModeId(): String? =
@@ -174,6 +189,12 @@ fun ComponentContainer.chosenModeId(): String? =
 /** The card name chosen as this object entered (e.g. Petrified Hamlet), or null. */
 fun ComponentContainer.chosenCardName(): String? =
     (get<CastChoicesComponent>()?.chosen?.get(ChoiceSlot.CARD_NAME) as? ChoiceValue.TextChoice)?.text
+
+/** Every card name chosen as this object entered, in the order asked (Null Chamber has two). */
+fun ComponentContainer.chosenCardNames(): List<String> =
+    listOf(ChoiceSlot.CARD_NAME, ChoiceSlot.SECOND_CARD_NAME).mapNotNull {
+        (get<CastChoicesComponent>()?.chosen?.get(it) as? ChoiceValue.TextChoice)?.text
+    }
 
 /** The card type chosen as this object entered (e.g. Arachne, Psionic Weaver), or null. */
 fun ComponentContainer.chosenCardType(): String? =
@@ -203,9 +224,11 @@ fun ChoiceValue.EntityChoice.currentIn(state: GameState): EntityId? {
     return entityId.takeIf { state.isCurrentObject(ref) }
 }
 
-/** The opponent chosen as this object entered (a player entity id), or null. */
+/** A spell copy inherits the original promise. Permanents carry the choice in their cast slots. */
 fun ComponentContainer.chosenOpponent(): EntityId? =
-    (get<CastChoicesComponent>()?.chosen?.get(ChoiceSlot.OPPONENT) as? ChoiceValue.EntityChoice)?.entityId
+    get<SpellOnStackComponent>()?.giftRecipient
+        ?: get<SpellOnStackComponent>()?.modeChooserId
+        ?: (get<CastChoicesComponent>()?.chosen?.get(ChoiceSlot.OPPONENT) as? ChoiceValue.EntityChoice)?.entityId
 
 /** The player (any player) recorded as this object entered ([ChoiceSlot.PLAYER]), or null. */
 fun ComponentContainer.chosenPlayer(): EntityId? =
@@ -231,4 +254,14 @@ fun ComponentContainer.entitiesChoice(slot: ChoiceSlot): ChoiceValue.EntitiesCho
 fun ComponentContainer.withCastChoice(slot: ChoiceSlot, value: ChoiceValue): ComponentContainer {
     val bag = get<CastChoicesComponent>() ?: CastChoicesComponent()
     return with(bag.withChoice(slot, value))
+}
+
+/** A private opponent choice belongs to the player who made it, even after a control change. */
+@Serializable
+data class NotedOpponentComponent(
+    val opponentId: EntityId,
+    val chooserId: EntityId,
+    val revealed: Boolean = false,
+) : Component {
+    fun canReveal(playerId: EntityId) = !revealed && chooserId == playerId
 }

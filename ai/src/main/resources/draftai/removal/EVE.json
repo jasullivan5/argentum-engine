@@ -1,0 +1,83 @@
+{
+  "Aerie Ouphes": [
+    "removal",
+    "creature-removal"
+  ],
+  "Archon of Justice": [
+    "removal",
+    "creature-removal",
+    "artifact-removal",
+    "enchantment-removal",
+    "planeswalker-removal"
+  ],
+  "Ashling, the Extinguisher": [
+    "removal",
+    "creature-removal"
+  ],
+  "Cankerous Thirst": [
+    "removal",
+    "creature-removal"
+  ],
+  "Crumbling Ashes": [
+    "removal",
+    "creature-removal"
+  ],
+  "Deathbringer Liege": [
+    "removal",
+    "creature-removal"
+  ],
+  "Duergar Assailant": [
+    "removal",
+    "creature-removal"
+  ],
+  "Fiery Bombardment": [
+    "removal",
+    "creature-removal"
+  ],
+  "Fire at Will": [
+    "removal",
+    "creature-removal"
+  ],
+  "Flame Jab": [
+    "removal",
+    "creature-removal"
+  ],
+  "Hatchet Bully": [
+    "removal",
+    "creature-removal"
+  ],
+  "Hateflayer": [
+    "removal",
+    "creature-removal",
+    "planeswalker-removal"
+  ],
+  "Kithkin Spellduster": [
+    "removal",
+    "enchantment-removal"
+  ],
+  "Puncture Blast": [
+    "removal",
+    "creature-removal"
+  ],
+  "Recumbent Bliss": [
+    "removal",
+    "creature-removal"
+  ],
+  "Rekindled Flame": [
+    "removal",
+    "creature-removal"
+  ],
+  "Spitemare": [
+    "removal",
+    "creature-removal"
+  ],
+  "Unmake": [
+    "removal",
+    "creature-removal"
+  ],
+  "Wickerbough Elder": [
+    "removal",
+    "artifact-removal",
+    "enchantment-removal"
+  ]
+}

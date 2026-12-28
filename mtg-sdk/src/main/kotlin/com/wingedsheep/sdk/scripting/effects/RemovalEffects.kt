@@ -1,5 +1,6 @@
 package com.wingedsheep.sdk.scripting.effects
 
+import com.wingedsheep.sdk.scripting.ReplacementRiderTiming
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.CounterType
@@ -10,7 +11,10 @@ import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.targets.selfNounToken
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -28,9 +32,22 @@ import kotlinx.serialization.Serializable
 @SerialName("Regenerate")
 @Serializable
 data class RegenerateEffect(
-    val target: EffectTarget
+    val target: EffectTarget,
+    /** Only the shield actually consumed applies this effect. */
+    val whenRegenerated: Effect? = null,
+    /** "When" triggers use the stack. "If it regenerates this way" is part of the replacement. */
+    val riderTiming: ReplacementRiderTiming = ReplacementRiderTiming.WHEN_YOU_DO
 ) : Effect {
-    override val description: String = "Regenerate ${target.description}"
+    override val description: String = "Regenerate ${target.description}" +
+        (whenRegenerated?.let {
+            val timing = if (riderTiming == ReplacementRiderTiming.WITH_REPLACEMENT) "If" else "When"
+            ". $timing it regenerates this way, ${it.description}"
+        } ?: "")
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val updated = whenRegenerated?.applyTextReplacement(replacer)
+        return if (updated === whenRegenerated) this else copy(whenRegenerated = updated)
+    }
 }
 
 /**
@@ -114,24 +131,6 @@ data class MarkExileOnDeathEffect(
         Duration.EndOfTurn -> "If ${target.description} would die this turn, exile it instead"
         else -> "If ${target.description} would die ${duration.description}, exile it instead"
     }
-}
-
-/**
- * Mark target creature so that when it dies this turn, its controller's graveyard is exiled.
- * "When that creature dies this turn, exile its controller's graveyard."
- *
- * Creates a floating effect marker on the target. When the creature dies (via SBA or destruction),
- * all cards in the controller's graveyard (including the dying creature itself) are exiled.
- * If the creature doesn't die this turn, the marker expires at end of turn.
- *
- * Only applies to creatures — if the target is a player, this effect does nothing.
- */
-@SerialName("MarkExileControllerGraveyardOnDeath")
-@Serializable
-data class MarkExileControllerGraveyardOnDeathEffect(
-    val target: EffectTarget
-) : Effect {
-    override val description: String = "When ${target.description} dies this turn, exile its controller's graveyard"
 }
 
 /**
@@ -268,26 +267,31 @@ data class ForceSacrificeEffect(
      */
     val countPerPlayer: Boolean = false
 ) : Effect {
-    override val description: String = buildString {
+    override val description: String = describe(fixedCount = null)
+
+    // A per-player count has no single value to show.
+    override fun runtimeDescription(resolver: (DynamicAmount) -> Int?): String =
+        describe(fixedCount = dynamicCount?.takeUnless { countPerPlayer }?.let(resolver))
+
+    /** [fixedCount] stands in for [dynamicCount] once its value is known. */
+    private fun describe(fixedCount: Int?): String = buildString {
         append(target.description)
         // "you sacrifice", not "you sacrifices" — the controller form reads as second person.
         append(if (target.description.equals("you", ignoreCase = true)) " sacrifice " else " sacrifices ")
-        if (dynamicCount != null) {
+        if (dynamicCount != null && fixedCount == null) {
             // A per-player count reads the sacrificing player's own permanents: "they control".
             append(if (countPerPlayer) dynamicCount.description.replace("you control", "they control") else dynamicCount.description)
             append(" ")
             append(filter.description)
             append("s")
         } else {
-            if (count == 1) {
-                append("a ")
-            } else {
-                append("$count ")
-            }
+            val number = fixedCount ?: count
+            append(if (number == 1) "a " else "$number ")
             append(filter.description)
-            if (count != 1) append("s")
+            if (number != 1) append("s")
         }
     }
+
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newFilter = filter.applyTextReplacement(replacer)
         val newDynamicCount = dynamicCount?.applyTextReplacement(replacer)
@@ -297,12 +301,12 @@ data class ForceSacrificeEffect(
 }
 
 /**
- * Exile [target] until this permanent leaves the battlefield, linking the exiled card to the source
- * so a leaves-the-battlefield trigger can return it (pair with
- * [com.wingedsheep.sdk.dsl.Effects.ReturnLinkedExileUnderOwnersControl] or a
- * [ReturnLinkedExileEffect] on the source's leaves trigger).
+ * Exile [target], linking the exiled card to the source so a separately printed ability can return
+ * it (pair with [com.wingedsheep.sdk.dsl.Effects.ReturnLinkedExileUnderOwnersControl] or a
+ * [ReturnLinkedExileEffect] on the source's leaves trigger). For "exile … **until** this leaves the
+ * battlefield" use [MoveUntilSourceLeavesEffect], whose return isn't a trigger (CR 610.3).
  *
- * The target is normally a battlefield permanent — O-Ring style (Liminal Hold, Driftgloom Coyote).
+ * The target is normally a battlefield permanent — O-Ring style (Journey to Nowhere, Fiend Hunter).
  * A **graveyard card** is also a legal target: Savior of Ollenbock exiles "up to one other target
  * creature from the battlefield or creature card from a graveyard", and the executor moves the
  * target to exile from whichever of those two zones it is in. Any other zone is not a legal
@@ -403,7 +407,13 @@ data class EntryCounter(
     val counterType: CounterType,
     val onlyIf: GameObjectFilter? = null,
     val count: DynamicAmount = DynamicAmount.Fixed(1)
-)
+) : TextReplaceable<EntryCounter> {
+    override fun applyTextReplacement(replacer: TextReplacer): EntryCounter {
+        val filter = onlyIf?.applyTextReplacement(replacer)
+        val amount = count.applyTextReplacement(replacer)
+        return if (filter === onlyIf && amount === count) this else copy(onlyIf = filter, count = amount)
+    }
+}
 
 /**
  * Characteristics a card put onto the battlefield by an effect has **as it enters** — "they enter
@@ -417,8 +427,12 @@ data class EntryCounter(
  * counters gated on being a creature, and "whenever a creature enters" triggers all see it as a
  * creature. The change lasts for as long as the permanent stays on the battlefield.
  *
- * [creatureSubtypes] is the one axis that *replaces* rather than adds: the card's creature types
- * become exactly that set (assimilate's "loses all other creature types").
+ * This is what a resolving effect means when it puts a card onto the battlefield and says the
+ * permanent "is" something (CR 611.2e); one that says it "becomes" something is a following effect.
+ *
+ * [creatureSubtypes] and [overrideColors] are the axes that *replace* rather than add: the card's
+ * creature types become exactly that set (assimilate's "loses all other creature types"), or its
+ * colors do ("That creature is black", Chainer, Dementia Master).
  *
  * For a face-down entry these are instead the face-down characteristics the effect specifies
  * (CR 708.2a): added types/subtypes/colors join the face-down creature's and [power]/[toughness]
@@ -446,12 +460,53 @@ data class EntersWithCharacteristics(
      * add on top.
      */
     val creatureSubtypes: Set<Subtype>? = null,
+    /**
+     * When set, the card's colors are *replaced* by these as it enters — "That creature is black"
+     * (Chainer, Dementia Master), with no "in addition to its other colors" (CR 105.3). The empty set
+     * is colorless; `null` (the default) leaves its colors alone. [addedColors] still add on top.
+     * Named as on [CopyExceptions.overrideColors], which does the same to a copy.
+     */
+    val overrideColors: Set<Color>? = null,
+    /**
+     * When set, the card gets these characteristics only if it matches this filter as it enters —
+     * "If it's a creature, it's a Zombie in addition to its other creature types" (Lim-Dûl the
+     * Necromancer), where the returned card may be a land that was only animated when it died. Asked
+     * once, of the card as it would exist on the battlefield (CR 614.12: its own statics and entry
+     * copy, the board's continuous effects) without these characteristics; "you control" in the
+     * filter reads the player it enters under. The same gate as [EntryCounter.onlyIf].
+     */
+    val onlyIf: GameObjectFilter? = null,
+    /** Complete set of card types of a face-down object if it differs from the usual creature. */
+    val faceDownCardTypes: Set<CardType>? = null,
+    /** Replace card types as the object enters, retaining supertypes and printed abilities. */
+    val cardTypes: Set<CardType>? = null,
+    val name: String? = null,
 ) {
     init {
         require((power == null) == (toughness == null)) { "power and toughness are set together" }
     }
 
+    /** Only explicit words change. Assimilate supplies its replacement creature types by keyword. */
+    fun applyTextReplacement(replacer: TextReplacer): EntersWithCharacteristics {
+        val colors = addedColors.replaceColorWords(replacer)
+        val types = if (addedSubtypes.isEmpty()) addedSubtypes else addedSubtypes.mapTo(linkedSetOf(), replacer::replaceSubtype)
+        val overrides = overrideColors?.replaceColorWords(replacer)
+        val gate = onlyIf?.applyTextReplacement(replacer)
+        return if (colors == addedColors && overrides == overrideColors && types == addedSubtypes && gate == onlyIf) this
+        else copy(addedColors = colors, overrideColors = overrides, addedSubtypes = types, onlyIf = gate)
+    }
+
     companion object {
+        /**
+         * Add a subtype and optionally a color, keeping the card's existing types and colors —
+         * [onlyIf] gates it on the card as it enters ("if it's a creature, it's a Zombie …").
+         */
+        fun adding(subtype: Subtype, color: Color? = null, onlyIf: GameObjectFilter? = null) = EntersWithCharacteristics(
+            addedSubtypes = setOf(subtype),
+            addedColors = setOfNotNull(color),
+            onlyIf = onlyIf,
+        )
+
         /**
          * Assimilate's rider (Star Trek): "It's a Borg artifact creature and loses all other creature
          * types." Pair it with a +1/+1 entry counter and your control — `Effects.Assimilate(target)`
@@ -511,6 +566,8 @@ data class MoveToZoneEffect(
      * of [MoveCollectionEffect.addCounterType]; skipped along with the move when [fromZone] gates it out.
      */
     val entryCounters: List<EntryCounter> = emptyList(),
+    /** When exiled this way, turn the card face down and make it foretold for this cost. */
+    val foretellCost: com.wingedsheep.sdk.core.ManaCost? = null,
     /**
      * What a card put onto the battlefield [ZonePlacement.TappedAndAttacking] attacks. The default,
      * [EnteringAttackDefender.JOIN_SOURCE], is a defending player already in this combat (else the
@@ -520,13 +577,21 @@ data class MoveToZoneEffect(
     val attackDefender: EnteringAttackDefender = EnteringAttackDefender.JOIN_SOURCE,
     /** Characteristics the card has as it enters the battlefield — see [EntersWithCharacteristics]. */
     val entersWith: EntersWithCharacteristics? = null,
+    /** Move the permanent as this player untaps during their next untap step, without a trigger. */
+    val duringNextUntapOf: EffectTarget? = null,
 ) : Effect {
     init {
+        require(duringNextUntapOf == null || (destination == Zone.HAND && fromZone == Zone.BATTLEFIELD && !byDestruction)) {
+            "Only a battlefield-to-hand move supports deferred untap timing"
+        }
         require(attackDefender != EnteringAttackDefender.CONTROLLER_CHOOSES) {
             "MoveToZoneEffect has no per-card defender prompt; use JOIN_SOURCE or RETURNED_ATTACKER"
         }
         require(attackDefender == EnteringAttackDefender.JOIN_SOURCE || placement == ZonePlacement.TappedAndAttacking) {
             "attackDefender needs placement = TappedAndAttacking"
+        }
+        require(faceDown == null || entersWith?.onlyIf == null) {
+            "a face-down entry's characteristics are what the effect specifies (CR 708.2a); they take no onlyIf"
         }
     }
 
@@ -561,6 +626,18 @@ data class MoveToZoneEffect(
                 append("Put ${target.description} onto the battlefield")
             else -> append("Put ${target.description} into ${destination.displayName}")
         }
+        if (duringNextUntapOf != null) append(
+            if (duringNextUntapOf == EffectTarget.Controller) " during your next untap step"
+            else " during ${duringNextUntapOf.description}'s next untap step"
+        )
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val position = positionFromTop?.applyTextReplacement(replacer)
+        val counters = entryCounters.applyTextReplacement(replacer)
+        val entry = entersWith?.applyTextReplacement(replacer)
+        return if (position === positionFromTop && counters === entryCounters && entry === entersWith) this
+        else copy(positionFromTop = position, entryCounters = counters, entersWith = entry)
     }
 }
 
@@ -678,8 +755,8 @@ data class PutOntoBattlefieldAsAuraEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newEnchant = enchant.applyTextReplacement(replacer)
-        val newStatics = grantedStaticAbilities.map { it.applyTextReplacement(replacer) }
-        val newAbilities = grantedAbilities.map { it.applyTextReplacement(replacer) }
+        val newStatics = grantedStaticAbilities.applyTextReplacement(replacer)
+        val newAbilities = grantedAbilities.applyTextReplacement(replacer)
         return if (newEnchant != enchant || newStatics != grantedStaticAbilities || newAbilities != grantedAbilities) {
             copy(enchant = newEnchant, grantedStaticAbilities = newStatics, grantedAbilities = newAbilities)
         } else this
@@ -725,7 +802,7 @@ data class PutOntoBattlefieldAsNonAuraEffect(
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
-        val newAbilities = grantedTriggeredAbilities.map { it.applyTextReplacement(replacer) }
+        val newAbilities = grantedTriggeredAbilities.applyTextReplacement(replacer)
         return if (newAbilities != grantedTriggeredAbilities) copy(grantedTriggeredAbilities = newAbilities) else this
     }
 }
@@ -810,6 +887,11 @@ data class ForceExileMultiZoneEffect(
 ) : Effect {
     override val description: String =
         "Exile ${count.description} permanents you control or cards from your hand or graveyard"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newCount = count.applyTextReplacement(replacer)
+        return if (newCount === count) this else copy(count = newCount)
+    }
 }
 
 /**
@@ -943,13 +1025,22 @@ data class MoveTrackedBattlefieldObjectEffect(
 data class MoveUntilSourceLeavesEffect(
     val target: EffectTarget,
     val destination: Zone,
-    val anchor: EffectTarget = EffectTarget.Self
+    val anchor: EffectTarget = EffectTarget.Self,
+    /** The duration is "until an opponent becomes the monarch" instead, and no permanent bounds it (Palace Jailer). */
+    val untilOpponentIsMonarch: Boolean = false
 ) : Effect {
     init {
         require(destination != Zone.BATTLEFIELD && destination != Zone.STACK)
+        require(!untilOpponentIsMonarch || anchor == EffectTarget.Self) { "untilOpponentIsMonarch has no anchor" }
     }
     override val description: String =
-        "Move ${target.description} to ${destination.name.lowercase()} until " +
-            (if (anchor == EffectTarget.Self) "this permanent" else anchor.description) +
-            " leaves the battlefield"
+        (if (destination == Zone.EXILE) "Exile ${target.description}"
+            else "Move ${target.description} to ${destination.name.lowercase()}") + " until " +
+            if (untilOpponentIsMonarch) "an opponent becomes the monarch"
+            else (if (anchor == EffectTarget.Self) "this permanent" else anchor.description) + " leaves the battlefield"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newTarget = target.applyTextReplacement(replacer)
+        return if (newTarget !== target) copy(target = newTarget) else this
+    }
 }

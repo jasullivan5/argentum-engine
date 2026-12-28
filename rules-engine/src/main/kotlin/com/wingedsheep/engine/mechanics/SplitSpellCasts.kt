@@ -43,7 +43,9 @@ object SplitSpellCasts {
         if (definition?.isSplit != true) return definition
         if (action.castFused && hasFuse(definition)) return fusedDefinition(definition)
         val face = action.faceIndex?.let { definition.cardFaces.getOrNull(it) } ?: return definition
-        if (face.typeLine.isPermanent) return definition
+        // Either half of a Room brings the whole permanent, but the spell has that half's cost and
+        // colors only (CR 709.3b); both halves' abilities stay on the card (CR 709.5b).
+        if (face.typeLine.isPermanent) return definition.copy(manaCost = face.manaCost, oracleText = face.oracleText)
         return definition.copy(manaCost = face.manaCost, typeLine = face.typeLine, keywords = face.keywords,
             oracleText = face.oracleText, script = face.script, hasNoManaCost = false)
     }
@@ -84,9 +86,10 @@ object SplitSpellCasts {
      * (CR 712.8f) is on the stack with only that face's characteristics — the face's mana cost, so
      * its mana value, plus its type line, colors and keywords. The cast rails already evaluate the
      * face on their own (CR 715.3a / 720.3a), so this only reshapes the stack object, the way a
-     * split half is reshaped; [end] restores the card when it leaves the stack. The card keeps its
-     * own name — a simplification of the rule, which name-keyed trackers rely on. Null for any
-     * other cast.
+     * split half is reshaped; [end] restores the card when it leaves the stack. The card component
+     * keeps the card's own name, which name-keyed trackers rely on; the face's name is
+     * [com.wingedsheep.engine.state.components.stack.SpellOnStackComponent.faceName], and
+     * [ObjectNames.of] answers with it. Null for any other cast.
      */
     private fun alternativeFaceDefinition(printed: CardDefinition, action: CastSpell): CardDefinition? {
         if (printed.layout !in ALTERNATIVE_FACE_LAYOUTS) return null
@@ -102,4 +105,18 @@ object SplitSpellCasts {
         val original = state.getEntity(id)?.get<SplitSpellCharacteristicsComponent>()?.original ?: return state
         return state.updateEntity(id) { it.with(original).without<SplitSpellCharacteristicsComponent>() }
     }
+}
+
+/**
+ * The price of a keyword granted to [cardId] "for its mana cost", or null when there is none to pay:
+ * the card has no mana cost (CR 118.6), or it is a split card and no half has been chosen — its
+ * combined cost (CR 709.4b) is the price of neither. The half, Adventure or Omen being cast sets the
+ * price: [castAs] for an offer, the announced characteristics for a cast.
+ */
+internal fun GameState.grantedManaCost(cardId: EntityId, definition: CardDefinition?, castAs: CardDefinition? = null): ManaCost? {
+    if (castAs != null) return castAs.manaCost.takeUnless { castAs.hasNoManaCost }
+    val card = getEntity(cardId) ?: return null
+    if (definition?.hasNoManaCost == true) return null
+    if (definition?.isSplit == true && !card.has<SplitSpellCharacteristicsComponent>()) return null
+    return card.get<CardComponent>()?.manaCost
 }

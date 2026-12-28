@@ -1,5 +1,9 @@
 package com.wingedsheep.engine.handlers.effects.library
 
+import com.wingedsheep.sdk.scripting.Duration
+import com.wingedsheep.sdk.scripting.RevealTopOfLibrary
+import com.wingedsheep.sdk.scripting.PlayFromTopWithAlternativeCost
+import com.wingedsheep.engine.event.GrantedStaticAbility
 import com.wingedsheep.engine.core.CardPlottedEvent
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.core.GameEvent
@@ -38,7 +42,7 @@ import kotlin.reflect.KClass
  * collection, granting the controller permission to play them from exile. The expiry
  * is encoded on the permission (until end of turn, until a future step, or permanent).
  */
-class GrantMayPlayFromExileExecutor : EffectExecutor<GrantMayPlayFromExileEffect> {
+class GrantMayPlayFromExileExecutor(private val registry: com.wingedsheep.engine.registry.CardRegistry) : EffectExecutor<GrantMayPlayFromExileEffect> {
 
     override val effectType: KClass<GrantMayPlayFromExileEffect> = GrantMayPlayFromExileEffect::class
 
@@ -49,7 +53,26 @@ class GrantMayPlayFromExileExecutor : EffectExecutor<GrantMayPlayFromExileEffect
     ): EffectResult {
         val controllerId = context.controllerId
         val collection = context.pipeline.storedCollections[effect.from] ?: emptyList()
-        if (collection.isEmpty()) return EffectResult.success(state)
+        if (collection.isEmpty() && effect.includeMatchingExiledCards == null) return EffectResult.success(state)
+
+        effect.foretellCostReduction?.let { reduction ->
+            var marked = state
+            for (cardId in collection) {
+                if (cardId !in state.getExile(controllerId)) continue
+                val card = state.getEntity(cardId)?.get<CardComponent>() ?: continue
+                val def = registry.getCard(card.cardDefinitionId) ?: continue
+                val printed = def.keywordAbilities
+                    .filterIsInstance<com.wingedsheep.sdk.scripting.KeywordAbility.Foretell>().firstOrNull()?.cost
+                val granted = card.manaCost.takeUnless { def.hasNoManaCost || card.typeLine.isLand }
+                    ?.reduceGeneric(reduction)
+                marked = com.wingedsheep.engine.mechanics.ForetellGrants.markForetold(
+                    marked, cardId, controllerId, granted ?: printed,
+                    com.wingedsheep.engine.mechanics.ForetellGrants.reducedFaceCosts(def, reduction),
+                    otherCost = printed,
+                )
+            }
+            return EffectResult.success(marked)
+        }
 
         // Turn-keyed windows ("until your next turn") follow the *activating* player, not
         // necessarily the player who may play the cards. They coincide for a single-player
@@ -71,7 +94,9 @@ class GrantMayPlayFromExileExecutor : EffectExecutor<GrantMayPlayFromExileEffect
         // is observably different: the card would be castable during that window.
         if (endsWhenSourceUncontrolled || endsWhenSourceLeavesBattlefield) {
             val sourceId = context.sourceId
-            val sourceGone = sourceId == null || !state.getBattlefield().contains(sourceId)
+            // A source that left and returned is a new object, as gone as one that stayed away.
+            val sourceGone = sourceId == null || context.sourceReferenceLost ||
+                !state.getBattlefield().contains(sourceId)
             // The controller half applies only to "for as long as you control it"; the
             // battlefield-only window is deliberately blind to who holds the source, because the
             // grantee often isn't its controller at all (Shared Fate grants to opponents).
@@ -183,17 +208,33 @@ class GrantMayPlayFromExileExecutor : EffectExecutor<GrantMayPlayFromExileEffect
                     permanent = isPermanent,
                     expiresAfterTurn = expiresAfterTurn,
                     expiresAtStep = expiresAtStepFor(effect.expiry),
+                    onlyOnClosingTurn = (effect.expiry as? MayPlayExpiry.UntilControllerStep)?.onlyOnClosingTurn == true,
                     riderLinkId = riderLinkId,
                     expiryControllerId = expiryControllerId,
                     supersededBySameSource = supersedesSameSource,
                     endsWhenSourceUncontrolled = endsWhenSourceUncontrolled,
                     endsWhenSourceLeavesBattlefield = endsWhenSourceLeavesBattlefield,
+                    sourceObject = context.sourceId
+                        ?.takeIf {
+                            endsWhenSourceUncontrolled || endsWhenSourceLeavesBattlefield ||
+                                effect.condition != null
+                        }
+                        ?.let {
+                            if (context.sourceReferenceLost) context.objectReferences.source
+                            else newState.objectRef(it)
+                        },
                     nonLandOnly = effect.nonLandOnly,
                     castFaceIndex = effect.castFaceIndex,
                     castColorRestriction = effect.castColorRestriction,
                     castColorCount = effect.castColorCount,
+                    affinityFor = effect.affinityFor,
+                    genericCostReduction = effect.genericCostReduction,
+                    grantsUndaunted = effect.grantsUndaunted,
                     castSpellTypes = effect.castSpellTypes,
                     playsRemaining = effect.maxPlays,
+                    withoutPayingManaCost = effect.withoutPayingManaCost,
+                    includeMatchingExiledCards = effect.includeMatchingExiledCards,
+                    castTypeHistory = if (effect.onePerCardType) emptyList() else null,
                     timestamp = state.timestamp,
                 )
             )
@@ -456,6 +497,19 @@ class GrantPlayWithoutPayingCostExecutor : EffectExecutor<GrantPlayWithoutPaying
             val grantee = if (effect.ownerControls) {
                 newState.getEntity(cardId)?.get<CardComponent>()?.ownerId ?: controllerId
             } else controllerId
+            if (effect.fromLibraryTop) {
+                if (newState.getLibrary(grantee).firstOrNull() != cardId) continue
+                // Use the same permission for land plays, spell costs and action enumeration.
+                val grants = listOf(PlayFromTopWithAlternativeCost(withoutPayingManaCost = true), RevealTopOfLibrary)
+                    .map { ability ->
+                        GrantedStaticAbility(
+                            grantee, ability, Duration.EndOfTurn, context.sourceId, grantee,
+                            whileLibraryTop = cardId
+                        )
+                    }
+                newState = newState.copy(grantedStaticAbilities = newState.grantedStaticAbilities + grants)
+                continue
+            }
             val component = waiverFor(grantee)
             newState = newState.updateEntity(cardId) { container -> container.with(component) }
         }

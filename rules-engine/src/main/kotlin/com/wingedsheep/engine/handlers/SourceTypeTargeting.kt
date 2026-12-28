@@ -1,7 +1,9 @@
 package com.wingedsheep.engine.handlers
 
+import com.wingedsheep.engine.mechanics.ControllerGrants
 import com.wingedsheep.engine.mechanics.targeting.SourceKindProtection
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.battlefield.CantBeTargetedByOpponentAbilitiesComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.sdk.model.EntityId
 
@@ -53,16 +55,41 @@ object SourceTypeTargeting {
         targetId: EntityId,
         sourceId: EntityId?,
         controllerId: EntityId,
-        targetingSourceType: TargetingSourceType
+        targetingSourceType: TargetingSourceType,
+        lastKnownCardTypes: Set<String>? = null
     ): Boolean {
         if (targetingSourceType == TargetingSourceType.SPELL || sourceId == null) return false
         // An ANY-typed caller (a modal re-check) may still be validating a spell: read it off the source.
         if (targetingSourceType == TargetingSourceType.ANY && SourceKindProtection.isSpell(state, sourceId)) return false
         val projected = state.projectedState
-        val byOpponent = projected.getController(targetId)?.let { it != controllerId } ?: false
-        return sourceCardTypes(state, sourceId).any { type ->
+        val byOpponent = projected.getController(targetId)?.let { state.isOpponentOf(controllerId, it) } ?: false
+        return (lastKnownCardTypes ?: sourceCardTypes(state, sourceId)).any { type ->
             projected.hasKeyword(targetId, keyword(type)) ||
                 (byOpponent && projected.hasKeyword(targetId, opponentKeyword(type)))
         }
+    }
+
+    /**
+     * True if [targetId] "can't be the target of abilities your opponents control" (Shanna, Sisay's
+     * Legacy) and [controllerId]'s object is such an ability. Spells, and the abilities of the
+     * target's controller and their teammates, are unaffected. Read through [ControllerGrants] so a
+     * gated form of the ability switches off with its condition.
+     */
+    fun cantBeTargetedByOpponentAbility(
+        state: GameState,
+        targetId: EntityId,
+        sourceId: EntityId?,
+        controllerId: EntityId,
+        targetingSourceType: TargetingSourceType,
+        predicateEvaluator: PredicateEvaluator
+    ): Boolean {
+        if (targetingSourceType == TargetingSourceType.SPELL) return false
+        if (targetingSourceType == TargetingSourceType.ANY && sourceId != null &&
+            SourceKindProtection.isSpell(state, sourceId)) return false
+        val targetController = state.projectedState.getController(targetId) ?: return false
+        return state.isOpponentOf(controllerId, targetController) &&
+            ControllerGrants.isActiveOn<CantBeTargetedByOpponentAbilitiesComponent>(
+                state, targetId, predicateEvaluator = predicateEvaluator
+            )
     }
 }

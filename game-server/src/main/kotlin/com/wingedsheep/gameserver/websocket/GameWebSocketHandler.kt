@@ -49,6 +49,7 @@ class GameWebSocketHandler(
         gamePlayHandler.joinLobbyCallback = { session, msg -> lobbyHandler.handleJoinLobby(session, msg) }
         connectionHandler.handleGameOverCallback = { gameSession, reason -> gamePlayHandler.handleGameOver(gameSession, reason) }
         connectionHandler.handleAbandonCallback = { lobbyId, playerId -> lobbyHandler.handleAbandon(lobbyId, playerId) }
+        connectionHandler.vacateDraftSeatCallback = { lobby, playerId -> lobbyHandler.vacateDraftSeat(lobby, playerId) }
         connectionHandler.broadcastStateUpdateCallback = { gameSession, events -> gamePlayHandler.broadcastStateUpdate(gameSession, events) }
         connectionHandler.sendActiveMatchesToPlayerCallback = { identity, wsSession -> lobbyHandler.sendActiveMatchesToPlayer(identity, wsSession) }
         connectionHandler.restoreSpectatingCallback = { identity, playerSession, wsSession, gameSessionId ->
@@ -96,10 +97,12 @@ class GameWebSocketHandler(
                 is ClientMessage.CancelGame,
                 is ClientMessage.KeepHand,
                 is ClientMessage.Mulligan,
+                is ClientMessage.ExileAndRedraw,
                 is ClientMessage.ChooseBottomCards,
                 is ClientMessage.UpdateAttackerTargets,
                 is ClientMessage.UpdateBlockerAssignments,
                 is ClientMessage.SetFullControl,
+                is ClientMessage.SetNextResponse,
                 is ClientMessage.SetPriorityMode,
                 is ClientMessage.SetStopOverrides,
                 is ClientMessage.SetAbilityYield,
@@ -163,6 +166,8 @@ class GameWebSocketHandler(
                 is ClientMessage.SetQuickGameLobbyPublic,
                 is ClientMessage.SetQuickGameLobbyRanked,
                 is ClientMessage.SetQuickGameLobbyAnte,
+                is ClientMessage.SetQuickGameCommanderVariant,
+                is ClientMessage.SetQuickGameFreeMulligans,
                 is ClientMessage.SetQuickGameAiDeck,
                 is ClientMessage.AddQuickGameAi,
                 is ClientMessage.RemoveQuickGameAi,
@@ -177,7 +182,8 @@ class GameWebSocketHandler(
                 is ClientMessage.PostGameRematch,
                 is ClientMessage.PostGameAddFriend,
                 is ClientMessage.PostGameBlock,
-                is ClientMessage.PostGameLeave -> postGameService.handle(session, clientMessage)
+                is ClientMessage.PostGameLeave,
+                is ClientMessage.PlayAgainVsAi -> postGameService.handle(session, clientMessage)
 
                 // Admin telemetry only — recorded below with every other message.
                 is ClientMessage.ReportActivity -> {}

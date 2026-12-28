@@ -76,4 +76,41 @@ class DreamDevourerScenarioTest : FunSpec({
             d.state.stack shouldBe listOf(kolvori)
         }
     }
+
+    test("a foretold split card is cast from exile by half, for that half's mana cost minus {2}") {
+        val d = driver()
+        val p = d.activePlayer!!
+        d.putCreatureOnBattlefield(p, "Dream Devourer")
+        val split = d.putCardInHand(p, "Unholy Annex // Ritual Chamber") // {2}{B} // {3}{B}{B}
+        d.giveColorlessMana(p, 2)
+        d.submitSuccess(ForetellCard(p, split))
+
+        d.passPriorityUntil(Step.PRECOMBAT_MAIN, d.getOpponent(p))
+        d.passPriorityUntil(Step.PRECOMBAT_MAIN, p)
+        d.legalActions(p).filter { (it.action as? CastSpell)?.cardId == split }
+            .map { it.description to it.manaCostString } shouldContainExactlyInAnyOrder listOf(
+            "Cast Unholy Annex" to "{B}",
+            "Cast Ritual Chamber" to "{1}{B}{B}",
+        )
+        d.giveMana(p, Color.BLACK, 1)
+        d.submitSuccess(CastSpell(p, split, faceIndex = 0))
+        d.state.stack shouldBe listOf(split)
+    }
+
+    test("a foretold aftermath card leaves exile only as its other half") {
+        val d = driver()
+        val p = d.activePlayer!!
+        val devourer = d.putCreatureOnBattlefield(p, "Dream Devourer")
+        val split = d.putCardInHand(p, "Commit // Memory") // {3}{U} // {4}{U}{U}
+        d.giveColorlessMana(p, 2)
+        d.submitSuccess(ForetellCard(p, split))
+
+        d.passPriorityUntil(Step.PRECOMBAT_MAIN, d.getOpponent(p))
+        d.passPriorityUntil(Step.PRECOMBAT_MAIN, p)
+        d.giveMana(p, Color.BLUE, 6)
+        val casts = d.legalActions(p).filter { (it.action as? CastSpell)?.cardId == split }
+        casts.map { it.description to it.manaCostString } shouldBe listOf("Cast Commit" to "{1}{U}")
+        casts.single().validTargets!!.contains(devourer) shouldBe true
+        d.submitExpectFailure(CastSpell(p, split, faceIndex = 1))
+    }
 })

@@ -22,6 +22,12 @@ class MoveUntilSourceLeavesExecutor(private val zones: ZoneTransitionService) : 
     override val effectType: KClass<MoveUntilSourceLeavesEffect> = MoveUntilSourceLeavesEffect::class
 
     override fun execute(state: GameState, effect: MoveUntilSourceLeavesEffect, context: EffectContext): EffectResult {
+        if (effect.untilOpponentIsMonarch) {
+            // Nothing on the battlefield bounds this, so it works even if the source has left.
+            val moving = context.resolveTarget(effect.target, state) ?: return EffectResult.success(state)
+            val object0 = state.objectRef(moving) ?: return EffectResult.success(state)
+            return move(state, effect, context, object0, linkTo = null)
+        }
         if (effect.anchor != EffectTarget.Self) {
             // Another permanent bounds the duration: it must still be on the battlefield now.
             val anchorId = context.resolveTarget(effect.anchor, state) ?: return EffectResult.success(state)
@@ -69,10 +75,13 @@ class MoveUntilSourceLeavesExecutor(private val zones: ZoneTransitionService) : 
         if (previousZones.isEmpty()) return EffectResult.success(state)
         val movingRefs = previousZones.keys.mapNotNull { id -> state.objectRef(id)?.let { it to id } }.toMap()
         val options = ZoneEntryOptions(exiledBy = context.controllerId.takeIf { effect.destination == Zone.EXILE })
+        // What each was before an instruction this move is part of took the first of them (CR 603.10a).
+        val remembered = context.lookBackGrants.filterKeys { it in previousZones }
         val result = if (previousZones.size == 1) {
-            zones.moveToZone(state, previousZones.keys.single(), effect.destination, options)
+            zones.moveToZone(state, previousZones.keys.single(), effect.destination,
+                options.copy(lookBackGrants = remembered.values.singleOrNull()))
         } else {
-            zones.moveToZoneBatch(state, previousZones.keys.toList(), effect.destination, options)
+            zones.moveToZoneBatch(state, previousZones.keys.toList(), effect.destination, options, remembered)
         }
         val moved = result.transitions.mapNotNull { transition ->
             val oldId = movingRefs[transition.oldObject] ?: return@mapNotNull null
@@ -90,7 +99,10 @@ class MoveUntilSourceLeavesExecutor(private val zones: ZoneTransitionService) : 
             for ((card, _) in moved) linked = ZoneMovementUtils.linkExiledToSource(linked, card.entityId, linkTo)
         }
         val recorded = linked.copy(
-            zoneReturns = linked.zoneReturns + moved.map { (card, from) -> ZoneReturn(anchor, card, from) }
+            zoneReturns = linked.zoneReturns + moved.map { (card, from) -> ZoneReturn(
+                anchor, card, from,
+                untilMonarchOpposes = (context.effectControllerId ?: context.controllerId).takeIf { effect.untilOpponentIsMonarch }
+            ) }
         )
         // Moving the anchor itself (a group that includes the source) ends the duration as part of
         // the initial move: every object it moved returns at once, the source included.

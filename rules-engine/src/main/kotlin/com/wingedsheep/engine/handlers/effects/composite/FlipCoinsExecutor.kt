@@ -4,6 +4,7 @@ import com.wingedsheep.engine.core.suspendForDecision
 import com.wingedsheep.engine.core.CoinFlipChoiceContinuation
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.handlers.DecisionHandler
+import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.CoinFlipService
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
@@ -22,14 +23,14 @@ import kotlin.reflect.KClass
  * [StoreNumberExecutor][com.wingedsheep.engine.handlers.effects.library.StoreNumberExecutor]
  * surfaces a value.
  *
- * "Heads" is modelled as a won flip, matching the rest of the coin-flip plumbing
- * ([FlipCoinExecutor]). Each of the [FlipCoinsEffect.count] coins is its own flip for replacement
+ * Counting heads cares only about the side, so nobody wins or loses these flips (CR 705.2). Each of the [FlipCoinsEffect.count] coins is its own flip for replacement
  * purposes, so a [com.wingedsheep.sdk.scripting.FlipAdditionalCoins] replacement (Krark's Thumb)
  * turns "flip five coins" into five pairs with one kept from each, not into ten coins with any five
  * ignored — the distinction the card's own ruling draws.
  */
 class FlipCoinsExecutor(
     private val cardRegistry: CardRegistry,
+    private val amounts: DynamicAmountEvaluator,
     private val decisionHandler: DecisionHandler = DecisionHandler()
 ) : EffectExecutor<FlipCoinsEffect> {
 
@@ -43,9 +44,10 @@ class FlipCoinsExecutor(
         val resolution = CoinFlipService.flip(
             state = state,
             flipperId = context.controllerId,
-            count = effect.count,
+            count = effect.dynamicCount?.let { amounts.evaluate(state, it, context) } ?: effect.count,
             sourceId = context.sourceId,
             cardRegistry = cardRegistry,
+            hasWinner = effect.hasWinner,
         )
 
         return when (resolution) {

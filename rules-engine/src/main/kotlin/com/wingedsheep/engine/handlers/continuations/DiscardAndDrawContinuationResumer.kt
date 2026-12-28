@@ -7,6 +7,7 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.scripting.AdditionalCostPayment
 
 class DiscardAndDrawContinuationResumer(
     private val services: com.wingedsheep.engine.core.EngineServices
@@ -17,10 +18,22 @@ class DiscardAndDrawContinuationResumer(
             com.wingedsheep.engine.handlers.actions.ability.CycleCardHandler.create(services)
         }
 
+    private val typecycleCardHandler:
+        com.wingedsheep.engine.handlers.actions.ability.TypecycleCardHandler by lazy {
+            com.wingedsheep.engine.handlers.actions.ability.TypecycleCardHandler.create(services)
+        }
+
+    private val suspendHandler:
+        com.wingedsheep.engine.handlers.actions.ability.SuspendCardFromHandHandler by lazy {
+            com.wingedsheep.engine.handlers.actions.ability.SuspendCardFromHandHandler.create(services)
+        }
+
     override fun resumers(): List<ContinuationResumer<*>> = listOf(
         resumer(HandSizeDiscardContinuation::class, ::resumeHandSizeDiscard),
         resumer(EachPlayerDiscardsOrLoseLifeContinuation::class, ::resumeEachPlayerDiscardsOrLoseLife),
-        resumer(CycleCardChooseXContinuation::class, ::resumeCycleCardChooseX)
+        resumer(CycleCardChooseXContinuation::class, ::resumeCycleCardChooseX),
+        resumer(SuspendCardChooseXContinuation::class, ::resumeSuspendCardChooseX),
+        resumer(CycleCardSacrificeContinuation::class, ::resumeCycleCardSacrifice)
     )
 
     /**
@@ -40,6 +53,48 @@ class DiscardAndDrawContinuationResumer(
         }
         val chosenX = response.number.coerceAtLeast(0)
         val result = cycleCardHandler.execute(state, continuation.action.copy(xValue = chosenX))
+        return if (result.outcome is Outcome.Paused || result.error != null) result
+        else checkForMore(result.newState, result.events)
+    }
+
+    /**
+     * Resume a "Suspend X—{X}…" special action once the player has announced X (CR 107.3d): re-enter
+     * the handler with X bound, which pays the cost and exiles the card with X time counters.
+     */
+    fun resumeSuspendCardChooseX(
+        state: GameState,
+        continuation: SuspendCardChooseXContinuation,
+        response: DecisionResponse,
+        checkForMore: CheckForMore
+    ): ExecutionResult {
+        if (response !is NumberChosenResponse) {
+            return ExecutionResult.error(state, "Expected number response for suspend X choice")
+        }
+        val result = suspendHandler.execute(state, continuation.action.copy(xValue = response.number))
+        return if (result.outcome is Outcome.Paused || result.error != null) result
+        else checkForMore(result.newState, result.events)
+    }
+
+    /** Re-enter a cycling action with the permanents picked for its sacrifice cost (Edge of Autumn). */
+    fun resumeCycleCardSacrifice(
+        state: GameState,
+        continuation: CycleCardSacrificeContinuation,
+        response: DecisionResponse,
+        checkForMore: CheckForMore
+    ): ExecutionResult {
+        if (response !is CardsSelectedResponse) {
+            return ExecutionResult.error(state, "Expected card selection response for cycling sacrifice cost")
+        }
+        val chosen = response.selectedCards.distinct()
+        if (chosen.size != continuation.count || chosen.any { it !in continuation.candidates }) {
+            return ExecutionResult.error(state, "Invalid sacrifice selection for cycling")
+        }
+        fun paid(payment: AdditionalCostPayment?) = (payment ?: AdditionalCostPayment()).copy(sacrificedPermanents = chosen)
+        val result = when (val action = continuation.action) {
+            is CycleCard -> cycleCardHandler.execute(state, action.copy(costPayment = paid(action.costPayment)))
+            is TypecycleCard -> typecycleCardHandler.execute(state, action.copy(costPayment = paid(action.costPayment)))
+            else -> return ExecutionResult.error(state, "A cycling sacrifice can only pay for a cycling action")
+        }
         return if (result.outcome is Outcome.Paused || result.error != null) result
         else checkForMore(result.newState, result.events)
     }
@@ -166,7 +221,7 @@ class DiscardAndDrawContinuationResumer(
 
         // All players have discarded - apply life loss
         val lifeLossResult = EachPlayerDiscardsOrLoseLifeExecutor.applyLifeLoss(
-            newState, newDiscardedCreature, continuation.lifeLoss, services.predicateEvaluator
+            newState, newDiscardedCreature, continuation.lifeLoss, services.predicateEvaluator, continuation.controllerId
         )
 
         return ExecutionResult(
@@ -185,7 +240,7 @@ class DiscardAndDrawContinuationResumer(
         if (continuation.remainingPlayers.isEmpty()) {
             // All done - apply life loss
             val lifeLossResult = EachPlayerDiscardsOrLoseLifeExecutor.applyLifeLoss(
-                state, continuation.discardedCreature, continuation.lifeLoss, services.predicateEvaluator
+                state, continuation.discardedCreature, continuation.lifeLoss, services.predicateEvaluator, continuation.controllerId
             )
             return ExecutionResult(
                 lifeLossResult.state,

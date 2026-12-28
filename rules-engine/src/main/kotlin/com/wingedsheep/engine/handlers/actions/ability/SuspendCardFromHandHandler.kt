@@ -1,27 +1,31 @@
 package com.wingedsheep.engine.handlers.actions.ability
 
 import com.wingedsheep.engine.mechanics.mana.withSpendingColors
+import com.wingedsheep.engine.core.ChooseNumberDecision
 import com.wingedsheep.engine.core.CountersAddedEvent
+import com.wingedsheep.engine.core.DecisionContext
+import com.wingedsheep.engine.core.DecisionPhase
 import com.wingedsheep.engine.core.EngineServices
 import com.wingedsheep.engine.core.ExecutionResult
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.ManaSpentEvent
 import com.wingedsheep.engine.core.PaymentStrategy
+import com.wingedsheep.engine.core.SuspendCardChooseXContinuation
 import com.wingedsheep.engine.core.SuspendCardFromHand
 import com.wingedsheep.engine.core.TurnManager
 import com.wingedsheep.engine.core.ZoneChangeEvent
-import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.core.suspendForDecision
 import com.wingedsheep.engine.handlers.effects.library.markSuspended
 import com.wingedsheep.engine.handlers.actions.ActionHandler
 import com.wingedsheep.engine.mechanics.mana.ManaAbilitySideEffectExecutor
 import com.wingedsheep.engine.mechanics.mana.ManaPool
 import com.wingedsheep.engine.mechanics.mana.ManaSolver
+import com.wingedsheep.engine.mechanics.mana.ManaSource
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.battlefield.SuspendedComponent
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.sdk.core.Color
@@ -31,6 +35,50 @@ import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.KeywordAbility
 import kotlin.reflect.KClass
+
+/** [playerId]'s floating mana, as it can be spent right now. */
+private fun spendablePool(state: GameState, playerId: EntityId): ManaPool {
+    val pool = state.getEntity(playerId)?.get<ManaPoolComponent>() ?: ManaPoolComponent()
+    return ManaPool(
+        white = pool.white,
+        blue = pool.blue,
+        black = pool.black,
+        red = pool.red,
+        green = pool.green,
+        colorless = pool.colorless,
+        restrictedMana = pool.restrictedMana,
+        snowMana = pool.snowMana,
+        manaUnits = pool.manaUnits,
+        snowColorless = pool.snowColorless
+    ).withSpendingColors(state, playerId)
+}
+
+/**
+ * The largest X a "Suspend X—{X}…" payment by [playerId] goes through for, or null when not even
+ * [KeywordAbility.Suspend.minimumXValue] does. Asks exactly what the handler's payment does (floating
+ * mana, then [ManaSolver.solve]), so every X offered can be paid: mana that has to be made by hand
+ * first (cracking a Treasure) counts once it floats. The mana count is only a ceiling, since it
+ * ignores colors, so step down from it.
+ */
+internal fun maxAffordableSuspendX(
+    manaSolver: ManaSolver,
+    state: GameState,
+    playerId: EntityId,
+    suspend: KeywordAbility.Suspend,
+    sources: List<ManaSource>? = null,
+): Int? {
+    val pool = spendablePool(state, playerId)
+    fun payable(x: Int): Boolean {
+        val remaining = pool.payPartial(suspend.cost.withXAs(x)).remainingCost
+        return remaining.isEmpty() ||
+            manaSolver.solve(state, playerId, remaining, precomputedSources = sources) != null
+    }
+    // A bigger X is never easier to pay, so one failure at the floor settles it.
+    if (!payable(suspend.minimumXValue)) return null
+    val available = manaSolver.getAvailableManaCount(state, playerId, sources)
+    val ceiling = (available - suspend.cost.withXAs(0).cmc) / suspend.cost.xCount.coerceAtLeast(1)
+    return (ceiling downTo suspend.minimumXValue + 1).firstOrNull(::payable) ?: suspend.minimumXValue
+}
 
 /**
  * Handler for the [SuspendCardFromHand] special action (CR 702.62 / 116.2f, Time Spiral).
@@ -46,8 +94,8 @@ import kotlin.reflect.KClass
  * card like Ancestral Vision that has no mana cost and so can never actually be cast.
  *
  * The handler pays the card's printed suspend cost, moves it from hand to the owner's exile,
- * puts N time counters on it, and stamps [SuspendedComponent] + a dormant haste floating
- * effect exactly like [com.wingedsheep.engine.handlers.effects.library.GrantSuspendExecutor]
+ * puts N time counters on it, and stamps [SuspendedComponent] exactly
+ * like [com.wingedsheep.engine.handlers.effects.library.GrantSuspendExecutor]
  * (the runtime-grant path used by cards like Taigam, Master Opportunist) — so a printed and a
  * granted suspend share the same exile-side lifecycle from here on: the engine's synthesized
  * [com.wingedsheep.sdk.scripting.Suspend.exileAbilities] remove a counter each upkeep and,
@@ -102,6 +150,22 @@ class SuspendCardFromHandHandler(
         // even though suspend never actually puts the card on the stack.
         castPermissionUtils.reasonCannotCast(state, action.playerId, action.cardId)?.let { return it }
 
+        if (suspend.cost.hasX) {
+            if (action.xValue != null && action.xValue < suspend.minimumXValue) {
+                return "X can't be less than ${suspend.minimumXValue}"
+            }
+            // The action is client-supplied: no X above the mana available can be paid.
+            if (action.xValue != null && action.xValue > manaSolver.getAvailableManaCount(state, action.playerId)) {
+                return "Not enough mana to suspend this card"
+            }
+            // Named sources pay one specific total, so X has to be known alongside them.
+            if (action.xValue == null && action.paymentStrategy is PaymentStrategy.Explicit) {
+                return "Announce X before choosing mana sources"
+            }
+        }
+        // Until X is announced, affordability is judged at the smallest legal X.
+        val cost = suspend.cost.withXAs(action.xValue ?: suspend.minimumXValue)
+
         if (action.paymentStrategy is PaymentStrategy.Explicit) {
             val chosenSources = action.paymentStrategy.manaAbilitiesToActivate
             val availableSourceIds = manaSolver.findAvailableManaSources(state, action.playerId)
@@ -109,8 +173,8 @@ class SuspendCardFromHandHandler(
             for (sourceId in chosenSources) {
                 val sourceContainer = state.getEntity(sourceId)
                     ?: return "Mana source not found: $sourceId"
-                if (sourceContainer.has<TappedComponent>()) {
-                    return "Mana source is already tapped: $sourceId"
+                if (!state.canTapForCost(sourceId, sourceContainer)) {
+                    return state.tapCostError(sourceId, "Mana source is already tapped: $sourceId")
                 }
                 if (sourceId !in availableSourceIds) {
                     return "Invalid mana source: $sourceId"
@@ -120,21 +184,8 @@ class SuspendCardFromHandHandler(
             // first, then confirm the *chosen* sources (and only those) can cover what's left —
             // otherwise naming an off-color source (e.g. a Forest for a {R} cost) would silently
             // validate without ever actually paying the cost.
-            val poolComponent = state.getEntity(action.playerId)?.get<ManaPoolComponent>()
-                ?: ManaPoolComponent()
-            val pool = ManaPool(
-                white = poolComponent.white,
-                blue = poolComponent.blue,
-                black = poolComponent.black,
-                red = poolComponent.red,
-                green = poolComponent.green,
-                colorless = poolComponent.colorless,
-                restrictedMana = poolComponent.restrictedMana,
-                snowMana = poolComponent.snowMana,
-                manaUnits = poolComponent.manaUnits,
-                snowColorless = poolComponent.snowColorless
-            ).withSpendingColors(state, action.playerId)
-            val remainingCost = pool.payPartial(suspend.cost).remainingCost
+            val pool = spendablePool(state, action.playerId)
+            val remainingCost = pool.payPartial(cost).remainingCost
             if (!remainingCost.isEmpty()) {
                 val chosenSet = chosenSources.toSet()
                 val excluded = availableSourceIds
@@ -144,7 +195,7 @@ class SuspendCardFromHandHandler(
                     return "Selected mana sources cannot pay this card's suspend cost"
                 }
             }
-        } else if (!manaSolver.canPay(state, action.playerId, suspend.cost)) {
+        } else if (!manaSolver.canPay(state, action.playerId, cost)) {
             return "Not enough mana to suspend this card"
         }
         return null
@@ -158,26 +209,43 @@ class SuspendCardFromHandHandler(
         val suspend = suspendAbilityOf(state, action.cardId)
             ?: return ExecutionResult.error(state, "This card does not have suspend")
 
+        // "Suspend X—{X}…": X is announced as the special action is taken (CR 107.3d). A bare
+        // legal-actions submission carries none, so pause for it and re-enter with it bound —
+        // the same shape as an {X} cycling cost in CycleCardHandler.
+        if (suspend.cost.hasX && action.xValue == null) {
+            val minX = suspend.minimumXValue
+            val maxX = maxAffordableSuspendX(manaSolver, state, action.playerId, suspend)
+                ?: return ExecutionResult.error(state, "Not enough mana to suspend this card")
+            return state.suspendForDecision(
+                question = { decisionId ->
+                    ChooseNumberDecision(
+                        id = decisionId,
+                        playerId = action.playerId,
+                        prompt = "Choose X for suspending ${cardComponent.name} ($minX-$maxX)",
+                        context = DecisionContext(
+                            sourceId = action.cardId,
+                            sourceName = cardComponent.name,
+                            phase = DecisionPhase.CASTING
+                        ),
+                        minValue = minX,
+                        maxValue = maxX
+                    )
+                },
+                answer = SuspendCardChooseXContinuation(action)
+            )
+        }
+        // X is settled from here on: the same number prices the cost and is the counter count.
+        val announcedX = action.xValue ?: 0
+        val cost = suspend.cost.withXAs(announcedX)
+        val timeCounters = suspend.timeCounters ?: announcedX
+
         var currentState = state
         val events = mutableListOf<GameEvent>()
         val ownerId = cardComponent.ownerId ?: action.playerId
 
         // Pay the suspend cost — drain mana pool first, then tap lands for the remainder.
-        val poolComponent = currentState.getEntity(action.playerId)?.get<ManaPoolComponent>()
-            ?: ManaPoolComponent()
-        val pool = ManaPool(
-            white = poolComponent.white,
-            blue = poolComponent.blue,
-            black = poolComponent.black,
-            red = poolComponent.red,
-            green = poolComponent.green,
-            colorless = poolComponent.colorless,
-            restrictedMana = poolComponent.restrictedMana,
-            snowMana = poolComponent.snowMana,
-            manaUnits = poolComponent.manaUnits,
-            snowColorless = poolComponent.snowColorless
-        ).withSpendingColors(state, action.playerId)
-        val partialResult = pool.payPartial(suspend.cost)
+        val pool = spendablePool(currentState, action.playerId)
+        val partialResult = pool.payPartial(cost)
         val poolAfterPayment = partialResult.newPool
         val remainingCost = partialResult.remainingCost
         val manaSpentFromPool = partialResult.manaSpent
@@ -274,25 +342,23 @@ class SuspendCardFromHandHandler(
         // Stalwart Successor-style trigger — the card isn't a creature while sitting in exile.
         val currentCounters = currentState.getEntity(action.cardId)?.get<CountersComponent>() ?: CountersComponent()
         currentState = currentState.updateEntity(action.cardId) { c ->
-            c.with(currentCounters.withAdded(CounterType.TIME, suspend.timeCounters))
+            c.with(currentCounters.withAdded(CounterType.TIME, timeCounters))
         }
         events.add(
             CountersAddedEvent(
                 entityId = action.cardId,
                 counterType = CounterType.TIME,
-                amount = suspend.timeCounters,
+                amount = timeCounters,
                 entityName = cardComponent.name,
                 firstThisTurn = false,
                 placedBy = action.playerId
             )
         )
 
-        // Mark it suspended and pre-arm haste — the same tail GrantSuspendExecutor uses, so the
+        // Mark it suspended — the same tail GrantSuspendExecutor uses, so the
         // engine's synthesized countdown and cast triggers (Suspend.exileAbilities) take over
         // from here exactly as it does for a runtime-granted suspend.
-        currentState = currentState.markSuspended(
-            action.cardId, EffectContext(sourceId = action.cardId, controllerId = action.playerId)
-        )
+        currentState = currentState.markSuspended(action.cardId)
 
         currentState = currentState.tick()
 

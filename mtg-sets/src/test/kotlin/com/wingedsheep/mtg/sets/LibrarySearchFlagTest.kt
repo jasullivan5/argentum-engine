@@ -4,6 +4,7 @@ import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.serialization.CardSerialization
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.shouldBe
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -33,10 +34,14 @@ class LibrarySearchFlagTest : FunSpec({
 
     val reminder = Regex("""\([^()]*\)""")
     val sentence = Regex("""\n+|(?<=[.])\s+(?=[A-Z•"“])""")
-    val printsSearch = Regex("""\bsearch(?:es)?\b[^.]*?\blibrar(?:y|ies)\b""", RegexOption.IGNORE_CASE)
+    // Phyrexian Portal searches a pile. Only the later shuffle names a library.
+    val printsSearch = Regex(
+        """\bsearch(?:es)?\b(?! the other pile\b)[^.]*?\blibrar(?:y|ies)\b""",
+        RegexOption.IGNORE_CASE
+    )
     val notOwnSearch = Regex(
         """can't search|cannot search|would search|can't cause\b[^.]*\bto search|""" +
-            """\b(?:whenever|when|if)\b[^,]*\bsearch(?:es|ed)?\b[^,]*\blibrar(?:y|ies)\b[^,]*,""",
+            """\b(?:whenever|when|if)\b[^,]*(?:,\s+\w+)*?(?:,\s+or\s+)?\bsearch(?:es|ed)?\b[^,]*\blibrar(?:y|ies)\b[^,]*,""",
         RegexOption.IGNORE_CASE
     )
 
@@ -45,6 +50,11 @@ class LibrarySearchFlagTest : FunSpec({
             .split(sentence)
             .map { it.trim() }
             .filter { printsSearch.containsMatchIn(it) && !notOwnSearch.containsMatchIn(it) }
+
+    test("a search in a list of trigger events is distinct from an instruction to search") {
+        printedSearches("Whenever an opponent scries, surveils, or searches their library, draw a card.").shouldBeEmpty()
+        printedSearches("Whenever you attack, search your library for a land card.").size shouldBe 1
+    }
 
     fun objects(element: JsonElement, into: MutableList<JsonObject>) {
         when (element) {

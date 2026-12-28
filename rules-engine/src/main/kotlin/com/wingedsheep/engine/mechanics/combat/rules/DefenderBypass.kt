@@ -1,7 +1,9 @@
 package com.wingedsheep.engine.mechanics.combat.rules
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
+import com.wingedsheep.engine.mechanics.matchesStaticGroup
 import com.wingedsheep.engine.handlers.EffectContext
-import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
@@ -40,7 +42,8 @@ object DefenderBypass {
         entityId: EntityId,
         controllerId: EntityId,
         cardRegistry: CardRegistry,
-        predicateEvaluator: PredicateEvaluator
+        predicateEvaluator: PredicateEvaluator,
+        defenderId: EntityId? = null
     ): Boolean {
         val container = state.getEntity(entityId) ?: return false
 
@@ -48,11 +51,12 @@ object DefenderBypass {
         if (container.has<CanAttackDespiteDefenderThisTurnComponent>()) return true
 
         // Static "can attack despite defender as long as <condition>" printed on the creature.
-        val cardComp = container.get<CardComponent>()
-        val cardDef = cardComp?.let { cardRegistry.getCard(it.cardDefinitionId) }
-        if (cardDef != null && !container.has<FaceDownComponent>()) {
-            val effectContext = EffectContext(sourceId = entityId, controllerId = controllerId)
-            val selfBypass = cardDef.staticAbilities
+        val cardDef = state.functioningCardDefinition(entityId, cardRegistry)
+        if (cardDef != null) {
+            val effectContext = EffectContext(
+                sourceId = entityId, controllerId = controllerId, defendingPlayerId = defenderId
+            )
+            val selfBypass = cardDef.staticAbilities.withTextChangesOf(state, entityId)
                 .filterIsInstance<CanAttackDespiteDefender>()
                 .filter { it.filter.scope is Scope.Self }
                 .any { conditionHolds(state, it, effectContext, predicateEvaluator = predicateEvaluator) }
@@ -70,20 +74,28 @@ object DefenderBypass {
         predicateEvaluator: PredicateEvaluator
     ): Boolean {
         val projected = state.projectedState
+        // A grant held by a player ("creatures you control with defender can attack this turn as though
+        // they didn't have defender", Wakestone Gargoyle) covers whatever that player controls by now.
+        for (grant in projected.liveStaticGrants) {
+            val ability = grant.ability as? CanAttackDespiteDefender ?: continue
+            if (grant.entityId !in state.turnOrder) continue
+            if (!predicateEvaluator.matchesStaticGroup(state, projected, grant.entityId, entityId, ability.filter, grant.entityId)) continue
+            val holder = EffectContext(sourceId = grant.entityId, controllerId = grant.entityId)
+            if (conditionHolds(state, ability, holder, predicateEvaluator = predicateEvaluator)) return true
+        }
         for (permanentId in state.getBattlefield()) {
             val permanent = state.getEntity(permanentId) ?: continue
             if (permanent.has<FaceDownComponent>()) continue
             val permCard = permanent.get<CardComponent>() ?: continue
-            val abilities = cardRegistry.getCard(permCard.cardDefinitionId)?.staticAbilities ?: continue
+            val abilities = state.functioningCardDefinition(permanentId, cardRegistry)?.staticAbilities
+                ?.withTextChangesOf(state, permanentId) ?: continue
             val grants = abilities.filterIsInstance<CanAttackDespiteDefender>()
-                .filter { it.filter.scope is Scope.Battlefield }
+                .filter { it.filter.scope != Scope.Self }
             if (grants.isEmpty()) continue
             val permController = projected.getController(permanentId) ?: continue
-            val predicateContext = PredicateContext(controllerId = permController, sourceId = permanentId)
             val effectContext = EffectContext(sourceId = permanentId, controllerId = permController)
             for (grant in grants) {
-                if (grant.filter.excludeSelf && permanentId == entityId) continue
-                if (!predicateEvaluator.matches(state, projected, entityId, grant.filter.baseFilter, predicateContext)) continue
+                if (!predicateEvaluator.matchesStaticGroup(state, projected, permanentId, entityId, grant.filter, permController)) continue
                 if (conditionHolds(state, grant, effectContext, predicateEvaluator = predicateEvaluator)) return true
             }
         }

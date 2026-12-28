@@ -3,6 +3,7 @@ package com.wingedsheep.engine.core
 import com.wingedsheep.engine.mechanics.layers.ContinuousEffectSourceComponent
 import com.wingedsheep.engine.mechanics.layers.Layer
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
+import com.wingedsheep.engine.state.CombatDeeds
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ObjectRef
 import com.wingedsheep.engine.state.TurnStartControl
@@ -12,6 +13,7 @@ import com.wingedsheep.engine.state.components.battlefield.EnteredThisTurnCompon
 import com.wingedsheep.engine.state.components.battlefield.PhasedOutComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.sdk.core.Step
+import com.wingedsheep.sdk.scripting.predicates.CombatDeed
 import com.wingedsheep.sdk.scripting.predicates.ControlMark
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
@@ -98,14 +100,19 @@ object ControlHistory {
 
     /**
      * The end of an upkeep step: only that player's upkeep reads the previous snapshot, so it is
-     * dropped rather than kept current by [record] until their next upkeep.
+     * dropped rather than kept current by [record] until their next upkeep. Their combat record
+     * restarts here rather than at [beginUpkeep], so abilities of this upkeep still read it; no
+     * combat happens in between.
      */
     fun endUpkeep(state: GameState, players: List<EntityId>): GameState {
         val upkeeps = state.controlAtUpkeepStart
-        if (players.none { upkeeps[it]?.previous != null }) return state
-        return state.copy(controlAtUpkeepStart = upkeeps.mapValues { (player, record) ->
-            if (player in players && record.previous != null) record.copy(previous = null) else record
-        })
+        if (players.none { upkeeps[it]?.previous != null || it in state.combatSinceUpkeep }) return state
+        return state.copy(
+            controlAtUpkeepStart = upkeeps.mapValues { (player, record) ->
+                if (player in players && record.previous != null) record.copy(previous = null) else record
+            },
+            combatSinceUpkeep = state.combatSinceUpkeep - players.toSet()
+        )
     }
 
     /**
@@ -126,6 +133,47 @@ object ControlHistory {
     }
 
     fun record(state: GameState, events: List<GameEvent>): GameState {
+        return retainControl(recordCombat(state, events), events)
+    }
+
+    /** `StatePredicate.CombatSinceYourLastUpkeep`, asked by [player]. */
+    fun didSinceLastUpkeep(state: GameState, player: EntityId?, id: EntityId, deeds: Set<CombatDeed>): Boolean {
+        val record = state.combatSinceUpkeep[player ?: return false]?.get(id) ?: return false
+        return state.isCurrentObject(record.objectRef) && record.deeds.any { it in deeds }
+    }
+
+    /**
+     * Only a declaration makes a creature have attacked (CR 508.4). A declared block and one created
+     * by an effect both count as blocking, but not being put onto the battlefield blocking (CR 509.4),
+     * which the events keep out of `newBlockers`.
+     */
+    private fun recordCombat(state: GameState, events: List<GameEvent>): GameState {
+        if (events.none { it is AttackersDeclaredEvent || it is BlockingRelationshipsEvent }) return state
+        val done = LinkedHashMap<EntityId, Set<CombatDeed>>()
+        fun add(ids: Iterable<EntityId>, deed: CombatDeed) = ids.forEach { done[it] = done[it].orEmpty() + deed }
+        for (event in events) when (event) {
+            is AttackersDeclaredEvent -> add(event.attackers, CombatDeed.ATTACKED)
+            is BlockingRelationshipsEvent -> {
+                add(event.newBlockers, CombatDeed.BLOCKED)
+                add(event.newlyBlockedAttackers, CombatDeed.WAS_BLOCKED)
+            }
+            else -> {}
+        }
+        val current = done.mapNotNull { (id, deeds) -> state.objectRef(id)?.let { CombatDeeds(it, deeds) } }
+        if (current.isEmpty()) return state
+        return state.copy(
+            combatSinceUpkeep = state.activePlayers.associateWith { player ->
+                val before = state.combatSinceUpkeep[player].orEmpty()
+                before + current.associate { now ->
+                    val id = now.objectRef.entityId
+                    val earlier = before[id]?.takeIf { it.objectRef == now.objectRef }?.deeds.orEmpty()
+                    id to now.copy(deeds = earlier + now.deeds)
+                }
+            }
+        )
+    }
+
+    private fun retainControl(state: GameState, events: List<GameEvent>): GameState {
         val history = state.controlAtTurnStart
         val upkeeps = state.controlAtUpkeepStart
         if (history.isNullOrEmpty() && upkeeps.isEmpty()) return state
@@ -137,10 +185,10 @@ object ControlHistory {
         val projected = if (hasControlEffects(state)) state.projectedState else null
         var result = state
         if (!history.isNullOrEmpty()) {
-            val retained = history.filter { (id, _) ->
+            val retained = history.retaining { id, _ ->
                 id !in interrupted && matches(state, id, controller(state, projected, id))
             }
-            if (retained.size != history.size) result = result.copy(controlAtTurnStart = retained)
+            if (retained !== history) result = result.copy(controlAtTurnStart = retained)
         }
         if (upkeeps.isNotEmpty()) {
             var changed = false
@@ -161,22 +209,29 @@ object ControlHistory {
         player: EntityId,
         since: Map<EntityId, ObjectRef>,
         interrupted: Set<EntityId>,
-    ): Map<EntityId, ObjectRef> {
-        val retained = since.filter { (id, ref) ->
-            id !in interrupted && state.isCurrentObject(ref) && controller(state, projected, id) == player
-        }
-        return if (retained.size == since.size) since else retained
+    ): Map<EntityId, ObjectRef> = since.retaining { id, ref ->
+        id !in interrupted && state.isCurrentObject(ref) && controller(state, projected, id) == player
+    }
+
+    /** The entries that [keep], or this very map when that is all of them — nearly always, so nothing is copied to find out. */
+    private inline fun <V> Map<EntityId, V>.retaining(keep: (EntityId, V) -> Boolean): Map<EntityId, V> {
+        var dropped: HashSet<EntityId>? = null
+        for ((id, value) in this) if (!keep(id, value)) (dropped ?: HashSet<EntityId>().also { dropped = it }).add(id)
+        return dropped?.let { gone -> filterKeys { it !in gone } } ?: this
     }
 
     // Mirrors the static and floating sources read by StateProjector.collectContinuousEffects.
     private fun hasControlEffects(state: GameState): Boolean =
-        state.floatingEffects.any { it.effect.layer == Layer.CONTROL } ||
-            state.zones.any { (zone, ids) ->
-                zone.zoneType == Zone.BATTLEFIELD && ids.any { id ->
-                    state.getEntity(id)?.get<ContinuousEffectSourceComponent>()
-                        ?.effects?.any { it.layer == Layer.CONTROL } == true
-                }
+        state.floatingEffects.any { it.effect.layer == Layer.CONTROL } || hasStaticControlEffects(state)
+
+    /** Some permanent, functioning or not, prints a control-changing static ability (Control Magic). */
+    internal fun hasStaticControlEffects(state: GameState): Boolean =
+        state.zones.any { (zone, ids) ->
+            zone.zoneType == Zone.BATTLEFIELD && ids.any { id ->
+                state.getEntity(id)?.get<ContinuousEffectSourceComponent>()
+                    ?.effects?.any { it.layer == Layer.CONTROL } == true
             }
+        }
 
     // Phased-out permanents have no projection entry, but their battlefield visit continues.
     private fun controller(state: GameState, projected: ProjectedState?, id: EntityId): EntityId? =

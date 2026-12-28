@@ -10,27 +10,18 @@ import com.wingedsheep.engine.core.DamageDealtEvent
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.handlers.DecisionHandler
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.effects.AnnouncedDivision
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
-import com.wingedsheep.engine.handlers.effects.DamageUtils.dealDamageToTarget
 import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils.toEntityId
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.effects.DividedDamageEffect
 import kotlin.reflect.KClass
 import com.wingedsheep.engine.core.Outcome
 
-/**
- * Executor for DividedDamageEffect.
- *
- * "Deal X damage divided as you choose among N targets"
- *
- * Per MTG rules the division is chosen as the spell is cast / the ability is activated (CR 601.2d),
- * not when it resolves, so this executor prefers the pre-supplied `context.damageDistribution` —
- * dealing each surviving target exactly its announced share and dropping the share of any target
- * that became illegal in the meantime. Only when no division was announced (a single target, or a
- * non-interactive controller) does it deal the whole total or ask for the division at resolution.
- */
+/** An announced division survives target loss. Only the missing target's share is lost. */
 class DividedDamageExecutor(
     private val zones: ZoneTransitionService,
     private val decisionHandler: DecisionHandler,
@@ -47,20 +38,17 @@ class DividedDamageExecutor(
         // The targets the damage is divided among: one requirement's when the effect is scoped to
         // it (Magma Opus — never the permanents it taps), else every target of the effect. Named
         // targets are bound from the 608.2b-aligned list, so a dropped target is simply absent.
-        val targets = effect.among?.let { id ->
-            context.pipeline.namedTargets
-                .filterKeys { it == id || it.startsWith("$id[") }
-                .values.map { it.toEntityId() }.distinct()
-        } ?: context.targets.map { it.toEntityId() }
-
-        // The total is fixed unless a dynamicTotal is supplied, which is evaluated at resolution
-        // (e.g. Ureni — "X is the number of lands you control").
-        val total = effect.dynamicTotal?.let { amountEvaluator.evaluate(state, it, context) }
-            ?: effect.totalDamage
+        val targets = AnnouncedDivision.recipients(effect, context).map { it.toEntityId() }
 
         // "Any number of targets" forms can resolve with zero targets — nothing happens. (A spell
         // whose every required target became illegal never gets here; it doesn't resolve.)
         if (targets.isEmpty()) return storeDamaged(effect, context, EffectResult.success(state))
+
+        val sourceRef = context.objectReferences.origin ?: context.sourceId?.let(state::objectRef)
+        val snapshot = context.damageSourceSnapshot(state, context.sourceId, sourceRef)
+        fun damage(target: EntityId, amount: Int) = DamageReplacementChain.Instance(
+            context.sourceId, target, amount, sourceRef = sourceRef, sourceSnapshot = snapshot,
+        )
 
         val distribution = context.damageDistribution
         if (distribution != null) {
@@ -68,21 +56,20 @@ class DividedDamageExecutor(
             // honored verbatim — never re-divided at resolution. `context.targets` has already had
             // targets that became illegal dropped (CR 608.2b); their share is simply not dealt, and
             // the survivors keep exactly what they were assigned. This is why the assigned shares
-            // can sum to less than [total] and must not be recomputed from the surviving count.
+            // can sum to less than the total and must not be recomputed from the surviving count.
             val stillLegal = targets.toSet()
             return storeDamaged(effect, context, DamageReplacementChain.deal(zones, state, distribution
                 .filter { (targetId, amount) -> amount > 0 && targetId in stillLegal }
-                .map { (targetId, amount) -> DamageReplacementChain.Instance(context.sourceId, targetId, amount,
-                    sourceRef = context.objectReferences.origin ?: context.sourceId?.let(state::objectRef)) }, effect, context))
+                .map { (targetId, amount) -> damage(targetId, amount) }, context.causeControllerId, effect, context))
         }
 
-        // No division was announced. A single target takes the whole total with nothing to divide;
-        // otherwise fall back to asking for the division now (the path non-interactive controllers
-        // and engine-direct actions take).
+        val total = effect.dynamicTotal?.let { amountEvaluator.evaluate(state, it, context) }
+            ?: effect.totalDamage
+
+        // With one recipient the entire pool is already fixed on the stack object.
         if (targets.size == 1) {
             return storeDamaged(effect, context, DamageReplacementChain.deal(zones, state,
-                listOf(DamageReplacementChain.Instance(context.sourceId, targets.first(), total,
-                    sourceRef = context.objectReferences.origin ?: context.sourceId?.let(state::objectRef))), effect, context))
+                listOf(damage(targets.first(), total)), context.causeControllerId, effect, context))
         }
 
         return createDistributionDecision(state, effect, context, targets, total)
@@ -103,15 +90,11 @@ class DividedDamageExecutor(
         return result.copy(updatedCollections = result.updatedCollections + (key to damaged))
     }
 
-    /**
-     * Legacy behavior: Create a DistributeDecision for backwards compatibility.
-     * This should only be used if damageDistribution is not provided in context.
-     */
     private fun createDistributionDecision(
         state: GameState,
         effect: DividedDamageEffect,
         context: EffectContext,
-        targets: List<com.wingedsheep.sdk.model.EntityId>,
+        targets: List<EntityId>,
         total: Int
     ): EffectResult {
         val sourceName = context.sourceId?.let { sourceId ->
@@ -129,7 +112,8 @@ class DividedDamageExecutor(
             ),
             totalAmount = total,
             targets = targets,
-            minPerTarget = 1 // Per MTG rules, must assign at least 1 damage to each target
+            minPerTarget = 1, // Per MTG rules, must assign at least 1 damage to each target
+            dealsDamage = true
         ) }
 
         val continuation = DistributeDamageContinuation(

@@ -1,11 +1,13 @@
 package com.wingedsheep.engine.handlers.effects.composite
 
+import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils
 import com.wingedsheep.engine.registry.CardRegistry
+import com.wingedsheep.engine.mechanics.mana.SpellPaymentContext
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.scripting.effects.PayDynamicManaCostEffect
@@ -15,9 +17,9 @@ import kotlin.reflect.KClass
 /**
  * Executor for [PayDynamicManaCostEffect] — the dynamic, payer-parametric twin of
  * [PayManaCostExecutor]. It evaluates the effect's [PayDynamicManaCostEffect.amount] at resolution
- * to a count of generic mana, resolves [PayDynamicManaCostEffect.payer] to an actual player
+ * and multiplies [PayDynamicManaCostEffect.costPerUnit] by it, resolves [PayDynamicManaCostEffect.payer] to an actual player
  * (defaulting to the ability controller), then auto-taps that player's mana sources and deducts the
- * generic cost from their pool via the shared [payManaCostFromPool] core.
+ * cost from their pool via the shared [payManaCostFromPool] core.
  *
  * A computed amount of `<= 0` pays nothing and succeeds (the "you chose zero creatures" tail of a
  * "pay {N} for each X" composition). Insufficient mana is a recoverable error — paired with a
@@ -26,6 +28,7 @@ import kotlin.reflect.KClass
  */
 class PayDynamicManaCostExecutor(
     private val cardRegistry: CardRegistry,
+    private val effectExecutor: (GameState, Effect, EffectContext) -> EffectResult,
     private val dynamicAmountEvaluator: DynamicAmountEvaluator
 ) : EffectExecutor<PayDynamicManaCostEffect> {
 
@@ -45,16 +48,18 @@ class PayDynamicManaCostExecutor(
             .resolvePlayerTarget(EffectTarget.PlayerRef(effect.payer), context, state)
             ?: context.controllerId
 
-        return payManaCostFromPool(state, playerId, dynamicManaCost(amount, effect.color), cardRegistry, predicateEvaluator = dynamicAmountEvaluator.predicates)
+        val cost = dynamicManaCost(amount, effect)
+        return payManaCostFromPool(
+            state, playerId, cost, cardRegistry,
+            predicateEvaluator = dynamicAmountEvaluator.predicates,
+            effectExecutor = effectExecutor,
+            paymentContext = SpellPaymentContext.forResolutionCost(cost, effect.cumulativeUpkeep),
+            rewardedColors = effect.rewardedColors
+        )
     }
 
     companion object {
-        /**
-         * Build the [ManaCost] for a [PayDynamicManaCostEffect]: `amount` generic mana when
-         * [color] is null, or `amount` copies of the colored symbol (`{G}{G}…`) otherwise.
-         */
-        fun dynamicManaCost(amount: Int, color: com.wingedsheep.sdk.core.Color?): ManaCost =
-            if (color != null) ManaCost.parse("{${color.symbol}}".repeat(amount))
-            else ManaCost.parse("{$amount}")
+        fun dynamicManaCost(amount: Int, effect: PayDynamicManaCostEffect): ManaCost =
+            effect.costPerUnit * amount
     }
 }

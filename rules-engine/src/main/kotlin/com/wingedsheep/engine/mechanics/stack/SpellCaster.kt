@@ -5,6 +5,8 @@ import com.wingedsheep.engine.handlers.effects.FaceDownTurnUp
 import com.wingedsheep.engine.handlers.effects.permanent.types.buildCardComponentForDfcFace
 import com.wingedsheep.engine.handlers.effects.permanent.types.dfcBackFaceManaValue
 import com.wingedsheep.engine.handlers.effects.permanent.types.withFaceIntrinsicComponents
+import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.mechanics.OffspringGrants
 import com.wingedsheep.engine.mechanics.SpliceCasts
 import com.wingedsheep.engine.mechanics.layers.ContinuousEffectSourceComponent
 import com.wingedsheep.engine.mechanics.layers.StaticAbilityHandler
@@ -25,10 +27,13 @@ import com.wingedsheep.engine.state.components.identity.RevealedToComponent
 import com.wingedsheep.engine.state.components.stack.*
 import com.wingedsheep.engine.state.nameVisibleToAll
 import com.wingedsheep.engine.state.permissions.spendCappedMayPlayFor
+import com.wingedsheep.engine.state.permissions.matchesLiveExileCard
 import com.wingedsheep.engine.state.permissions.removeMayPlayPermissionsForCard
 import com.wingedsheep.engine.view.EventPresentationFactory
 import com.wingedsheep.sdk.core.Color
+import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.ChoiceSlot
 import com.wingedsheep.sdk.scripting.Duration
@@ -44,7 +49,8 @@ import com.wingedsheep.sdk.scripting.targets.*
 internal class SpellCaster(
     private val cardRegistry: CardRegistry,
     private val staticAbilityHandler: StaticAbilityHandler,
-    private val eventPresentationFactory: EventPresentationFactory
+    private val eventPresentationFactory: EventPresentationFactory,
+    private val predicateEvaluator: PredicateEvaluator
 ) {
     /**
      * Put a spell on the stack.
@@ -84,6 +90,8 @@ internal class SpellCaster(
         wasWaterbendPaid: Boolean = false,
         additionalEntryCounters: List<com.wingedsheep.engine.state.components.stack.AdditionalEntryCounters> = emptyList(),
         giftRecipient: EntityId? = null,
+        /** The opponent who chose the mode, recorded by the casting continuation. */
+        modeChooserId: EntityId? = null,
         wasWarped: Boolean = false,
         wasDashed: Boolean = false,
         wasBlitzed: Boolean = false,
@@ -108,6 +116,7 @@ internal class SpellCaster(
         delvedCards: Map<EntityId, Long> = emptyMap(),
         discardedAsCostCards: List<EntityId> = emptyList(),
         revealedAsCostSnapshots: List<EntitySnapshot> = emptyList(),
+        putIntoGraveyardAsCostSnapshots: List<EntitySnapshot> = emptyList(),
         exiledAsCostCards: List<EntityId> = emptyList(),
         exiledAsCostSnapshots: List<EntitySnapshot> = emptyList(),
         tappedPermanents: List<EntityId> = emptyList(),
@@ -128,7 +137,10 @@ internal class SpellCaster(
         alternativeCost: com.wingedsheep.engine.core.AlternativeCostType? = null,
         // Payment can tap or remove the source that made the origin visible. This immutable
         // input is consulted only while capturing the event; the event retains no GameState.
-        castOriginState: GameState = state
+        castOriginState: GameState = state,
+        freeCast: Boolean = false,
+        /** The becomes-target self-grants as targets were chosen, when that was before [castOriginState]. */
+        selfGrantsAsTargeted: Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>? = null,
     ): ExecutionResult {
         val container = state.getEntity(cardId)
             ?: return ExecutionResult.error(state, "Card not found: $cardId")
@@ -143,8 +155,17 @@ internal class SpellCaster(
         // left on the card by an earlier stack life that never resolved (a countered spell whose
         // cast trigger gave it an ability) must not follow it back onto the stack. Nor may the
         // creatures an earlier stack life of this card damaged this turn.
-        var newState = removeFromCurrentZone(state, cardId, casterId).withoutObjectGrants(cardId).withoutEscapeGrants(cardId)
-            .updateEntity(cardId) { it.without<DamageDealtToCreaturesThisTurnComponent>() }
+        var newState = removeFromCurrentZone(state, cardId, casterId).withoutObjectGrants(cardId).withoutObjectKeywordGrants(cardId)
+            .updateEntity(cardId) { c ->
+                val spell = c.without<DamageDealtToCreaturesThisTurnComponent>()
+                // Casting bypasses the zone transition service. Check the ability in the
+                // previous zone, including graveyard ability loss and reverted copies.
+                if (!spell.has<CountersComponent>() ||
+                    (AbilityFlag.RETAIN_COUNTERS_EXCEPT_HAND_AND_LIBRARY in cardComponent.baseFlags &&
+                        !state.projectedState.hasLostAbilitiesInGraveyard(cardId) &&
+                        state.getEntity(cardId)?.has<com.wingedsheep.engine.state.components.identity.FaceDownComponent>() != true)
+                ) spell else spell.without<CountersComponent>()
+            }
         if (castFaceDown) {
             newState = clearRevealedMorphsInHand(newState, casterId)
         }
@@ -222,6 +243,7 @@ internal class SpellCaster(
             wasWaterbendPaid = wasWaterbendPaid,
             additionalEntryCounters = additionalEntryCounters,
             giftRecipient = giftRecipient,
+            modeChooserId = modeChooserId,
             splicedCardNames = splicedCardNames,
             splicedTargetsOrdered = splicedTargetsOrdered,
             chosenModes = chosenModes,
@@ -256,8 +278,12 @@ internal class SpellCaster(
             beheldCards = beheldCards,
             convokedCreatures = convokedCreatures,
             delvedCards = delvedCards,
+            escapedWith = if (alternativeCost == com.wingedsheep.engine.core.AlternativeCostType.ESCAPE) {
+                exiledAsCostCards.mapNotNull { id -> state.objectRef(id)?.let { id to it.generation } }.toMap()
+            } else emptyMap(),
             discardedAsCostCards = discardedAsCostCards,
             revealedAsCostSnapshots = revealedAsCostSnapshots,
+            putIntoGraveyardAsCostSnapshots = putIntoGraveyardAsCostSnapshots,
             exiledAsCostCards = exiledAsCostCards,
             exiledAsCostSnapshots = exiledAsCostSnapshots,
             tappedPermanents = tappedPermanents,
@@ -276,6 +302,9 @@ internal class SpellCaster(
             phyrexianLifePips = phyrexianLifePips,
             faceIndex = faceIndex,
             castFused = castFused,
+            faceName = faceIndex?.let {
+                cardRegistry.getCard(cardComponent.cardDefinitionId)?.cardFaces?.getOrNull(it)?.name
+            },
             castTimeValues = castTimeValues
         )
         newState = newState.updateEntity(cardId) { c ->
@@ -314,7 +343,18 @@ internal class SpellCaster(
             .copy(priorityPassedBy = emptySet())
         val objectOnStack = newState.objectRef(cardId)
 
-        newState = consumeCastPermissions(newState, cardId, casterId, castFaceDown)
+        // CR 601.2i. The duration ends on casting, before cast triggers or priority.
+        if (castFaceDown || newState.getEntity(cardId)?.get<CardComponent>()?.typeLine?.isCreature == true) {
+            newState = endEffectsUntilCreatureSpellCast(newState)
+        }
+        // A live exile filter must be checked against the original card, before it became a spell.
+        val liveGrants = if (freeCast && castFromZone == Zone.EXILE) {
+            state.mayPlayPermissions.mapNotNullTo(mutableSetOf()) { permission ->
+                permission.id.takeIf { permission.controllerId == casterId &&
+                    permission.matchesLiveExileCard(state, cardId, predicateEvaluator) }
+            }
+        } else emptySet()
+        newState = consumeCastPermissions(newState, cardId, casterId, castFaceDown, freeCast, liveGrants)
         // The spell is a new object (CR 400.7): it is no longer the card its owner discarded this turn
         // (Mayhem's gate, Shadow of the Grave's filter), wherever it resolves to.
         newState = com.wingedsheep.engine.handlers.effects.ZoneTransitionService.untrackDiscardedCard(newState, cardId)
@@ -350,6 +390,7 @@ internal class SpellCaster(
                 spellEntityId = cardId,
                 cardName = eventName,
                 casterId = casterId,
+                spellName = com.wingedsheep.engine.mechanics.ObjectNames.of(newState.getEntity(cardId)!!).orEmpty(),
                 targetNames = targetNames,
                 xValue = boundXValue,
                 cardPresentation = eventPresentationFactory.castSpellIdentity(
@@ -383,7 +424,12 @@ internal class SpellCaster(
         newState = afterDilemma
         events.addAll(1, dilemmaEvents)
 
-        newState = announceTargets(newState, cardId, casterId, spellName, effectiveTargets, events)
+        newState = OffspringGrants.recordGained(
+            newState, castOriginState, cardId, casterId, cardRegistry, predicateEvaluator)
+        newState = announceTargets(newState, cardId, casterId, spellName, effectiveTargets, events) {
+            selfGrantsAsTargeted ?: com.wingedsheep.engine.event.ConditionalSelfGrants.asTargetsWereChosen(
+                castOriginState, cardId, cardRegistry, predicateEvaluator.conditions)
+        }
         addPermissionRiderEvents(state, castFromZone, cardId, casterId, events)
 
         return ExecutionResult.success(
@@ -503,12 +549,22 @@ internal class SpellCaster(
         state: GameState,
         cardId: EntityId,
         casterId: EntityId,
-        castFaceDown: Boolean
+        castFaceDown: Boolean,
+        freeCast: Boolean,
+        matchedLiveGrants: Set<EntityId>,
     ): GameState {
         // "Cast a spell from among those cards" (Chandra, Hope's Beacon): a single-use grant is
         // spent for its whole group by this cast — permanent or not, and before the per-card
         // pruning below, which would otherwise leave the rest of the group castable.
-        var newState = state.spendCappedMayPlayFor(cardId, casterId)
+        val castTypes = if (state.mayPlayPermissions.any { it.castTypeHistory != null && cardId in it.cardIds }) {
+            val spell = state.getEntity(cardId)
+            val card = spell?.get<CardComponent>()
+            val face = spell?.get<SpellOnStackComponent>()?.faceIndex
+            val faceTypes = if (face == null || card == null) null
+                else cardRegistry.getCard(card.cardDefinitionId)?.cardFaces?.getOrNull(face)?.typeLine
+            (faceTypes ?: card?.typeLine)?.cardTypes.orEmpty()
+        } else emptySet()
+        var newState = state.spendCappedMayPlayFor(cardId, casterId, castTypes, freeCast, matchedLiveGrants)
         // Consume one-shot free-cast permissions used to play this spell. If the
         // spell is later countered or fizzles and AfterResolveDestinationComponent sends
         // it back to exile, the permission must already be gone — otherwise the
@@ -550,11 +606,28 @@ internal class SpellCaster(
                     permission
                 } else {
                     val remaining = permission.cardIds - cardId
-                    if (remaining.isEmpty()) null else permission.copy(cardIds = remaining)
+                    if (remaining.isEmpty() && permission.includeMatchingExiledCards == null) null
+                    else permission.copy(cardIds = remaining)
                 }
             }
         )
         return newState
+    }
+
+    /** End everything lasting [Duration.UntilCreatureSpellCast], whichever store holds it. */
+    private fun endEffectsUntilCreatureSpellCast(state: GameState): GameState {
+        fun <T> List<T>.ending(duration: (T) -> Duration): List<T> =
+            if (none { duration(it) == Duration.UntilCreatureSpellCast }) this
+            else filterNot { duration(it) == Duration.UntilCreatureSpellCast }
+        return state.copy(
+            floatingEffects = state.floatingEffects.ending { it.duration },
+            grantedTriggeredAbilities = state.grantedTriggeredAbilities.ending { it.duration },
+            grantedStateTriggeredAbilities = state.grantedStateTriggeredAbilities.ending { it.duration },
+            grantedActivatedAbilities = state.grantedActivatedAbilities.ending { it.duration },
+            grantedStaticAbilities = state.grantedStaticAbilities.ending { it.duration },
+            grantedReplacementEffects = state.grantedReplacementEffects.ending { it.duration },
+            grantedKeywordAbilities = state.grantedKeywordAbilities.ending { it.duration },
+        )
     }
 
     /**
@@ -636,7 +709,8 @@ internal class SpellCaster(
         casterId: EntityId,
         spellName: String,
         effectiveTargets: List<ChosenTarget>,
-        events: MutableList<GameEvent>
+        events: MutableList<GameEvent>,
+        selfGrantsAsTargeted: () -> Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>,
     ): GameState {
         var newState = state
         // Crime detection (CR Outlaws of Thunder Junction). Emit at most once per cast,
@@ -654,8 +728,10 @@ internal class SpellCaster(
 
         // Emit BecomesTargetEvent for each permanent, spell, or player target (Rule 601.2c)
         // Also track targeting for Valiant ("first time each turn")
+        val grants = if (effectiveTargets.isEmpty()) null else selfGrantsAsTargeted()
         for (target in effectiveTargets.distinct()) {
-            newState = StackPlacement.emitBecomesTarget(newState, target, cardId, casterId, events, sourceIsSpell = true)
+            newState = StackPlacement.emitBecomesTarget(
+                newState, target, cardId, casterId, events, sourceIsSpell = true, selfGrantsAsTargeted = grants)
         }
         return newState
     }
@@ -786,13 +862,12 @@ internal class SpellCaster(
                 // The "which zone was this exiled from" stamp is only meaningful while the object
                 // is in exile; this path reuses the entity id, so leaving it on would put an
                 // ExiledFromZoneComponent on the resulting permanent. Likewise counters placed on it
-                // in exile (silver, study, a last time counter) aren't retained by the spell.
+                // in exile are checked by the common casting path.
                 val removed = state.removeFromZone(exileZone, cardId)
                     .updateEntity(cardId) {
                         it.without<com.wingedsheep.engine.state.components.battlefield.SuspendedComponent>()
                             .without<com.wingedsheep.engine.state.components.identity.ExiledFromZoneComponent>()
                             .without<com.wingedsheep.engine.state.components.identity.MayLookAtInExileComponent>()
-                            .without<com.wingedsheep.engine.state.components.battlefield.CountersComponent>()
                             // Foretold-ness was read at cast (ChoiceSlot.FORETOLD); the card is a
                             // new object once it leaves exile (CR 400.7).
                             .without<com.wingedsheep.engine.state.components.identity.ForetoldComponent>()

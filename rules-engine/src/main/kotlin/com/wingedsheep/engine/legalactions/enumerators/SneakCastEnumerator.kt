@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.legalactions.enumerators
 
+import com.wingedsheep.engine.mechanics.GraveyardPlay
 import com.wingedsheep.engine.legalactions.surfacedRequirements
 import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.core.AlternativeCostType
@@ -9,6 +10,7 @@ import com.wingedsheep.engine.legalactions.AdditionalCostData
 import com.wingedsheep.engine.legalactions.EnumerationContext
 import com.wingedsheep.engine.legalactions.LegalAction
 import com.wingedsheep.engine.mechanics.SneakWindow
+import com.wingedsheep.engine.mechanics.withCastingCostsOf
 import com.wingedsheep.engine.state.components.identity.CardComponent
 
 /**
@@ -44,7 +46,7 @@ class SneakCastEnumerator : ActionEnumerator {
             if (cardComponent.typeLine.isLand) continue
             if (context.cantCastSpell(cardId)) continue
 
-            val cardDef = context.cardRegistry.getCard(cardComponent.name) ?: continue
+            val cardDef = context.cardRegistry.getCard(cardComponent.name)?.withCastingCostsOf(state, cardId) ?: continue
             // Printed Sneak. (Ninjutsu is a hand-activated ability, not a cast — CR 702.49a.)
             val sneakAbility = cardDef.keywordAbilities
                 .filterIsInstance<com.wingedsheep.sdk.scripting.KeywordAbility.Sneak>().firstOrNull() ?: continue
@@ -52,7 +54,7 @@ class SneakCastEnumerator : ActionEnumerator {
 
             // Honor cast restrictions exactly like the normal cast path (CR 601.3).
             if (!context.legality.castRestrictionsMet(
-                    state, playerId, cardDef.script.castRestrictions
+                    state, playerId, cardDef.script.castRestrictions, cardId
                 )
             ) continue
 
@@ -62,7 +64,7 @@ class SneakCastEnumerator : ActionEnumerator {
             )
             val sneakMana = sneakPricing.min
             val sneakManaByTargetCount = sneakPricing.byCountStrings()
-            if (!context.manaSolver.canPay(state, playerId, sneakMana, precomputedSources = cachedSources)) {
+            if (!context.canPayForSpell(state, sneakMana, context.paymentFor(cardId))) {
                 continue
             }
 
@@ -85,7 +87,7 @@ class SneakCastEnumerator : ActionEnumerator {
             val firstReqInfo = targetReqInfos.firstOrNull()
 
             val autoTapPreview = if (context.skipAutoTapPreview) null else {
-                context.manaSolver.solve(state, playerId, sneakMana, precomputedSources = cachedSources)
+                context.manaSolver.solve(state, playerId, sneakMana, spellContext = context.paymentFor(cardId), precomputedSources = cachedSources)
                     ?.sources?.map { it.entityId }
             }
 
@@ -124,16 +126,20 @@ class SneakCastEnumerator : ActionEnumerator {
         // "creature cards in your graveyard have sneak {cost}" grant, their graveyard creature
         // cards are castable for that granted cost. Purely additive — the hand loop above (printed
         // Sneak) is unchanged.
-        val graveyardSneakCost = SneakWindow.graveyardSneakGrantCost(state, playerId, context.cardRegistry)
-        if (graveyardSneakCost != null) {
-            for (cardId in state.getGraveyard(playerId)) {
+        if (GraveyardPlay.includesOthers(state, playerId) ||
+            SneakWindow.graveyardSneakGrantCost(state, playerId, context.cardRegistry) != null
+        ) {
+            for (cardId in context.graveyardForPlay) {
+                val graveyardSneakCost = SneakWindow.graveyardSneakGrantCost(
+                    state, playerId, context.cardRegistry, cardId
+                ) ?: continue
                 val cardComponent = state.getEntity(cardId)?.get<CardComponent>() ?: continue
                 if (!cardComponent.typeLine.isCreature) continue
                 if (context.cantCastSpell(cardId)) continue
 
-                val cardDef = context.cardRegistry.getCard(cardComponent.name) ?: continue
+                val cardDef = context.cardRegistry.getCard(cardComponent.name)?.withCastingCostsOf(state, cardId) ?: continue
                 if (!context.legality.castRestrictionsMet(
-                        state, playerId, cardDef.script.castRestrictions
+                        state, playerId, cardDef.script.castRestrictions, cardId
                     )
                 ) continue
 
@@ -143,7 +149,7 @@ class SneakCastEnumerator : ActionEnumerator {
                 )
                 val sneakMana = sneakPricing.min
                 val sneakManaByTargetCount = sneakPricing.byCountStrings()
-                if (!context.manaSolver.canPay(state, playerId, sneakMana, precomputedSources = cachedSources)) continue
+                if (!context.canPayForSpell(state, sneakMana, context.paymentFor(cardId))) continue
 
                 val targetReqs = buildList {
                     addAll(cardDef.script.targetRequirements)
@@ -159,7 +165,7 @@ class SneakCastEnumerator : ActionEnumerator {
                 val firstReq = targetReqs.firstOrNull()
                 val firstReqInfo = targetReqInfos.firstOrNull()
                 val autoTapPreview = if (context.skipAutoTapPreview) null else {
-                    context.manaSolver.solve(state, playerId, sneakMana, precomputedSources = cachedSources)
+                    context.manaSolver.solve(state, playerId, sneakMana, spellContext = context.paymentFor(cardId), precomputedSources = cachedSources)
                         ?.sources?.map { it.entityId }
                 }
                 val bounceCostInfo = AdditionalCostData(

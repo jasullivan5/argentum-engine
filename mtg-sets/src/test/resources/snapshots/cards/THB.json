@@ -2665,7 +2665,21 @@
                     {
                         "type": "TargetObject",
                         "filter": {
-                            "baseFilter": "creature|enchantment ctrl:opponent"
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    {
+                                        "type": "Or",
+                                        "predicates": [
+                                            "IsCreature",
+                                            "IsEnchantment"
+                                        ]
+                                    }
+                                ],
+                                "controllerPredicate": {
+                                    "type": "ControllerNot",
+                                    "predicate": "ControlledByYou"
+                                }
+                            }
                         },
                         "id": "t0"
                     },
@@ -4337,39 +4351,17 @@
         "staticAbilities": [
             "GrantAdditionalLandDrop",
             {
-                "type": "GrantSubtype",
-                "subtype": "Plains",
+                "type": "GrantAdditionalTypesToGroup",
                 "filter": {
                     "baseFilter": "land ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Island",
-                "filter": {
-                    "baseFilter": "land ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Swamp",
-                "filter": {
-                    "baseFilter": "land ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Mountain",
-                "filter": {
-                    "baseFilter": "land ctrl:you"
-                }
-            },
-            {
-                "type": "GrantSubtype",
-                "subtype": "Forest",
-                "filter": {
-                    "baseFilter": "land ctrl:you"
-                }
+                },
+                "addSubtypes": [
+                    "Plains",
+                    "Island",
+                    "Swamp",
+                    "Mountain",
+                    "Forest"
+                ]
             }
         ]
     },
@@ -5588,7 +5580,7 @@
                 "powerBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "EachOpponent",
                         "zone": "Hand"
                     },
@@ -5597,7 +5589,7 @@
                 "toughnessBonus": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "EachOpponent",
                         "zone": "Hand"
                     },
@@ -5650,9 +5642,11 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "enchantment",
-                                "player": "You",
-                                "excludeSelf": true
+                                "group": {
+                                    "baseFilter": "enchantment",
+                                    "excludeSelf": true
+                                },
+                                "player": "You"
                             },
                             "storeAs": "gathered0"
                         },
@@ -6798,7 +6792,8 @@
                                                 "amount": 1
                                             }
                                         },
-                                        "storeSelected": "discarded"
+                                        "storeSelected": "discarded",
+                                        "randomDiscard": true
                                     },
                                     {
                                         "type": "MoveCollection",
@@ -7196,7 +7191,8 @@
                 "ability": {
                     "type": "GrantProtectionFromToGroup",
                     "scope": {
-                        "type": "ProtectionScope.ManaValueOtherThan",
+                        "type": "ProtectionScope.ManaValue",
+                        "comparison": "NEQ",
                         "value": 2
                     },
                     "filter": {
@@ -7215,7 +7211,8 @@
                 "ability": {
                     "type": "GrantProtectionFromToGroup",
                     "scope": {
-                        "type": "ProtectionScope.ManaValueOtherThan",
+                        "type": "ProtectionScope.ManaValue",
+                        "comparison": "NEQ",
                         "value": 3
                     },
                     "filter": {
@@ -7234,7 +7231,8 @@
                 "ability": {
                     "type": "GrantProtectionFromToGroup",
                     "scope": {
-                        "type": "ProtectionScope.ManaValueOtherThan",
+                        "type": "ProtectionScope.ManaValue",
+                        "comparison": "NEQ",
                         "value": 4
                     },
                     "filter": {
@@ -10756,7 +10754,7 @@
         "staticAbilities": [
             {
                 "type": "MustBeBlockedStatic",
-                "allCreatures": true
+                "quota": "EVERY"
             }
         ]
     },
@@ -12521,7 +12519,15 @@
                     "type": "TargetObject",
                     "optional": true,
                     "filter": {
-                        "baseFilter": "creature ctrl:opponent"
+                        "baseFilter": {
+                            "cardPredicates": [
+                                "IsCreature"
+                            ],
+                            "controllerPredicate": {
+                                "type": "ControllerNot",
+                                "predicate": "ControlledByYou"
+                            }
+                        }
                     },
                     "id": "t0"
                 },
@@ -14249,7 +14255,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -15855,7 +15863,7 @@
                     "left": {
                         "type": "GreatestAmongPlayers",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard"
                         }
@@ -17666,7 +17674,7 @@
         "staticAbilities": [
             {
                 "type": "MustBeBlockedStatic",
-                "allCreatures": true
+                "quota": "EVERY"
             }
         ]
     },

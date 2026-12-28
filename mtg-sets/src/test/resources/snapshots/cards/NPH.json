@@ -472,7 +472,8 @@
                                 "Phyrexian",
                                 "Germ"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/7/6/760dcba4-c0f1-4843-9c39-393c629aae8e.jpg?1783941355"
+                            "imageUri": "https://cards.scryfall.io/normal/front/7/6/760dcba4-c0f1-4843-9c39-393c629aae8e.jpg?1783941355",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -3813,8 +3814,12 @@
                 "powerModifier": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "EntityProperty",
                             "entity": "SacrificedAsCost",
                             "numericProperty": "Power"
@@ -3825,8 +3830,12 @@
                 "toughnessModifier": {
                     "type": "Multiply",
                     "amount": {
-                        "type": "IfPositive",
-                        "amount": {
+                        "type": "Max",
+                        "left": {
+                            "type": "Fixed",
+                            "amount": 0
+                        },
+                        "right": {
                             "type": "EntityProperty",
                             "entity": "SacrificedAsCost",
                             "numericProperty": "Power"
@@ -4576,7 +4585,8 @@
                                 "Phyrexian",
                                 "Germ"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/7/6/760dcba4-c0f1-4843-9c39-393c629aae8e.jpg?1783941355"
+                            "imageUri": "https://cards.scryfall.io/normal/front/7/6/760dcba4-c0f1-4843-9c39-393c629aae8e.jpg?1783941355",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -4757,7 +4767,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -5651,7 +5663,8 @@
                                 "Phyrexian",
                                 "Germ"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/7/6/760dcba4-c0f1-4843-9c39-393c629aae8e.jpg?1783941355"
+                            "imageUri": "https://cards.scryfall.io/normal/front/7/6/760dcba4-c0f1-4843-9c39-393c629aae8e.jpg?1783941355",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -6465,7 +6478,11 @@
             "GrantCantLoseGameFromLife",
             {
                 "type": "ConditionalStaticAbility",
-                "ability": "DamageToYouAsThoughInfect",
+                "ability": {
+                    "type": "DamageAsThoughSourceHad",
+                    "keyword": "INFECT",
+                    "recipients": "YOU"
+                },
                 "condition": {
                     "type": "Compare",
                     "left": {
@@ -7363,7 +7380,7 @@
         "spellEffect": {
             "type": "DealDamage",
             "amount": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Graveyard",
                 "filter": "artifact"
@@ -8136,7 +8153,8 @@
                                 "Phyrexian",
                                 "Germ"
                             ],
-                            "imageUri": "https://cards.scryfall.io/normal/front/7/6/760dcba4-c0f1-4843-9c39-393c629aae8e.jpg?1783941355"
+                            "imageUri": "https://cards.scryfall.io/normal/front/7/6/760dcba4-c0f1-4843-9c39-393c629aae8e.jpg?1783941355",
+                            "templateSource": "KEYWORD"
                         },
                         {
                             "type": "AttachEquipment",
@@ -8226,7 +8244,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "Each",
                 "zone": "Graveyard",
                 "filter": "artifact"
@@ -8235,7 +8253,7 @@
         "toughness": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "Each",
                 "zone": "Graveyard",
                 "filter": "artifact"
@@ -8795,7 +8813,7 @@
                         {
                             "type": "GainLife",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             }

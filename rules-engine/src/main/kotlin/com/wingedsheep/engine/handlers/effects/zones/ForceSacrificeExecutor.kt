@@ -3,7 +3,6 @@ package com.wingedsheep.engine.handlers.effects.zones
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.DecisionHandler
 import com.wingedsheep.engine.handlers.EffectContext
-import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.BattlefieldFilterUtils
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
@@ -13,7 +12,6 @@ import com.wingedsheep.sdk.scripting.CompelledAction
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.stack.EntitySnapshot
-import com.wingedsheep.engine.state.components.stack.captureEntitySnapshots
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GameObjectFilter
@@ -84,7 +82,7 @@ class ForceSacrificeExecutor(
         return processPlayers(
             state, inApnapOrder(state, eligiblePlayers), effect.filter, count, context.sourceId,
             perPlayerCounts = perPlayerCounts,
-            chosenValues = context.pipeline.chosenValues
+            filterContext = context
         )
     }
 
@@ -107,7 +105,7 @@ class ForceSacrificeExecutor(
         sourceId: EntityId?,
         chosen: List<SacrificeChoice> = emptyList(),
         perPlayerCounts: Map<EntityId, Int> = emptyMap(),
-        chosenValues: Map<String, String> = emptyMap()
+        filterContext: EffectContext
     ): EffectResult {
         val sourceName = if (sourceId != null) {
             state.getEntity(sourceId)?.get<CardComponent>()?.name ?: "Unknown"
@@ -118,7 +116,7 @@ class ForceSacrificeExecutor(
         val choices = chosen.toMutableList()
 
         for ((index, playerId) in playerIds.withIndex()) {
-            val validPermanents = findValidPermanents(state, playerId, filter, sourceId, chosenValues)
+            val validPermanents = findValidPermanents(state, playerId, filter, filterContext)
             val count = perPlayerCounts[playerId] ?: count
 
             // "Sacrifice X lands" with X = 0 (Nahiri's Lithoforming) sacrifices nothing — no prompt.
@@ -136,11 +134,13 @@ class ForceSacrificeExecutor(
                 state, playerId, sourceId, sourceName,
                 validPermanents, minSelections = count, maxSelections = count,
                 remainingPlayers = playerIds.drop(index + 1), filter = filter, count = count,
-                chosen = choices, perPlayerCounts = perPlayerCounts, chosenValues = chosenValues
+                chosen = choices, perPlayerCounts = perPlayerCounts, filterContext = filterContext
             )
         }
 
+        // A paused edict resumes here outside the effect executor, after the last player chooses.
         return sacrificeChoices(state, choices)
+            .withDepartureController(filterContext.effectControllerId ?: filterContext.controllerId)
     }
 
     /** Rotate [playerIds] into APNAP order (CR 101.4); players outside the turn order keep their place at the end. */
@@ -153,18 +153,14 @@ class ForceSacrificeExecutor(
         state: GameState,
         playerId: EntityId,
         filter: GameObjectFilter,
-        sourceId: EntityId?,
-        chosenValues: Map<String, String>
+        filterContext: EffectContext
     ): List<EntityId> {
-        // Pass sourceId so source-relative filter predicates (e.g.
-        // DealtCombatDamageToSourceControllerThisTurn — Witch-king of Angmar) resolve against
-        // the edict's source rather than the sacrificing player, and the pipeline's chosen values
-        // so "a permanent of that type" reads the type chosen earlier (World Queller).
+        // "You control" refers to the player choosing, while "shares a card type with it"
+        // still refers to the object that triggered this edict, including its last known types.
         return BattlefieldFilterUtils.findMatchingOnBattlefield(
-            state, filter.youControl(),
-            PredicateContext(controllerId = playerId, sourceId = sourceId, chosenValues = chosenValues),
+            state, filter.youControl(), filterContext.copy(controllerId = playerId),
             predicateEvaluator = zones.predicateEvaluator
-        ).filter { SacrificeCostLegality.canBeSacrificed(state, it) }
+        ).filter { SacrificeCostLegality.canBeSacrificed(state, it, filterContext) }
     }
 
     private fun presentSacrificeDecision(
@@ -180,7 +176,7 @@ class ForceSacrificeExecutor(
         count: Int,
         chosen: List<SacrificeChoice>,
         perPlayerCounts: Map<EntityId, Int>,
-        chosenValues: Map<String, String>
+        filterContext: EffectContext
     ): EffectResult {
         // Describe the actual filter ("a land", "a creature", "an artifact"...) rather than
         // hardcoding "creature" — Serendib Djinn / Goblin Firebug sacrifice lands, edicts
@@ -206,7 +202,7 @@ class ForceSacrificeExecutor(
             count = count,
             chosen = chosen,
             perPlayerCounts = perPlayerCounts,
-            chosenValues = chosenValues
+            filterContext = filterContext
         )
 
         val decisionResult = decisionHandler.createCardSelectionDecision(
@@ -247,7 +243,7 @@ class ForceSacrificeExecutor(
         // (Rise of the Witch-king's "if you sacrificed a creature this way…", Nasty End-style
         // "was legendary?" gates). Mirrors SacrificeExecutor's capture path.
         val snapshots = if (permanentIds.isNotEmpty()) {
-            captureEntitySnapshots(permanentIds, newState)
+            zones.predicateEvaluator.lastKnownInformation(newState, permanentIds)
         } else {
             emptyList()
         }

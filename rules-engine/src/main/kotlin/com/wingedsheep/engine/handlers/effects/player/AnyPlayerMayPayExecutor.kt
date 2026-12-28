@@ -15,7 +15,11 @@ import com.wingedsheep.engine.handlers.effects.BattlefieldFilterUtils
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.LifeTotalComponent
+import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
+import com.wingedsheep.sdk.dsl.Costs
+import com.wingedsheep.sdk.dsl.Effects
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.effects.AnyPlayerMayPayEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.costs.CostAtom
@@ -55,16 +59,12 @@ class AnyPlayerMayPayExecutor(
         val sourceId = context.sourceId
             ?: return EffectResult.error(state, "No source for any player may pay effect")
 
-        val sourceContainer = state.getEntity(sourceId)
-            ?: return EffectResult.error(state, "Source entity not found")
-        val sourceCard = sourceContainer.get<CardComponent>()
-            ?: return EffectResult.error(state, "Source has no card component")
-
         // Get players in APNAP order (CR 101.4), skipping anyone who has left the game
         if (state.activePlayerId == null) {
             return EffectResult.error(state, "No active player")
         }
         val apnapOrder = state.apnapOrder
+        val excluded = effect.except?.let { context.resolvePlayerTarget(EffectTarget.PlayerRef(it), state) }
 
         // Scope to the players the effect offers the choice to ("any opponent may…" vs
         // "any player may…"), preserving APNAP order. Opponents are relative to the controller.
@@ -75,10 +75,43 @@ class AnyPlayerMayPayExecutor(
             Player.EachOpponent -> state.getOpponents(context.controllerId).toSet()
                 .let { opponents -> apnapOrder.filter { it in opponents } }
             Player.EachOtherPlayer -> apnapOrder.filter { it != context.controllerId }
+            Player.EachTeammate -> state.getTeammates(context.controllerId).toSet()
+                .let { teammates -> apnapOrder.filter { it in teammates } }
             Player.You -> apnapOrder.filter { it == context.controllerId }
             else -> apnapOrder
+        }.let { if (excluded == null) it else it - excluded }
+
+        // Offer a mana payment by chaining the normal source-selection prompts.
+        // Each decline (including unaffordability) advances to the next player in
+        // APNAP order. A payment ends the chain without asking the remaining players.
+        val cost = effect.manaCostOfSpell?.let { target ->
+            // Read the spell, not the price its caster paid (kicker, taxes, reductions, etc.).
+            // A missing or face-down spell has no payable cost. A printed {0} is payable.
+            val id = context.resolveTarget(target, state)
+            val spell = id?.let { state.getEntity(it)?.get<SpellOnStackComponent>() }
+            val mana = if (id != null && spell != null && !spell.castFaceDown) {
+                predicateEvaluator.manaCostOf(state, id)?.withXAs(spell.xValue ?: 0)
+            } else null
+            if (mana == null) return runConsequence(state, effect.consequenceIfNonePaid, context)
+            Costs.pay.Mana(mana)
+        } ?: effect.cost
+        if (cost is PayCost.Atom && cost.atom is CostAtom.Mana) {
+            val offers = eligible.foldRight(effect.consequenceIfNonePaid ?: Effects.Nothing) { player, next ->
+                Effects.PayOrSuffer(
+                    cost = cost,
+                    suffer = next,
+                    player = EffectTarget.SpecificEntity(player),
+                    consequenceDescription = effect.consequenceDescription ?: effect.consequenceIfNonePaid?.description,
+                    onPaid = effect.consequence
+                )
+            }
+            return runConsequence(state, offers, context)
         }
 
+        val sourceContainer = state.getEntity(sourceId)
+            ?: return EffectResult.error(state, "Source entity not found")
+        val sourceCard = sourceContainer.get<CardComponent>()
+            ?: return EffectResult.error(state, "Source has no card component")
         return askNextPlayer(state, effect, context, sourceId, sourceCard.name, eligible, 0)
     }
 
@@ -218,7 +251,7 @@ class AnyPlayerMayPayExecutor(
         currentIndex: Int
     ): EffectResult {
         val life = CostAtomAmounts.life(state, cost, playerId, predicateEvaluator, sourceId)
-        val prompt = "Pay $life life to prevent $sourceName's effect?"
+        val prompt = effect.prompt ?: "Pay $life life to prevent $sourceName's effect?"
 
         val decision = { decisionId: String -> YesNoDecision(
             id = decisionId,

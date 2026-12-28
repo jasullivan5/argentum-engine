@@ -13,11 +13,8 @@ import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.AbilityActivatedThisTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.CrewSaddleContributorsComponent
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent
-import com.wingedsheep.sdk.core.Keyword
-import com.wingedsheep.sdk.scripting.KeywordAbility
 import com.wingedsheep.sdk.scripting.CrewSaddleCost
 import com.wingedsheep.sdk.scripting.effects.BecomeSaddledEffect
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
@@ -77,15 +74,16 @@ class SaddleMountHandler(
         }
 
         val cardDef = cardRegistry.getCard(mountCard.cardDefinitionId)
-            ?: return "Card definition not found"
 
-        val saddleAbility = cardDef.keywordAbilities
-            .filterIsInstance<KeywordAbility.Numeric>()
-            .firstOrNull { it.keyword == Keyword.SADDLE }
+        val saddleRequirement = projected.saddleRequirement(action.mountId, cardDef)
             ?: return "This permanent doesn't have saddle"
 
         if (action.saddleCreatures.isEmpty()) {
             return "Must select at least one creature to saddle"
+        }
+
+        if (action.saddleCreatures.distinct().size != action.saddleCreatures.size) {
+            return "Each creature can saddle only once"
         }
 
         var totalPower = 0
@@ -109,8 +107,8 @@ class SaddleMountHandler(
                 return "Not a creature: $creatureId"
             }
 
-            if (creatureContainer.has<TappedComponent>()) {
-                return "Creature is already tapped: $creatureId"
+            if (!state.canTapForCost(creatureId, creatureContainer)) {
+                return state.tapCostError(creatureId, "Creature is already tapped: $creatureId")
             }
 
             totalPower += CrewSaddleContributionEvaluator.evaluate(
@@ -122,8 +120,8 @@ class SaddleMountHandler(
             )
         }
 
-        if (totalPower < saddleAbility.n) {
-            return "Total power ($totalPower) is less than saddle requirement (${saddleAbility.n})"
+        if (totalPower < saddleRequirement) {
+            return "Total power ($totalPower) is less than saddle requirement (${saddleRequirement})"
         }
 
         // A cost-modifying static can add mana to the cost (Anointed Peacekeeper naming this card).

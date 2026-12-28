@@ -78,7 +78,10 @@
                     "to": "Battlefield"
                 },
                 "effect": "GrantPlayerProtection",
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             },
             {
                 "id": "A-The One Ring:2",
@@ -166,7 +169,15 @@
                     "type": "Gated",
                     "gate": {
                         "type": "Gate.WhenCondition",
-                        "condition": "EnchantedCreatureIsLegendary"
+                        "condition": {
+                            "type": "EntityMatches",
+                            "entity": "TriggeringEntity",
+                            "filter": {
+                                "cardPredicates": [
+                                    "IsLegendary"
+                                ]
+                            }
+                        }
                     },
                     "then": {
                         "type": "CreateToken",
@@ -1256,8 +1267,15 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeyword",
-                "keyword": "REMOVE_COUNTER_TO_UNTAP"
+                "type": "GrantStaticAbility",
+                "ability": {
+                    "type": "GrantKeyword",
+                    "keyword": "REMOVE_COUNTER_TO_UNTAP",
+                    "filter": {
+                        "baseFilter": "permanent",
+                        "scope": "Self"
+                    }
+                }
             }
         ],
         "auraTarget": {
@@ -4130,7 +4148,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -5035,7 +5061,7 @@
                             "condition": {
                                 "type": "Not",
                                 "condition": {
-                                    "type": "PlayerAttackedPlayerThisTurn",
+                                    "type": "PlayerAttackedPlayer",
                                     "attacker": "TriggeringPlayer"
                                 }
                             }
@@ -5806,7 +5832,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t2"
             }
@@ -6957,7 +6991,15 @@
                     "type": "GrantKeyword",
                     "keyword": "MENACE"
                 },
-                "condition": "EnchantedCreatureIsLegendary"
+                "condition": {
+                    "type": "EntityMatches",
+                    "entity": "EquippedCreature",
+                    "filter": {
+                        "cardPredicates": [
+                            "IsLegendary"
+                        ]
+                    }
+                }
             }
         ]
     },
@@ -7163,7 +7205,15 @@
                                         "type": "TargetObject",
                                         "optional": true,
                                         "filter": {
-                                            "baseFilter": "creature ctrl:opponent"
+                                            "baseFilter": {
+                                                "cardPredicates": [
+                                                    "IsCreature"
+                                                ],
+                                                "controllerPredicate": {
+                                                    "type": "ControllerNot",
+                                                    "predicate": "ControlledByYou"
+                                                }
+                                            }
                                         },
                                         "id": "t0"
                                     }
@@ -8393,7 +8443,15 @@
                             "type": "Gated",
                             "gate": {
                                 "type": "Gate.WhenCondition",
-                                "condition": "SacrificedPermanentWasLegendary"
+                                "condition": {
+                                    "type": "EntityMatches",
+                                    "entity": "SacrificedAsCost",
+                                    "filter": {
+                                        "cardPredicates": [
+                                            "IsLegendary"
+                                        ]
+                                    }
+                                }
                             },
                             "then": {
                                 "type": "Amass",
@@ -8762,15 +8820,13 @@
             "amount": {
                 "type": "Add",
                 "left": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "creature"
                 },
                 "right": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": "Food"
                 }
             },
@@ -8848,9 +8904,8 @@
                 "effect": {
                     "type": "CreateToken",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": "creature Human"
                     },
                     "power": 1,
@@ -9213,11 +9268,15 @@
                     "selection": {
                         "type": "ChooseExactly",
                         "count": {
-                            "type": "IfPositive",
-                            "amount": {
+                            "type": "Max",
+                            "left": {
+                                "type": "Fixed",
+                                "amount": 0
+                            },
+                            "right": {
                                 "type": "Subtract",
                                 "left": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": {
                                         "type": "ControllerOf",
                                         "targetDescription": "target creature"
@@ -10910,7 +10969,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Hand"
             }
@@ -11759,7 +11818,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -11870,7 +11931,15 @@
             "type": "Gated",
             "gate": {
                 "type": "Gate.WhenCondition",
-                "condition": "SacrificedPermanentWasLegendary"
+                "condition": {
+                    "type": "EntityMatches",
+                    "entity": "SacrificedAsCost",
+                    "filter": {
+                        "cardPredicates": [
+                            "IsLegendary"
+                        ]
+                    }
+                }
             },
             "then": {
                 "type": "DrawCards",
@@ -12478,11 +12547,13 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        "IsNonlegendary"
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            "IsNonlegendary"
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -12510,7 +12581,7 @@
                     "body": {
                         "type": "LoseLife",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": "creature"
@@ -12773,7 +12844,7 @@
                                     {
                                         "type": "LoseLife",
                                         "amount": {
-                                            "type": "ManaValueSumOfCollection",
+                                            "type": "SumOfCollection",
                                             "collectionName": "milled"
                                         },
                                         "target": {
@@ -13027,7 +13098,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "Food",
+                                "group": {
+                                    "baseFilter": "Food"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -15534,9 +15607,8 @@
                 "effect": {
                     "type": "DrawCards",
                     "count": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "TargetOpponent",
-                        "zone": "Battlefield",
                         "filter": "creature tapped"
                     }
                 },
@@ -16154,11 +16226,12 @@
                         "filter": "token"
                     },
                     "reflexiveEffect": {
-                        "type": "ExileUntilLeaves",
+                        "type": "MoveUntilSourceLeaves",
                         "target": {
                             "type": "BoundVariable",
                             "name": "t0"
-                        }
+                        },
+                        "destination": "Exile"
                     },
                     "reflexiveTargetRequirements": [
                         {
@@ -16167,32 +16240,6 @@
                                 "baseFilter": "creature ctrl:opponent"
                             },
                             "id": "t0"
-                        }
-                    ]
-                }
-            },
-            {
-                "id": "Shire Shirriff:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
                         }
                     ]
                 }
@@ -16951,7 +16998,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -17781,7 +17836,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature pow>=3"
+                        "group": {
+                            "baseFilter": "creature pow>=3"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -17983,7 +18040,7 @@
                         {
                             "type": "Amass",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": {
                                     "type": "BoundVariable",
                                     "name": "t0"
@@ -18032,7 +18089,10 @@
                     "to": "Battlefield"
                 },
                 "effect": "GrantPlayerProtection",
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             },
             {
                 "id": "The One Ring:2",

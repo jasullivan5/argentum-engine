@@ -32,6 +32,7 @@ import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.battlefield.NotedCreatureTypesComponent
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.engine.state.components.stack.EntitySnapshot
+import com.wingedsheep.engine.state.components.stack.captureCardSnapshots
 import com.wingedsheep.engine.state.components.stack.captureEntitySnapshots
 import com.wingedsheep.engine.state.components.stack.captureLastKnown
 import com.wingedsheep.sdk.core.BendType
@@ -53,6 +54,7 @@ internal data class ActivationCostSnapshots(
     val lastKnownSourceSnapshot: EntitySnapshot?,
     val lastKnownSourceAttachments: List<EntityId>,
     val revealedNotedCreatureType: String?,
+    val revealedOpponent: EntityId?,
 )
 
 /** What paying an activation's costs produced, for the stack / mana-ability stage to use. */
@@ -85,15 +87,27 @@ internal data class ActivationPayment(
      * atoms' own discard events, so a mana ability tapped to pay the mana portion never adds one.
      */
     val discardedCards: List<EntityId>,
+    /** The printed mana costs of the cards the cost milled, wherever a replacement sent them. */
+    val milledManaCosts: List<com.wingedsheep.sdk.core.ManaCost> = emptyList(),
+    /** The cards the cost put from exile into a graveyard, captured where the cost left them. */
+    val putIntoGraveyardAsCostSnapshots: List<EntitySnapshot> = emptyList(),
     /**
      * How many counters the cost atoms removed — summed off their own [CountersRemovedEvent]s, so
      * it is exactly what came off ("the number of aim counters removed this way", Hankyu).
      */
     val countersRemovedAsCost: Int,
+    val lifePaid: Int,
     val snapshots: ActivationCostSnapshots,
     /** The mana spent on the cost's mana portion, by type (Illusionary Mask reads it). */
     val manaSpent: SpentMana = SpentMana(),
+    val manaTriggers: List<com.wingedsheep.sdk.scripting.effects.ManaSpellRider.TriggersWhenSpent> = emptyList(),
 )
+
+/** Only cost events count. Paying life to activate a mana source is a separate activation. */
+internal fun List<GameEvent>.lifePaidBy(payer: EntityId): Int =
+    filterIsInstance<com.wingedsheep.engine.core.LifeChangedEvent>()
+        .filter { it.playerId == payer && it.reason == com.wingedsheep.engine.core.LifeChangeReason.PAYMENT }
+        .sumOf { it.oldLife - it.newLife }
 
 internal sealed interface ActivationPaymentOutcome {
     data class Paid(val payment: ActivationPayment) : ActivationPaymentOutcome
@@ -228,6 +242,7 @@ internal class ActivationCostPayer(
             sacrificeChoices = action.costPayment?.sacrificedPermanents ?: emptyList(),
             discardChoices = action.costPayment?.discardedCards ?: emptyList(),
             putOnLibraryChoices = action.costPayment?.cardsPutOnLibrary ?: emptyList(),
+            revealChoices = action.costPayment?.revealedCards ?: emptyList(),
             exileChoices = exileChoices,
             variablePermanentChoices = action.costPayment?.variableCostPermanents,
             tapChoices = firstTapSlice,
@@ -285,15 +300,20 @@ internal class ActivationCostPayer(
         }
 
         currentState = costResult.newState!!
-        // What the exile atoms took — a self-exile is the source, not "the exiled card", and
-        // exiling from the top of a library (CostAtom.ExileTopOfLibrary) is no chosen exile pick.
+        // The top card of the library is also an exile cost, even though it required no choice.
+        // Leave self-exile out: it is the source, not "the exiled card".
         val costExiles = costResult.events.filterIsInstance<ZoneChangeEvent>().filter {
-            it.toZone == Zone.EXILE && it.fromZone != Zone.LIBRARY && it.entityId != action.sourceId
+            it.toZone == Zone.EXILE && it.entityId != action.sourceId
         }
         // Every card the cost payment actually moved. "The exiled card" is only ever one of these:
         // the submitted list is client-supplied, and a card padded onto it that the cost never
         // took (one already in exile) must not ride to resolution as if it had paid.
         val movedByCost = costResult.events.filterIsInstance<ZoneChangeEvent>().mapTo(HashSet()) { it.entityId }
+        // Read off the origin zone: a replacement may have sent the card somewhere else (CR 614.6).
+        val putIntoGraveyard = if (!effectiveCost.hasPutIntoGraveyardAtom()) emptyList() else captureCardSnapshots(
+            currentState,
+            costResult.events.filterIsInstance<ZoneChangeEvent>().filter { it.fromZone == Zone.EXILE }.map { it.entityId },
+        )
         manaPool = costResult.newManaPool!!
 
         // Collect events from cost payment (e.g., sacrifice events)
@@ -370,11 +390,31 @@ internal class ActivationCostPayer(
                 firstTapSlice = firstTapSlice,
                 exileChoices = exileChoices,
                 exiledAsCost = exileChoices.filter { it in movedByCost }.ifEmpty { costExiles.map { it.entityId } },
-                exiledAsCostSnapshots = costExiles.filter { it.isBattlefieldDeparture }.mapNotNull { it.lastKnown },
+                exiledAsCostSnapshots = costExiles.mapNotNull { event ->
+                    when {
+                        event.isBattlefieldDeparture -> event.lastKnown
+                        // A spell loses its announced X and chosen face when exiled (CR 202.3e).
+                        event.fromZone == Zone.STACK -> captureEntitySnapshots(listOf(event.entityId), state)
+                            .firstOrNull()?.copy(manaValue = com.wingedsheep.engine.mechanics.ManaValues.of(state, event.entityId))
+                        else -> null
+                    }
+                },
                 discardedCards = costResult.events.filterIsInstance<CardsDiscardedEvent>().flatMap { it.cardIds },
+                milledManaCosts = costResult.events.filterIsInstance<com.wingedsheep.engine.core.CardsMilledEvent>()
+                    .flatMap { it.cardIds }
+                    .mapNotNull { state.getEntity(it)?.get<com.wingedsheep.engine.state.components.identity.CardComponent>()?.manaCost },
+                putIntoGraveyardAsCostSnapshots = putIntoGraveyard,
                 countersRemovedAsCost = costResult.events.filterIsInstance<CountersRemovedEvent>().sumOf { it.amount },
+                lifePaid = phyrexianLife + costResult.events.lifePaidBy(action.playerId),
                 snapshots = snapshots,
                 manaSpent = SpentMana.between(spentBaseline, manaPool),
+                manaTriggers = if (spentBaseline.restrictedMana.isEmpty()) emptyList() else {
+                    val unspent = manaPool.restrictedMana.toMutableList()
+                    spentBaseline.restrictedMana.filterNot { unspent.remove(it) }
+                        .flatMap { it.riders }
+                        .filterIsInstance<com.wingedsheep.sdk.scripting.effects.ManaSpellRider.TriggersWhenSpent>()
+                        .filter { it.alsoOnActivation }
+                },
             )
         )
     }
@@ -531,7 +571,7 @@ internal class ActivationCostPayer(
         val forcedSacrifices = if (chosenSacrifices.isEmpty() && sacrificeCost != null) {
             costHandler
                 .findMatchingCardsUnified(
-                    state, state.getBattlefield(action.playerId), sacrificeCost.filter,
+                    state, state.controlledBattlefield(action.playerId), sacrificeCost.filter,
                     action.playerId, sourceId = action.sourceId,
                 )
                 .let { if (sacrificeCost.excludeSelf) it.filter { id -> id != action.sourceId } else it }
@@ -555,9 +595,11 @@ internal class ActivationCostPayer(
                 emptyList()
             }
         val sacrificeTargetIds = chosenSacrifices + forcedSacrifices + sacrificeAllTargets + variableSacrifices
-        // The state-aware capture also freezes token-ness and copiable values, so "a copy of the
-        // sacrificed permanent" can still be made after a sacrificed token ceased to exist.
-        val sacrificedSnapshots = captureEntitySnapshots(sacrificeTargetIds, state)
+        // The capture also freezes token-ness and copiable values, so "a copy of the sacrificed
+        // permanent" can still be made after a sacrificed token ceased to exist.
+        // SacrificeSelf has its own lastKnownSourceSnapshot below. Including it here
+        // would inflate "sacrificed this way" counts and shift what the effect can use.
+        val sacrificedSnapshots = predicateEvaluator.lastKnownInformation(state, sacrificeTargetIds)
 
         // Mirror sacrifice snapshots for tapped-as-cost permanents — they may leave the
         // battlefield in response while the ability is on the stack.
@@ -638,6 +680,8 @@ internal class ActivationCostPayer(
             lastKnownSourceSnapshot = lastKnownSourceSnapshot,
             lastKnownSourceAttachments = lastKnownSourceAttachments,
             revealedNotedCreatureType = revealedNotedCreatureType,
+            revealedOpponent = if (effectiveCost.revealsChosenOpponent()) state.getEntity(action.sourceId)
+                ?.get<com.wingedsheep.engine.state.components.battlefield.NotedOpponentComponent>()?.opponentId else null,
         )
     }
 

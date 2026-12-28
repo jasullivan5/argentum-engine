@@ -320,7 +320,7 @@
     "script": {
         "replacementEffects": [
             {
-                "type": "ReplaceDamageWithMill",
+                "type": "PreventDamage",
                 "appliesTo": {
                     "type": "DamageEvent",
                     "recipient": {
@@ -328,8 +328,35 @@
                         "player": "You"
                     }
                 },
-                "miller": "You",
-                "multiplier": 2
+                "onPrevented": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "GatherCards",
+                            "source": {
+                                "type": "TopOfLibrary",
+                                "count": {
+                                    "type": "Multiply",
+                                    "amount": {
+                                        "type": "ContextProperty",
+                                        "key": "WOULD_BE_DAMAGE_AMOUNT"
+                                    },
+                                    "multiplier": 2
+                                },
+                                "isMill": true
+                            },
+                            "storeAs": "milled"
+                        },
+                        {
+                            "type": "MoveCollection",
+                            "from": "milled",
+                            "destination": {
+                                "type": "ToZone",
+                                "zone": "Graveyard"
+                            }
+                        }
+                    ]
+                }
             }
         ]
     },
@@ -3043,7 +3070,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Graveyard"
                                     },
@@ -3440,9 +3467,11 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": "permanent Citizen untapped",
-                                        "player": "You",
-                                        "excludeSelf": true
+                                        "group": {
+                                            "baseFilter": "permanent Citizen untapped",
+                                            "excludeSelf": true
+                                        },
+                                        "player": "You"
                                     },
                                     "storeAs": "gathered0"
                                 },
@@ -4574,7 +4603,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -4820,45 +4851,55 @@
                             }
                         },
                         {
-                            "type": "ForEach",
-                            "space": {
-                                "type": "IterationSpace.Players",
-                                "players": "EachOpponent"
-                            },
-                            "body": {
-                                "type": "Composite",
-                                "effects": [
-                                    {
-                                        "type": "GatherCards",
-                                        "source": {
-                                            "type": "FromZone",
-                                            "zone": "Hand"
-                                        },
-                                        "storeAs": "hand"
+                            "type": "Composite",
+                            "effects": [
+                                {
+                                    "type": "ForEach",
+                                    "space": {
+                                        "type": "IterationSpace.Players",
+                                        "players": "EachOpponent"
                                     },
-                                    {
-                                        "type": "SelectFromCollection",
-                                        "from": "hand",
-                                        "selection": {
-                                            "type": "ChooseExactly",
-                                            "count": {
-                                                "type": "Fixed",
-                                                "amount": 1
+                                    "body": {
+                                        "type": "Composite",
+                                        "effects": [
+                                            {
+                                                "type": "GatherCards",
+                                                "source": {
+                                                    "type": "FromZone",
+                                                    "zone": "Hand"
+                                                },
+                                                "storeAs": "gathered1"
+                                            },
+                                            {
+                                                "type": "SelectFromCollection",
+                                                "from": "gathered1",
+                                                "selection": {
+                                                    "type": "ChooseExactly",
+                                                    "count": {
+                                                        "type": "Fixed",
+                                                        "amount": 1
+                                                    }
+                                                },
+                                                "storeSelected": "selected2",
+                                                "prompt": "Choose a card to discard"
                                             }
-                                        },
-                                        "storeSelected": "discarded"
+                                        ]
                                     },
-                                    {
-                                        "type": "MoveCollection",
-                                        "from": "discarded",
-                                        "destination": {
-                                            "type": "ToZone",
-                                            "zone": "Graveyard"
-                                        },
-                                        "moveType": "Discard"
+                                    "collectCollections": {
+                                        "selected2": "collected3"
                                     }
-                                ]
-                            }
+                                },
+                                {
+                                    "type": "MoveCollection",
+                                    "from": "collected3",
+                                    "destination": {
+                                        "type": "ToZone",
+                                        "zone": "Graveyard"
+                                    },
+                                    "moveType": "Discard"
+                                }
+                            ],
+                            "descriptionOverride": "Each opponent discards a card"
                         },
                         {
                             "type": "LoseLife",
@@ -8703,24 +8744,6 @@
                                 "type": "BoundVariable",
                                 "name": "t0"
                             },
-                            "triggeredAbilities": [
-                                {
-                                    "id": "Jaxis, the Troublemaker:1",
-                                    "trigger": {
-                                        "type": "ZoneChangeEvent",
-                                        "from": "Battlefield",
-                                        "to": "Graveyard"
-                                    },
-                                    "effect": {
-                                        "type": "DrawCards",
-                                        "count": {
-                                            "type": "Fixed",
-                                            "amount": 1
-                                        }
-                                    },
-                                    "descriptionOverride": "When this token dies, draw a card."
-                                }
-                            ],
                             "sacrificeAtStep": "END"
                         },
                         {
@@ -8730,10 +8753,36 @@
                                 "collection": "createdTokens"
                             },
                             "body": {
-                                "type": "GrantKeyword",
-                                "keyword": "HASTE",
-                                "target": "IterationEntity",
-                                "duration": "Permanent"
+                                "type": "Composite",
+                                "effects": [
+                                    {
+                                        "type": "GrantKeyword",
+                                        "keyword": "HASTE",
+                                        "target": "IterationEntity",
+                                        "duration": "Permanent"
+                                    },
+                                    {
+                                        "type": "GrantTriggeredAbility",
+                                        "ability": {
+                                            "id": "Jaxis, the Troublemaker:1",
+                                            "trigger": {
+                                                "type": "ZoneChangeEvent",
+                                                "from": "Battlefield",
+                                                "to": "Graveyard"
+                                            },
+                                            "effect": {
+                                                "type": "DrawCards",
+                                                "count": {
+                                                    "type": "Fixed",
+                                                    "amount": 1
+                                                }
+                                            },
+                                            "descriptionOverride": "When this token dies, draw a card."
+                                        },
+                                        "target": "IterationEntity",
+                                        "duration": "Permanent"
+                                    }
+                                ]
                             }
                         }
                     ]
@@ -9302,10 +9351,32 @@
                     "type": "ForEach",
                     "space": "IterationSpace.Targets",
                     "body": {
-                        "type": "ExileUntilLeaves",
-                        "target": {
-                            "type": "ContextTarget",
-                            "index": 0
+                        "type": "Gated",
+                        "gate": {
+                            "type": "Gate.WhenCondition",
+                            "condition": {
+                                "type": "EntityMatches",
+                                "entity": {
+                                    "type": "ContextTarget",
+                                    "index": 0
+                                },
+                                "filter": "own:you"
+                            }
+                        },
+                        "then": {
+                            "type": "ExileUntilLeaves",
+                            "target": {
+                                "type": "ContextTarget",
+                                "index": 0
+                            }
+                        },
+                        "otherwise": {
+                            "type": "MoveUntilSourceLeaves",
+                            "target": {
+                                "type": "ContextTarget",
+                                "index": 0
+                            },
+                            "destination": "Exile"
                         }
                     }
                 },
@@ -11093,11 +11164,12 @@
                             "storeAs": "gathered0"
                         },
                         {
-                            "type": "ExileUntilLeaves",
+                            "type": "MoveUntilSourceLeaves",
                             "target": {
                                 "type": "BoundVariable",
                                 "name": "t0"
-                            }
+                            },
+                            "destination": "Exile"
                         },
                         {
                             "type": "GatherCards",
@@ -11150,11 +11222,12 @@
                             "storeAs": "gathered0"
                         },
                         {
-                            "type": "ExileUntilLeaves",
+                            "type": "MoveUntilSourceLeaves",
                             "target": {
                                 "type": "BoundVariable",
                                 "name": "t1"
-                            }
+                            },
+                            "destination": "Exile"
                         },
                         {
                             "type": "GatherCards",
@@ -11193,32 +11266,6 @@
                         "excludeSelf": true
                     },
                     "id": "t1"
-                }
-            },
-            {
-                "id": "Mysterious Limousine:3",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -15173,7 +15220,10 @@
                         ]
                     }
                 },
-                "interveningIf": "WasCast",
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                },
                 "descriptionOverride": "When Rocco enters, if you cast it, you may search your library for a creature card with mana value X or less, put it onto the battlefield, then shuffle."
             }
         ]
@@ -16123,7 +16173,10 @@
                                 "type": "StartingLifeTotal",
                                 "player": "You"
                             },
-                            "right": "YourLifeTotal"
+                            "right": {
+                                "type": "LifeTotal",
+                                "player": "You"
+                            }
                         }
                     }
                 }
@@ -17332,7 +17385,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "artifact"
+                        "group": {
+                            "baseFilter": "artifact"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -18789,7 +18844,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature",
+                                "group": {
+                                    "baseFilter": "creature"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -19619,7 +19676,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Hand"
                                     },

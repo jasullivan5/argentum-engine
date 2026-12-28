@@ -1,15 +1,21 @@
 package com.wingedsheep.engine.legalactions.enumerators
 
+import com.wingedsheep.engine.handlers.actions.ability.hasTapCost
+import com.wingedsheep.engine.state.components.battlefield.GainedEnchantRestrictionComponent
+import com.wingedsheep.sdk.scripting.ActivatedAbility
+import com.wingedsheep.engine.mechanics.layers.ProjectedState
+import com.wingedsheep.engine.state.ComponentContainer
+import com.wingedsheep.engine.mechanics.cost.VariablePermanentsCost
 import com.wingedsheep.engine.handlers.actions.ability.tapXExcludedSource
 import com.wingedsheep.engine.mechanics.cost.SacrificeCostAssignment
 import com.wingedsheep.engine.handlers.actions.ability.extractVariablePermanentsCost
 import com.wingedsheep.engine.handlers.actions.ability.extractDiscardXCost
 import com.wingedsheep.engine.handlers.actions.ability.targetsFollowCostChoice
+import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.state.LifePaymentPurpose
 
 import com.wingedsheep.engine.handlers.effects.AnnouncedDivision
 import com.wingedsheep.engine.handlers.effects.combat.eligibleLeavingAmountSources
-import com.wingedsheep.engine.mechanics.cost.SharedCreatureTypeTapCost
 import com.wingedsheep.engine.mechanics.cost.SameNameDiscardCost
 import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.handlers.costs.CostAtomAmounts
@@ -23,16 +29,17 @@ import com.wingedsheep.engine.mechanics.mana.TapForGeneric
 import com.wingedsheep.engine.legalactions.*
 import com.wingedsheep.engine.mechanics.cost.CostPaymentService
 import com.wingedsheep.engine.legalactions.utils.AbilityCostReduction
+import com.wingedsheep.engine.legalactions.utils.CostEnumerationUtils
 import com.wingedsheep.engine.legality.LegalityKernel
+import com.wingedsheep.engine.legalactions.utils.StaticGrantedAbility
 import com.wingedsheep.engine.legalactions.utils.TargetEnumerationUtils
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.*
+import com.wingedsheep.engine.handlers.actions.ability.revealsChosenOpponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.EmblemOwnedActivatedAbilityComponent
 import com.wingedsheep.engine.state.components.identity.emblemsWithOwnedActivatedAbilities
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
-import com.wingedsheep.engine.state.components.identity.TextChanges
-import com.wingedsheep.engine.state.components.identity.TextReplacementComponent
 import com.wingedsheep.engine.state.components.stack.ChosenTarget
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Zone
@@ -58,6 +65,9 @@ import com.wingedsheep.sdk.scripting.effects.*
 class ActivatedAbilityEnumerator(
     private val predicateEvaluator: PredicateEvaluator
 ) : ActionEnumerator {
+
+    private val standardPayment = booleanArrayOf(false)
+    private val optionalPayments = booleanArrayOf(false, true)
 
     override fun enumerate(context: EnumerationContext): List<LegalAction> {
         val result = mutableListOf<LegalAction>()
@@ -97,10 +107,10 @@ class ActivatedAbilityEnumerator(
             // abilities by kind (The Immortal Sun forbids only loyalty abilities, Overwhelming
             // Splendor all but them), so both are asked once per kind, below.
             val nonLoyaltyPrevented =
-                context.castPermissionUtils.isActivationPrevented(state, entityId) ||
+                context.castPermissionUtils.isActivationPrevented(state, entityId, playerId) ||
                     context.castPermissionUtils.isActivationPreventedForPlayer(state, entityId, playerId)
             val loyaltyPrevented by lazy {
-                context.castPermissionUtils.isActivationPrevented(state, entityId, abilityIsLoyaltyAbility = true) ||
+                context.castPermissionUtils.isActivationPrevented(state, entityId, playerId, abilityIsLoyaltyAbility = true) ||
                     context.castPermissionUtils.isActivationPreventedForPlayer(
                         state, entityId, playerId, abilityIsLoyaltyAbility = true
                     )
@@ -117,8 +127,8 @@ class ActivatedAbilityEnumerator(
             val cardDef = context.cardRegistry.getCard(cardComponent.cardDefinitionId)
             // Include granted activated abilities alongside the card's own abilities (both temporary and static)
             val grantedAbilities = state.grantedActivatedAbilities
-                .filter { it.entityId == entityId }
-                .map { it.ability }
+                .filter { it.entityId == entityId && !GrantDurationGate.activatedGrantLost(projected, it) }
+                .map { it.abilityIn(state) }
             val staticGrants = context.castPermissionUtils.getStaticGrantedAbilitiesWithGranter(entityId, state)
             val staticAbilities = staticGrants.map { it.ability }
             val emblemAbilities =
@@ -126,6 +136,7 @@ class ActivatedAbilityEnumerator(
             // Which permanent granted each statically-granted ability, so a cost that names the
             // granter (AbilityCost.TapGrantingPermanent) can be gated on *its* state, not the host's.
             val granterByAbilityId = staticGrants.associate { it.ability.id to it.granterId }
+            val granterLabels = granterLabels(state, staticGrants)
             val emblemOwnAbilities = container.get<EmblemOwnedActivatedAbilityComponent>()?.abilities.orEmpty()
             val allAbilities = grantedAbilities + staticAbilities + emblemAbilities + emblemOwnAbilities
 
@@ -139,7 +150,10 @@ class ActivatedAbilityEnumerator(
 
             // If entity lost all abilities — or is face down — suppress its own non-mana abilities
             val ownNonManaAbilities = if (isFaceDown || projected.hasLostAllAbilities(entityId)) emptyList()
-            else com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(cardComponent, cardDef, classLevel).filter { !it.isManaAbility && it.activateFromZone == Zone.BATTLEFIELD }
+            else com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(state, entityId, cardComponent, cardDef, classLevel).filter {
+                !it.isManaAbility && it.activateFromZone == Zone.BATTLEFIELD &&
+                    it.id != container.get<GainedEnchantRestrictionComponent>()?.lostAbility
+            }
 
             // Generate level-up abilities for Class enchantments
             val levelUpAbilities = if (cardDef != null && classLevelComponent != null && !isFaceDown && !projected.hasLostAllAbilities(entityId)) {
@@ -148,10 +162,16 @@ class ActivatedAbilityEnumerator(
 
             val nonManaAbilities = ownNonManaAbilities + levelUpAbilities + allAbilities.filter { !it.isManaAbility && it.activateFromZone == Zone.BATTLEFIELD }
 
-            // Apply text-changing effects to ability costs and targets
-            val textReplacement = TextChanges.merge(context.globalTextChanges, container.get<TextReplacementComponent>())
-
-            for (ability in nonManaAbilities) {
+            // "Activated abilities with {T} in their costs can't be activated" (Katabatic Winds). A
+            // loyalty ability's cost is its loyalty symbol, so the ordinary kind is the only one to ask.
+            val tapAbilitiesPrevented by lazy(LazyThreadSafetyMode.NONE) {
+                context.castPermissionUtils.isActivationPrevented(state, entityId, playerId, hasTapSymbol = true)
+            }
+            for (ability in nonManaAbilities) for (payPrintedCost in
+                if (context.castPermissionUtils.mayPayZeroForFirst(state, playerId, ability.onceOnlyKind))
+                    optionalPayments else standardPayment
+            ) {
+                if (ability.cost.hasTapCost() && tapAbilitiesPrevented) continue
                 if (if (ability.isPlaneswalkerAbility) loyaltyPrevented else nonLoyaltyPrevented) continue
                 // Sorcery-speed abilities: skip during non-main phases / opponent's turn.
                 // Equip abilities are exempt while the controller has an active instant-speed-equip
@@ -190,12 +210,6 @@ class ActivatedAbilityEnumerator(
                     }
                 }
 
-                // Apply text replacement to cost filters (e.g., "Sacrifice a Goblin" -> "Sacrifice a Bird")
-                val rawCost = if (textReplacement != null) {
-                    ability.cost.applyTextReplacement(textReplacement)
-                } else {
-                    ability.cost
-                }
                 // Resolve a *defined* {X} (CR 107.3c — Soul Foundry's "X is the mana value of that
                 // card") first, so the ability is offered at the price the player will actually pay
                 // and never flagged as an X-picker cost. Then apply ability-specific generic cost
@@ -209,7 +223,7 @@ class ActivatedAbilityEnumerator(
                     context.castPermissionUtils.lowerReferencedManaCost(
                         state, entityId,
                         // Carth the Lion's [+1] surcharge, as the totaller applies it.
-                        context.castPermissionUtils.applyLoyaltyCostSurcharge(state, rawCost, playerId, xValue = null)
+                        context.castPermissionUtils.applyLoyaltyCostSurcharge(state, ability.cost, playerId, xValue = null)
                     ),
                     ability, state, entityId, playerId
                 )
@@ -226,6 +240,7 @@ class ActivatedAbilityEnumerator(
                                 chosenTargetIds = if (ability.targetRequirements.isEmpty()) emptyList() else null,
                                 abilityKeyword = ability.keyword,
                                 isLoyaltyAbility = ability.isPlaneswalkerAbility,
+                                payPrintedCost = payPrintedCost,
                             ),
                             ability, state, playerId, abilitySourceId = entityId
                         ),
@@ -243,17 +258,14 @@ class ActivatedAbilityEnumerator(
                 // prefix from [effectiveCost] so the menu reflects what the player will actually pay.
                 // Cards with an explicit descriptionOverride keep it (we can't safely splice a cost
                 // into custom text).
-                val displayDescription = AbilityCostReduction.describe(ability, effectiveCost, rawCost)
-                val abilityInertReason = inertReason(
-                    context,
-                    if (textReplacement != null) ability.effect.applyTextReplacement(textReplacement) else ability.effect,
-                    entityId
-                )
+                val displayDescription = AbilityCostReduction.describe(ability, effectiveCost, ability.cost) +
+                    granterLabels[ability.id].orEmpty()
+                val abilityInertReason = inertReason(context, ability.effect, entityId)
 
                 // Ability payment context — lets the solver consider restricted mana that's
                 // only spendable on this kind of activation (e.g., Steelswarm Operator's mana
                 // restricted to abilities of artifact sources).
-                val abilityContext = com.wingedsheep.engine.mechanics.mana.buildAbilityPaymentContext(cardComponent, projected, entityId, ability)
+                val abilityContext = com.wingedsheep.engine.mechanics.mana.buildAbilityPaymentContext(cardComponent, projected, entityId, ability, playerId)
 
                 // "Reveal the creature type you chose" is payable only by the player who made the
                 // secret note (A Killer Among Us's ruling: a player who gains control of it "will
@@ -261,727 +273,43 @@ class ActivatedAbilityEnumerator(
                 // — no amount of mana or board state makes it payable for anyone else — so the
                 // ability is dropped outright rather than offered greyed out. Checked here, once,
                 // because the cost reaches the `when` below as either a bare atom or a composite.
+                if (effectiveCost.revealsChosenOpponent() &&
+                    container.get<NotedOpponentComponent>()?.canReveal(playerId) != true
+                ) continue
                 if (costRevealsNotedCreatureType(effectiveCost) &&
                     container.get<NotedCreatureTypesComponent>()
                         ?.let { it.secretTo == playerId && it.types.isNotEmpty() } != true
                 ) continue
 
                 // Check cost requirements and gather sacrifice/tap/bounce targets if needed
-                var sacrificeTargets: List<EntityId>? = null
-                var sacrificeCost: CostAtom.Sacrifice? = null
-                var tapTargets: List<EntityId>? = null
-                var tapCost: CostAtom.TapPermanents? = null
-                var bounceTargets: List<EntityId>? = null
-                var bounceCost: CostAtom.ReturnToHand? = null
-                var hasForageCost = false
-                var forageGraveyardCards: List<EntityId> = emptyList()
-                var forageFoodTargets: List<EntityId> = emptyList()
-                var blightCost: AbilityCost.Blight? = null
-                var blightCreatures: List<EntityId> = emptyList()
-                var discardCost: CostAtom.Discard? = null
-                var discardTargets: List<EntityId>? = null
-                var craftCost: AbilityCost.Craft? = null
-                var craftMaterials: List<EntityId> = emptyList()
-                var exileCost: CostAtom.ExileFrom? = null
-                var exileTargets: List<EntityId>? = null
-                var prebuiltCostInfo: AdditionalCostData? = null
-                var costAffordable = true
-
-                if (!com.wingedsheep.engine.mechanics.cost.PlayerCounterPayment.canAffordAbility(state, playerId, effectiveCost)) continue
-
-                // Several sacrifice atoms in one cost ("Sacrifice a Swamp and a Forest") need one
-                // disjoint assignment — a lone Swamp Forest dual pays one atom, not both. Each
-                // atom's own count check below can't see that, so gate the whole cost here.
-                val jointSacrifice = SacrificeCostAssignment.isJoint(effectiveCost)
-                if (jointSacrifice && !SacrificeCostAssignment.hasDisjointAssignment(
-                        SacrificeCostAssignment.groups(state, effectiveCost, playerId, entityId, context.predicateEvaluator)
-                    )
-                ) continue
-
-                when (effectiveCost) {
-                    is AbilityCost.Tap -> {
-                        if (container.has<TappedComponent>()) continue
-                        if (projected.isCreature(entityId) &&
-                            SummoningSicknessRules.blocksTapOrUntapCost(entityId, container, projected)
-                        ) continue
-                    }
-                    // The untap symbol, CR 302.6's other half. Mirrors the `{T}` branch with the
-                    // tapped-check inverted — `{Q}` needs a *tapped* permanent to untap — so the
-                    // enumerator and `ActivateAbilityHandler`'s authoritative re-check agree.
-                    is AbilityCost.Untap -> {
-                        if (!container.has<TappedComponent>()) continue
-                        if (projected.isCreature(entityId) &&
-                            SummoningSicknessRules.blocksTapOrUntapCost(entityId, container, projected)
-                        ) continue
-                    }
-                    is AbilityCost.TapAttachedCreature -> {
-                        val attachedId = container.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId
-                        if (attachedId == null) continue
-                        val attachedEntity = state.getEntity(attachedId) ?: continue
-                        if (attachedEntity.has<TappedComponent>()) continue
-                        if (projected.isCreature(attachedId) &&
-                            SummoningSicknessRules.blocksTapOrUntapCost(attachedId, attachedEntity, projected)
-                        ) continue
-                    }
-                    // "Tap <the granting Equipment>" — an already-tapped (or departed) granter makes
-                    // the whole granted ability unactivatable (Fishing Pole).
-                    is AbilityCost.TapGrantingPermanent -> {
-                        if (!granterIsUntapped(state, granterByAbilityId[ability.id])) continue
-                    }
-                    // "Sacrifice <the granting permanent>" — unpayable while no cost may sacrifice it.
-                    is AbilityCost.SacrificeGrantingPermanent -> {
-                        if (!granterIsSacrificeable(state, granterByAbilityId[ability.id])) continue
-                    }
-                    // "Remove all aim counters from Hankyu" names the granter just as "Tap Fishing
-                    // Pole" does; it must still be there, though with no counters it pays nothing.
-                    is AbilityCost.RemoveAllCounters -> {
-                        if (effectiveCost.fromGrantingPermanent &&
-                            granterByAbilityId[ability.id]?.let { it in state.getBattlefield() } != true
-                        ) continue
-                    }
-                    is AbilityCost.Atom -> when (val atom = effectiveCost.atom) {
-                        is CostAtom.Mana -> {
-                            if (!context.manaSolver.canPay(state, playerId, atom.cost, precomputedSources = context.availableManaSources, spellContext = abilityContext)) {
-                                // If the ability has convoke or waterbend, check if the tap-to-pay
-                                // helpers close the affordability gap.
-                                val affordableViaConvoke = ability.hasConvoke &&
-                                    context.costUtils.canAffordWithConvoke(
-                                        state, playerId, atom.cost,
-                                        context.costUtils.findConvokeCreatures(state, playerId),
-                                        precomputedSources = context.availableManaSources,
-                                        spellContext = abilityContext
-                                    )
-                                val affordableViaWaterbend = ability.hasWaterbend &&
-                                    context.costUtils.canAffordWithTapForGeneric(
-                                        state, playerId, atom.cost,
-                                        context.costUtils.findTapForGenericPermanents(state, playerId, TapForGeneric.WATERBEND),
-                                        precomputedSources = context.availableManaSources,
-                                        spellContext = abilityContext
-                                    )
-                                if (!affordableViaConvoke && !affordableViaWaterbend) {
-                                    costAffordable = false
-                                }
-                            }
-                        }
-                        is CostAtom.Sacrifice -> {
-                            sacrificeCost = atom
-                            sacrificeTargets = context.costUtils.findAbilitySacrificeTargets(
-                                state, playerId, atom.filter, if (atom.excludeSelf) entityId else null, sourceId = entityId
-                            )
-                            if (sacrificeTargets.size < atom.count) continue
-                        }
-                        is CostAtom.VariablePermanents -> {
-                            // "Exile one or more other [filter] you control …" (Fabrication Foundry).
-                            // Affordable when at least minCount eligible permanents exist; the player
-                            // picks which during activation (the handler pauses). Same candidate pool
-                            // as a sacrifice cost.
-                            val eligible = context.costUtils.findVariablePermanentCostTargets(
-                                state, playerId, atom, if (atom.excludeSelf) entityId else null, sourceId = entityId
-                            )
-                            if (eligible.size < atom.minCount) continue
-                        }
-                        is CostAtom.ReturnToHand -> {
-                            bounceCost = atom
-                            bounceTargets = context.costUtils.findAbilityBounceTargets(state, playerId, atom.filter, atom.youControl)
-                            if (bounceTargets.size < atom.count) continue
-                        }
-                        is CostAtom.TapPermanents -> {
-                            tapCost = atom
-                            tapTargets = SharedCreatureTypeTapCost.eligible(
-                                state, atom,
-                                context.costUtils.findTapCostTargets(
-                                    state, playerId, atom,
-                                    if (atom.excludeSelf) entityId else null
-                                )
-                            )
-                            if (tapTargets.size < atom.count) continue
-                        }
-                        // CR 118.3 — unpayable with too few matching cards in hand. The choice of
-                        // card is raised by ActivateAbilityHandler as a pause, so nothing to surface.
-                        is CostAtom.PutFromHandOnTopOfLibrary -> {
-                            if (context.costUtils.findDiscardTargets(state, playerId, atom.filter).size < atom.count) continue
-                        }
-                        is CostAtom.Discard -> {
-                            val targets = SameNameDiscardCost.eligible(
-                                state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter)
-                            )
-                            if (targets.size < atom.count) continue
-                            // Random discard is paid automatically at cost time — no player selection.
-                            if (!atom.random) {
-                                discardCost = atom
-                                discardTargets = targets
-                            }
-                        }
-                        is CostAtom.ExileFrom -> {
-                            val targets = context.costUtils.findExileTargets(
-                                state, playerId, atom.filter, atom.zone,
-                                atom.anyPlayersZone, atom.singleZone, atom.count,
-                                excludeSelfId = if (atom.excludeSelf) entityId else null
-                            )
-                            if (targets.size < atom.count) continue
-                            if (atom.distinctNames &&
-                                CostPaymentService.distinctNameCount(state, targets) < atom.count
-                            ) continue
-                            exileCost = atom
-                            exileTargets = targets
-                        }
-                        // CR 701.59b — the ability isn't activatable unless the graveyard's total
-                        // mana value reaches N, so an unreachable threshold drops the action
-                        // entirely rather than surfacing an unpayable one.
-                        is CostAtom.CollectEvidence -> {
-                            prebuiltCostInfo = com.wingedsheep.engine.handlers.costs
-                                .CollectEvidenceResolver.costInfo(
-                                    state, playerId,
-                                    com.wingedsheep.engine.handlers.costs.CostAtomAmounts
-                                        .evaluate(state, atom.amount),
-                                    predicateEvaluator = context.predicateEvaluator,
-                                )
-                                ?: continue
-                        }
-                        // Same fail-closed shape as collect evidence over a filtered pool: when the
-                        // matching graveyard cards can't reach the floor the action is dropped
-                        // entirely rather than offered and rejected at payment.
-                        is CostAtom.ExileFromGraveyardForTotal -> {
-                            prebuiltCostInfo = com.wingedsheep.engine.handlers.costs
-                                .GraveyardTotalExileResolver.costInfo(state, playerId, atom, excludeCardId = entityId.takeIf { atom.excludeSelf }, predicateEvaluator = context.predicateEvaluator)
-                                ?: continue
-                        }
-                        // Pay life gates on payability (CR 119.4 / 119.8, and a cost-scoped
-                        // prohibition such as Karn's Sylex) but takes no selection.
-                        is CostAtom.PayLife -> {
-                            if (!com.wingedsheep.engine.handlers.costs.CostAtomAmounts.canPayLife(state, playerId, com.wingedsheep.engine.handlers.costs.CostAtomAmounts.life(state, atom, playerId, predicateEvaluator, entityId), LifePaymentPurpose.ACTIVATE_ABILITY)) continue
-                        }
-                        // Putting counters on the source costs nothing the player must have — only
-                        // a source that can't have counters put on it (Solemnity) can't pay it
-                        // (CR 614.17b).
-                        is CostAtom.PutCountersOnSelf -> {
-                            if (!state.projectedState.canReceiveCounters(entityId, atom.counterType)) continue
-                        }
-                        // Reveal carries no enumeration-time gate here (validated at payment time).
-                        is CostAtom.RevealFromHand,
-                        // PayCost-only (Tourach's Chant); no activated ability pays it, so there is
-                        // nothing to enumerate.
-                        is CostAtom.PutCountersOnPermanent,
-                        // Always payable and takes no selection: every card goes, and an empty hand
-                        // discards nothing (CR 118.3). Never gates enumeration.
-                        is CostAtom.DiscardHand -> {}
-                        // Same for sacrificing every matching permanent: controlling none of them
-                        // sacrifices nothing.
-                        is CostAtom.SacrificeAll -> {
-                            // ...unless one of them is a permanent no cost may sacrifice.
-                            if (!context.costUtils.canPaySacrificeAll(state, playerId, atom, entityId)) continue
-                        }
-                        // Gated above, before this `when` — only the chooser is offered the
-                        // ability at all — and it takes no enumeration-time selection.
-                        is CostAtom.RevealNotedCreatureType -> {}
-                        // "Unattach this Equipment" (Sunforger). No selection — the source detaches
-                        // from whatever it is on — but a *real* affordability gate: the ability is
-                        // not offered while the Equipment is unattached (its own 2020-08-07 ruling).
-                        // The granter-scoped form (Toralf's Hammer) gates on the granting
-                        // Equipment instead of the host that has the ability.
-                        is CostAtom.Unattach -> {
-                            if (!unattachSubjectIsAttached(state, atom, entityId, granterByAbilityId[ability.id])) continue
-                        }
-                        // CR 701.17b — a mill cost is unpayable when the library holds fewer cards.
-                        // No selection: the milled cards are the top of the library.
-                        is CostAtom.Mill -> {
-                            if (state.getZone(ZoneKey(playerId, Zone.LIBRARY)).size < atom.count) continue
-                        }
-                        // CR 118.3 — likewise for exiling the top N: a library too shallow to pay
-                        // makes the ability unactivatable, it does not exile what's left.
-                        is CostAtom.ExileTopOfLibrary -> {
-                            if (state.getZone(ZoneKey(playerId, Zone.LIBRARY)).size < atom.count) continue
-                        }
-                        is CostAtom.PayPlayerCounters -> {
-                            val needed = CostAtomAmounts.evaluate(state, atom.amount)
-                            if (PlayerCounterPayment.available(
-                                    state, playerId, atom.counterType) < needed) continue
-                        }
-                        is CostAtom.RemoveCounters -> {
-                            val needed = when (val count = atom.count) {
-                                is com.wingedsheep.sdk.scripting.values.DynamicAmount.Fixed -> count.amount
-                                else -> 0
-                            }
-                            if (atom.self) {
-                                val counters = container.get<CountersComponent>()
-                                val type = atom.counterType?.let { it }
-                                val available = if (type != null) counters?.getCount(type) ?: 0
-                                else counters?.counters?.values?.sum() ?: 0
-                                if (needed > 0 && available < needed) continue
-                            } else if (needed > 0) {
-                                val available = context.costUtils.buildRemoveCountersPermanents(
-                                    state, playerId, atom.filter, atom.counterType, entityId
-                                ).sumOf { it.availableCounters }
-                                if (available < needed) continue
-                            }
-                        }
-                    }
-                    is AbilityCost.SacrificeChosenCreatureType -> {
-                        val chosenType = container.chosenCreatureType()
-                        if (chosenType == null) continue
-                        val dynamicFilter = GameObjectFilter.Creature.withSubtype(chosenType)
-                        sacrificeCost = CostAtom.Sacrifice(dynamicFilter)
-                        sacrificeTargets = context.costUtils.findAbilitySacrificeTargets(state, playerId, dynamicFilter, sourceId = entityId)
-                        if (sacrificeTargets.isEmpty()) continue
-                    }
-                    is AbilityCost.SacrificeSelf -> {
-                        // Source must be on battlefield (always true when iterating battlefield)
-                        if (!com.wingedsheep.engine.mechanics.cost.SacrificeCostLegality.canSacrificeForCost(state, entityId)) continue
-                        sacrificeTargets = listOf(entityId)
-                    }
-                    is AbilityCost.Blight -> {
-                        blightCost = effectiveCost
-                        blightCreatures = projected.getBattlefieldControlledBy(playerId)
-                            .filter { projected.isCreature(it) && projected.canReceiveCounters(it, CounterType.MINUS_ONE_MINUS_ONE) }
-                        if (blightCreatures.isEmpty()) continue
-                    }
-                    is AbilityCost.ExileXFromGraveyard -> {
-                        // A bare exile-X cost whose X can't be 0 needs that many matching cards.
-                        if (ability.minimumXValue > 0 && context.costUtils.exileXCandidateCount(
-                                state, playerId, effectiveCost, entityId
-                            ) < ability.minimumXValue
-                        ) continue
-                    }
-                    is AbilityCost.DiscardLastDrawnThisTurn -> {
-                        // No player choice — engine picks the tracked entity at payment. Gate the
-                        // ability if the controller hasn't drawn a card this turn or the tracked
-                        // card has since left their hand (Jandor's Ring's "if you do not have the
-                        // card still in your hand, you can't pay the cost" ruling).
-                        val tracked = state.lastCardDrawnThisTurnByPlayer[playerId] ?: continue
-                        if (tracked !in state.getZone(ZoneKey(playerId, Zone.HAND))) continue
-                    }
-                    is AbilityCost.Composite -> {
-                        val compositeCost = effectiveCost
-                        var costCanBePaid = true
-                        // If composite cost includes Tap, exclude the source from mana solving
-                        val hasTapCost = compositeCost.costs.any { it is AbilityCost.Tap }
-                        val excludeFromMana = if (hasTapCost) setOf(entityId) else emptySet()
-                        for (subCost in compositeCost.costs) {
-                            when (subCost) {
-                                is AbilityCost.Tap -> {
-                                    if (container.has<TappedComponent>()) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    if (projected.isCreature(entityId) &&
-                                        SummoningSicknessRules.blocksTapOrUntapCost(entityId, container, projected)
-                                    ) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                // `{Q}` as one sub-cost, the mirror of the bare `Untap` branch
-                                // above: CR 302.6 gates the untap symbol exactly as it gates the
-                                // tap symbol, and the permanent must be tapped to untap it. Without
-                                // this the enumerator would offer an activation that
-                                // `ActivateAbilityHandler`'s authoritative re-check then rejects.
-                                is AbilityCost.Untap -> {
-                                    if (!container.has<TappedComponent>()) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    if (projected.isCreature(entityId) &&
-                                        SummoningSicknessRules.blocksTapOrUntapCost(entityId, container, projected)
-                                    ) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                is AbilityCost.Atom -> when (val atom = subCost.atom) {
-                                    is CostAtom.Mana -> {
-                                        if (!context.manaSolver.canPay(state, playerId, atom.cost, excludeSources = excludeFromMana, precomputedSources = context.availableManaSources, spellContext = abilityContext)) {
-                                            // If the ability has convoke or waterbend, check with the tap-to-pay helpers.
-                                            val affordableViaConvoke = ability.hasConvoke &&
-                                                context.costUtils.canAffordWithConvoke(
-                                                    state, playerId, atom.cost,
-                                                    context.costUtils.findConvokeCreatures(state, playerId),
-                                                    precomputedSources = context.availableManaSources,
-                                                    spellContext = abilityContext
-                                                )
-                                            val affordableViaWaterbend = ability.hasWaterbend &&
-                                                context.costUtils.canAffordWithTapForGeneric(
-                                                    state, playerId, atom.cost,
-                                                    context.costUtils.findTapForGenericPermanents(state, playerId, TapForGeneric.WATERBEND),
-                                                    precomputedSources = context.availableManaSources,
-                                                    spellContext = abilityContext
-                                                )
-                                            if (!affordableViaConvoke && !affordableViaWaterbend) {
-                                                costCanBePaid = false
-                                                break
-                                            }
-                                        }
-                                    }
-                                    is CostAtom.Sacrifice -> {
-                                        sacrificeCost = atom
-                                        sacrificeTargets = context.costUtils.findAbilitySacrificeTargets(
-                                            state, playerId, atom.filter, if (atom.excludeSelf) entityId else null, sourceId = entityId
-                                        )
-                                        if (sacrificeTargets.size < atom.count) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    is CostAtom.VariablePermanents -> {
-                                        // "Exile one or more other [filter] you control …" as one leg
-                                        // of a composite cost (Fabrication Foundry's {2}{W}, {T},
-                                        // Exile …). Affordable when at least minCount eligible
-                                        // permanents exist; the player picks which during activation.
-                                        val eligible = context.costUtils.findVariablePermanentCostTargets(
-                                            state, playerId, atom, if (atom.excludeSelf) entityId else null, sourceId = entityId
-                                        )
-                                        if (eligible.size < atom.minCount) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    is CostAtom.TapPermanents -> {
-                                        tapCost = atom
-                                        tapTargets = SharedCreatureTypeTapCost.eligible(
-                                            state, atom,
-                                            context.costUtils.findTapCostTargets(
-                                                state, playerId, atom,
-                                                // Paying {T} taps the source, so it can't also be one
-                                                // of the "untapped" permanents (cohort, Loam Dryad).
-                                                if (atom.excludeSelf || hasTapCost) entityId else null
-                                            )
-                                        )
-                                        if (tapTargets.size < atom.count) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    is CostAtom.ReturnToHand -> {
-                                        bounceCost = atom
-                                        bounceTargets = context.costUtils.findAbilityBounceTargets(state, playerId, atom.filter, atom.youControl)
-                                        if (bounceTargets.size < atom.count) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    // CR 701.59b — see the top-level branch.
-                                    is CostAtom.CollectEvidence -> {
-                                        prebuiltCostInfo = com.wingedsheep.engine.handlers.costs
-                                            .CollectEvidenceResolver
-                                            .costInfo(
-                                                state, playerId,
-                                                com.wingedsheep.engine.handlers.costs
-                                                    .CostAtomAmounts.evaluate(state, atom.amount),
-                                                predicateEvaluator = context.predicateEvaluator,
-                                            )
-                                        if (prebuiltCostInfo == null) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    // See the top-level branch.
-                                    is CostAtom.ExileFromGraveyardForTotal -> {
-                                        prebuiltCostInfo = com.wingedsheep.engine.handlers.costs
-                                            .GraveyardTotalExileResolver
-                                            .costInfo(state, playerId, atom, excludeCardId = entityId.takeIf { atom.excludeSelf }, predicateEvaluator = context.predicateEvaluator)
-                                        if (prebuiltCostInfo == null) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    is CostAtom.ExileFrom -> {
-                                        // Filter the source zone by the cost's GameObjectFilter so the
-                                        // payability check matches what CostHandler will see, and so
-                                        // we can surface the matching cards to the UI via
-                                        // AdditionalCostData.validExileTargets (the picker prompt
-                                        // for Rust Harvester's "Exile an artifact card from your
-                                        // graveyard" cost).
-                                        // The atom's own pool flags have to ride along: Night Soil
-                                        // pays "{1}, Exile two creature cards from a single
-                                        // graveyard" as a *composite* cost, and dropping
-                                        // `anyPlayersZone` here narrowed the picker to the
-                                        // activating player's graveyard — an opponent's cards were
-                                        // legal payment the UI never offered.
-                                        val targets = context.costUtils.findExileTargets(
-                                            state, playerId, atom.filter, atom.zone,
-                                            atom.anyPlayersZone, atom.singleZone, atom.count,
-                                            excludeSelfId = if (atom.excludeSelf) entityId else null
-                                        )
-                                        if (targets.size < atom.count || (atom.distinctNames &&
-                                                CostPaymentService.distinctNameCount(state, targets) < atom.count)
-                                        ) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                        exileCost = atom
-                                        exileTargets = targets
-                                    }
-                                    // See the top-level branch: a hand-size gate, choice via pause.
-                                    is CostAtom.PutFromHandOnTopOfLibrary -> {
-                                        if (context.costUtils.findDiscardTargets(state, playerId, atom.filter).size < atom.count) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    is CostAtom.Discard -> {
-                                        val targets = SameNameDiscardCost.eligible(
-                                            state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter)
-                                        )
-                                        if (targets.size < atom.count) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                        // Random discard is paid automatically at cost time — no player selection.
-                                        if (!atom.random) {
-                                            discardCost = atom
-                                            discardTargets = targets
-                                        }
-                                    }
-                                    // See the top-level branch: life gates on payability.
-                                    is CostAtom.PayLife -> {
-                                        if (!com.wingedsheep.engine.handlers.costs.CostAtomAmounts.canPayLife(state, playerId, com.wingedsheep.engine.handlers.costs.CostAtomAmounts.life(state, atom, playerId, predicateEvaluator, entityId), LifePaymentPurpose.ACTIVATE_ABILITY)) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    // See the top-level branch: a source that can't have counters put on it.
-                                    is CostAtom.PutCountersOnSelf -> {
-                                        if (!state.projectedState.canReceiveCounters(entityId, atom.counterType)) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    // Reveal carries no enumeration-time gate here.
-                                    is CostAtom.RevealFromHand,
-                                    is CostAtom.PutCountersOnPermanent,
-                                    // See the top-level branch: always payable, nothing to select.
-                                    is CostAtom.DiscardHand -> {}
-                                    is CostAtom.SacrificeAll -> {
-                                        if (!context.costUtils.canPaySacrificeAll(state, playerId, atom, entityId)) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    // See the top-level branch: gated before the `when`.
-                                    is CostAtom.RevealNotedCreatureType -> {}
-                                    // See the top-level branch: unpayable while unattached.
-                                    is CostAtom.Unattach -> {
-                                        if (!unattachSubjectIsAttached(state, atom, entityId, granterByAbilityId[ability.id])) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    // CR 701.17b — a mill cost is unpayable when the library holds
-                                    // fewer cards. No selection: the milled cards are the top.
-                                    is CostAtom.Mill -> {
-                                        if (state.getZone(ZoneKey(playerId, Zone.LIBRARY)).size < atom.count) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    // CR 118.3 — same gate for exiling the top N.
-                                    is CostAtom.ExileTopOfLibrary -> {
-                                        if (state.getZone(ZoneKey(playerId, Zone.LIBRARY)).size < atom.count) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    is CostAtom.PayPlayerCounters -> {
-                                        val needed = CostAtomAmounts.evaluate(state, atom.amount)
-                                        if (PlayerCounterPayment.available(
-                                                state, playerId, atom.counterType) < needed) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                    is CostAtom.RemoveCounters -> {
-                                        val needed = when (val count = atom.count) {
-                                            is com.wingedsheep.sdk.scripting.values.DynamicAmount.Fixed -> count.amount
-                                            else -> 0
-                                        }
-                                        val available = if (atom.self) {
-                                            val counters = container.get<CountersComponent>()
-                                            val type = atom.counterType?.let { it }
-                                            if (type != null) counters?.getCount(type) ?: 0
-                                            else counters?.counters?.values?.sum() ?: 0
-                                        } else {
-                                            context.costUtils.buildRemoveCountersPermanents(
-                                                state, playerId, atom.filter, atom.counterType, entityId
-                                            ).sumOf { it.availableCounters }
-                                        }
-                                        if (needed > 0 && available < needed) {
-                                            costCanBePaid = false
-                                            break
-                                        }
-                                    }
-                                }
-                                is AbilityCost.SacrificeChosenCreatureType -> {
-                                    val chosenType = container.chosenCreatureType()
-                                    if (chosenType == null) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    val dynamicFilter = GameObjectFilter.Creature.withSubtype(chosenType)
-                                    sacrificeCost = CostAtom.Sacrifice(dynamicFilter)
-                                    sacrificeTargets = context.costUtils.findAbilitySacrificeTargets(state, playerId, dynamicFilter, sourceId = entityId)
-                                    if (sacrificeTargets.isEmpty()) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                is AbilityCost.SacrificeSelf -> {
-                                    // Source must be on battlefield (always true when iterating battlefield)
-                                    if (!com.wingedsheep.engine.mechanics.cost.SacrificeCostLegality.canSacrificeForCost(state, entityId)) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    sacrificeTargets = listOf(entityId)
-                                }
-                                is AbilityCost.TapAttachedCreature -> {
-                                    val attachedId = container.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId
-                                    if (attachedId == null) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    val attachedEntity = state.getEntity(attachedId)
-                                    if (attachedEntity == null || attachedEntity.has<TappedComponent>()) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    if (projected.isCreature(attachedId) &&
-                                        SummoningSicknessRules.blocksTapOrUntapCost(attachedId, attachedEntity, projected)
-                                    ) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                // "Tap <the granting Equipment>" as one sub-cost of a composite —
-                                // "{1}, {T}, Tap Fishing Pole:".
-                                is AbilityCost.TapGrantingPermanent -> {
-                                    if (!granterIsUntapped(state, granterByAbilityId[ability.id])) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                is AbilityCost.SacrificeGrantingPermanent -> {
-                                    if (!granterIsSacrificeable(state, granterByAbilityId[ability.id])) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                // "{T}, Remove all aim counters from Hankyu:" — the granter must
-                                // still be on the battlefield to have its counters removed.
-                                is AbilityCost.RemoveAllCounters -> {
-                                    if (subCost.fromGrantingPermanent &&
-                                        granterByAbilityId[ability.id]?.let { it in state.getBattlefield() } != true
-                                    ) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                is AbilityCost.Forage -> {
-                                    // Forage: can exile 3 from graveyard OR sacrifice a Food
-                                    val graveyardZone = ZoneKey(playerId, Zone.GRAVEYARD)
-                                    val graveyardCards = state.getZone(graveyardZone)
-                                    val projected = state.projectedState
-                                    val foods = state.getBattlefield().filter { permId ->
-                                        state.getEntity(permId) ?: return@filter false
-                                        projected.getController(permId) == playerId &&
-                                            projected.hasSubtype(permId, com.wingedsheep.sdk.core.Subtype.FOOD.value)
-                                    }
-                                    if (graveyardCards.size < 3 && foods.isEmpty()) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    hasForageCost = true
-                                    forageGraveyardCards = graveyardCards
-                                    forageFoodTargets = foods
-                                }
-                                is AbilityCost.Blight -> {
-                                    blightCost = subCost
-                                    blightCreatures = projected.getBattlefieldControlledBy(playerId)
-                                        .filter { projected.isCreature(it) && projected.canReceiveCounters(it, CounterType.MINUS_ONE_MINUS_ONE) }
-                                    if (blightCreatures.isEmpty()) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                is AbilityCost.DiscardLastDrawnThisTurn -> {
-                                    val tracked = state.lastCardDrawnThisTurnByPlayer[playerId]
-                                    if (tracked == null || tracked !in state.getZone(ZoneKey(playerId, Zone.HAND))) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                is AbilityCost.ExileXFromGraveyard -> {
-                                    // The upper bound is the maxAffordableX cap below. An ability
-                                    // whose X can't be 0 ("Exile one or more creature cards from
-                                    // your graveyard", Corpseweft) also needs that many to exist.
-                                    if (ability.minimumXValue > 0 && context.costUtils.exileXCandidateCount(
-                                            state, playerId, subCost, entityId
-                                        ) < ability.minimumXValue
-                                    ) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                }
-                                is AbilityCost.TapXPermanents -> {
-                                    // TapXPermanents: validated via maxAffordableX cap below
-                                    // Also provide tap targets for the UI
-                                    tapTargets = context.costUtils.findAbilityTapTargets(
-                                        state, playerId, subCost.filter,
-                                        excludeEntityId = ability.cost.tapXExcludedSource(entityId), sourceId = entityId
-                                    )
-                                }
-                                is AbilityCost.Craft -> {
-                                    // Combined BF+GY material pool (CR 702.167a-b). Records the cost
-                                    // and full candidate list so the UI can render BF + GY side-by-side.
-                                    val battlefieldMaterials = projected.getBattlefieldControlledBy(playerId)
-                                        .filter { it != entityId }
-                                        .filter { context.predicateEvaluator.matches(state, projected, it, subCost.filter, com.wingedsheep.engine.handlers.PredicateContext(controllerId = playerId)) }
-                                    val graveyardMaterials = state.getZone(ZoneKey(playerId, Zone.GRAVEYARD))
-                                        .filter { context.predicateEvaluator.matches(state, state.projectedState, it, subCost.filter, com.wingedsheep.engine.handlers.PredicateContext(controllerId = playerId)) }
-                                    val allMaterials = battlefieldMaterials + graveyardMaterials
-                                    if (allMaterials.size < subCost.minCount) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    // Heterogeneous per-slot craft (Throne of the Grim Captain): only
-                                    // offer the ability when the candidate pool can actually cover every
-                                    // slot (four Vampires don't satisfy Dinosaur/Merfolk/Pirate/Vampire).
-                                    if (subCost.slots.isNotEmpty() &&
-                                        !com.wingedsheep.engine.handlers.costs.CraftSlotMatching.canSatisfyAllSlots(
-                                            subCost.slots, allMaterials
-                                        ) { materialId, slotFilter ->
-                                            context.predicateEvaluator.matches(
-                                                state, projected, materialId, slotFilter,
-                                                com.wingedsheep.engine.handlers.PredicateContext(controllerId = playerId)
-                                            )
-                                        }
-                                    ) {
-                                        costCanBePaid = false
-                                        break
-                                    }
-                                    craftCost = subCost
-                                    craftMaterials = allMaterials
-                                }
-                                else -> {}
-                            }
-                        }
-                        // "Exile a card … and pay its mana cost" (Back from the Brink): the card
-                        // picked sets the price, so the picker offers only the cards whose cost is
-                        // affordable, and with none the activation is unaffordable.
-                        if (costCanBePaid && exileTargets != null &&
-                            ExiledCardManaCostPricing.pricesByExiledCard(compositeCost)
-                        ) {
-                            exileTargets = ExiledCardManaCostPricing.affordable(
-                                state, playerId, compositeCost, exileTargets, context.manaSolver,
-                                excludeSources = excludeFromMana, spellContext = abilityContext,
-                                precomputedSources = context.availableManaSources,
-                            )
-                            if (exileTargets.size < (exileCost?.count ?: 1)) costCanBePaid = false
-                        }
-                        if (!costCanBePaid) costAffordable = false
-                    }
-                    else -> {}
-                }
+                val costSelection = selectCosts(
+                    context, container, projected, entityId, ability, effectiveCost, abilityContext,
+                    granterId = granterByAbilityId[ability.id],
+                ) ?: continue
+                var sacrificeTargets = costSelection.sacrificeTargets
+                var sacrificeCost = costSelection.sacrificeCost
+                val tapTargets = costSelection.tapTargets
+                val tapCost = costSelection.tapCost
+                val bounceTargets = costSelection.bounceTargets
+                val bounceCost = costSelection.bounceCost
+                val hasForageCost = costSelection.hasForageCost
+                val forageGraveyardCards = costSelection.forageGraveyardCards
+                val forageFoodTargets = costSelection.forageFoodTargets
+                val blightCost = costSelection.blightCost
+                val blightCreatures = costSelection.blightCreatures
+                val discardCost = costSelection.discardCost
+                val discardTargets = costSelection.discardTargets
+                val craftCost = costSelection.craftCost
+                val craftMaterials = costSelection.craftMaterials
+                val exileCost = costSelection.exileCost
+                val exileTargets = costSelection.exileTargets
+                val prebuiltCostInfo = costSelection.prebuiltCostInfo
+                val costAffordable = costSelection.costAffordable
+                val jointSacrifice = costSelection.jointSacrifice
 
                 // Check activation restrictions
                 if (!context.legality.activationRestrictionsMet(state, playerId, entityId, ability)) continue
+                val onlyThisStep = LegalityKernel.usableOnlyIn(ability, state.step)
 
                 // Compute convoke creature data for abilities with hasConvoke
                 val abilityConvokeCreatures = if (ability.hasConvoke) {
@@ -993,6 +321,10 @@ class ActivatedAbilityEnumerator(
                     context.costUtils.findTapForGenericPermanents(state, playerId, TapForGeneric.WATERBEND)
                 } else null
 
+                // Offer the ordinary payment alongside {0} only when the player can choose it.
+                if (payPrintedCost && !costAffordable) continue
+                val activation = ActivateAbility(playerId, entityId, ability.id, payPrintedCost = payPrintedCost)
+
                 // If cost is unaffordable, add as greyed-out option and skip expensive computations
                 if (!costAffordable) {
                     val abilityManaCostString = (effectiveCost.manaCostOrNull
@@ -1001,7 +333,7 @@ class ActivatedAbilityEnumerator(
                     result.add(LegalAction(
                         actionType = "ActivateAbility",
                         description = displayDescription,
-                        action = ActivateAbility(playerId, entityId, ability.id),
+                        action = activation,
                         affordable = false,
                         manaCostString = abilityManaCostString
                     ))
@@ -1029,8 +361,10 @@ class ActivatedAbilityEnumerator(
                     else -> null
                 }
                 val counterRemovalCreatures = when {
-                    removeCountersAtom != null && !removeCountersAtom.self -> context.costUtils.buildRemoveCountersPermanents(
-                        state, playerId, removeCountersAtom.filter, removeCountersAtom.counterType, entityId
+                    // From itself, there's something to choose only between several kinds.
+                    removeCountersAtom != null && (!removeCountersAtom.self || removeCountersAtom.counterType == null &&
+                        com.wingedsheep.engine.mechanics.cost.CounterRemovalPool.removable(state, entityId).size > 1) -> context.costUtils.buildRemoveCountersPermanents(
+                        state, playerId, removeCountersAtom, entityId
                     )
                     else -> emptyList()
                 }
@@ -1077,7 +411,7 @@ class ActivatedAbilityEnumerator(
                     prebuiltCostInfo,
                     tapBatchMaxActivations,
                     removeCountersAtom
-                ).withFixedCounterRemovalTotal(removeCountersAtom)
+                ).withCounterRemovalRules(removeCountersAtom)
                     ?.let { SameNameDiscardCost.withNameGroups(state, it) }
 
                 // "Exile an instant or sorcery spell you control" (Nivmagus Elemental) is only
@@ -1111,6 +445,7 @@ class ActivatedAbilityEnumerator(
                 // than falling back to the card's printed mana cost (ActionMenu's
                 // `manaCostString || cardInfo.manaCost`).
                 val abilityManaCostString = abilityManaCost?.toString()?.ifEmpty { "{0}" }
+                if (payPrintedCost && abilityManaCost?.isEmpty() == true) continue
                 val abilityHasXInManaCost = abilityManaCost?.hasX == true
 
                 // Reuse the early check for X-variable costs. It already covers TapXPermanents,
@@ -1179,16 +514,12 @@ class ActivatedAbilityEnumerator(
                 if (modal != null) {
                     val picker = com.wingedsheep.engine.handlers.actions.ability.ActivationModalChoices(
                         com.wingedsheep.engine.handlers.TargetFinder(context.predicateEvaluator), context.conditionEvaluator)
-                    val modalAction = ActivateAbility(playerId, entityId, ability.id)
+                    val modalAction = activation
                     if (picker.validate(state, modalAction, modal) != null) continue
                 }
 
-                // Check for target requirements (apply text-changing effects to filter)
-                val allTargetReqs = if (textReplacement != null) {
-                    ability.targetRequirements.map { it.applyTextReplacement(textReplacement) }
-                } else {
-                    ability.targetRequirements
-                }
+                // Check for target requirements
+                val allTargetReqs = ability.targetRequirements
                 // "… of an opponent's choice" requirements (Cuombajj Witches) are picked by an
                 // opponent at announcement, not by the activating player. Gate activation on them
                 // being satisfiable, but surface only the controller-chosen requirements for this
@@ -1198,6 +529,10 @@ class ActivatedAbilityEnumerator(
                 if (allTargetReqs.any { it.chooser != com.wingedsheep.sdk.scripting.targets.TargetChooser.Controller }) {
                     val allReqInfos = context.targetUtils.buildTargetInfos(state, playerId, allTargetReqs, sourceId = entityId, targetingSourceType = TargetingSourceType.ACTIVATED_ABILITY)
                     if (!context.targetUtils.allRequirementsSatisfied(allReqInfos)) continue
+                    if (allTargetReqs.indices.any {
+                            com.wingedsheep.engine.mechanics.targeting.ControllingOpponentTargets
+                                .nobodyCanChoose(state, allTargetReqs[it], playerId, allReqInfos[it].validTargets)
+                        }) continue
                 }
                 val targetReqs = allTargetReqs.filter { it.chooser == com.wingedsheep.sdk.scripting.targets.TargetChooser.Controller }
                 if (targetReqs.isNotEmpty()) {
@@ -1247,9 +582,10 @@ class ActivatedAbilityEnumerator(
                         result.add(LegalAction(
                             actionType = "ActivateAbility",
                             description = displayDescription,
-                            action = ActivateAbility(playerId, entityId, ability.id),
+                            action = activation,
                             additionalCostInfo = costInfo,
-                            manaCostString = abilityManaCostString
+                            manaCostString = abilityManaCostString,
+                            onlyThisStep = onlyThisStep
                         ))
                         continue
                     }
@@ -1263,7 +599,7 @@ class ActivatedAbilityEnumerator(
                         result.add(LegalAction(
                             actionType = "ActivateAbility",
                             description = displayDescription,
-                            action = ActivateAbility(playerId, entityId, ability.id, targets = listOf(autoSelectedTarget)),
+                            action = activation.copy(targets = listOf(autoSelectedTarget)),
                             additionalCostInfo = costInfo,
                             hasXCost = abilityHasXCost,
                             maxAffordableX = abilityMaxAffordableX,
@@ -1275,7 +611,8 @@ class ActivatedAbilityEnumerator(
                             hasTapForGeneric = ability.hasWaterbend,
                             tapForGenericPermanents = abilityWaterbendPermanents,
                             tapForGenericLabel = TapForGeneric.WATERBEND.label.takeIf { ability.hasWaterbend },
-                            inertReason = abilityInertReason
+                            inertReason = abilityInertReason,
+                            onlyThisStep = onlyThisStep
                         ))
                     } else if (targetReqs.size == 1 &&
                         firstReq.requiresExactlyOneTarget &&
@@ -1287,7 +624,7 @@ class ActivatedAbilityEnumerator(
                         result.add(LegalAction(
                             actionType = "ActivateAbility",
                             description = displayDescription,
-                            action = ActivateAbility(playerId, entityId, ability.id, targets = listOf(autoSelectedTarget)),
+                            action = activation.copy(targets = listOf(autoSelectedTarget)),
                             additionalCostInfo = costInfo,
                             hasXCost = abilityHasXCost,
                             maxAffordableX = abilityMaxAffordableX,
@@ -1300,7 +637,8 @@ class ActivatedAbilityEnumerator(
                             hasTapForGeneric = ability.hasWaterbend,
                             tapForGenericPermanents = abilityWaterbendPermanents,
                             tapForGenericLabel = TapForGeneric.WATERBEND.label.takeIf { ability.hasWaterbend },
-                            inertReason = abilityInertReason
+                            inertReason = abilityInertReason,
+                            onlyThisStep = onlyThisStep
                         ))
                     } else {
                         // Only hold priority when the top of the stack is something this
@@ -1325,7 +663,7 @@ class ActivatedAbilityEnumerator(
                         result.add(LegalAction(
                             actionType = "ActivateAbility",
                             description = displayDescription,
-                            action = ActivateAbility(playerId, entityId, ability.id),
+                            action = activation,
                             validTargets = firstReqInfo.validTargets,
                             requiresTargets = true,
                             targetCount = firstReqInfo.maxTargets,
@@ -1335,6 +673,7 @@ class ActivatedAbilityEnumerator(
                             xConstrainsTargetManaValue = targetReqInfos.size == 1 && firstReqInfo.xConstrainsManaValue,
                             xConstrainsTargetManaValueExactly = targetReqInfos.size == 1 && firstReqInfo.xConstrainsManaValueExactly,
                             xConstrainsTargetPower = targetReqInfos.size == 1 && firstReqInfo.xConstrainsPower,
+                            xConstrainsTargetPowerAtMost = targetReqInfos.size == 1 && firstReqInfo.xConstrainsPowerAtMost,
                             xConstrainsTargetCount = targetReqInfos.size == 1 && firstReqInfo.xConstrainsCount,
                             xConstrainsTargetCountExactly = targetReqInfos.size == 1 && firstReqInfo.xConstrainsCountExactly,
                             additionalCostInfo = costInfo,
@@ -1355,15 +694,16 @@ class ActivatedAbilityEnumerator(
                             },
                             totalDamageByX = divisionByX,
                             minDamagePerTarget = division?.let(AnnouncedDivision::minPerTarget),
-                            distributionUnit = division?.let(AnnouncedDivision::counterUnit),
-                            inertReason = abilityInertReason
+                            distributionUnit = division?.let(AnnouncedDivision::unit),
+                            inertReason = abilityInertReason,
+                            onlyThisStep = onlyThisStep
                         ))
                     }
                 } else {
                     result.add(LegalAction(
                         actionType = "ActivateAbility",
                         description = displayDescription,
-                        action = ActivateAbility(playerId, entityId, ability.id),
+                        action = activation,
                         additionalCostInfo = costInfo,
                         holdPriority = holdForOwnSpellCost,
                         hasXCost = abilityHasXCost,
@@ -1377,7 +717,8 @@ class ActivatedAbilityEnumerator(
                         hasTapForGeneric = ability.hasWaterbend,
                         tapForGenericPermanents = abilityWaterbendPermanents,
                         tapForGenericLabel = TapForGeneric.WATERBEND.label.takeIf { ability.hasWaterbend },
-                        inertReason = abilityInertReason
+                        inertReason = abilityInertReason,
+                        onlyThisStep = onlyThisStep
                     ))
                 }
 
@@ -1407,6 +748,590 @@ class ActivatedAbilityEnumerator(
         }
     }
 
+    /** What paying an ability's cost asks of the player, as gathered by [selectCosts]. */
+    private class CostSelection(
+        val sacrificeTargets: List<EntityId>?,
+        val sacrificeCost: CostAtom.Sacrifice?,
+        val tapTargets: List<EntityId>?,
+        val tapCost: CostAtom.TapPermanents?,
+        val bounceTargets: List<EntityId>?,
+        val bounceCost: CostAtom.ReturnToHand?,
+        val hasForageCost: Boolean,
+        val forageGraveyardCards: List<EntityId>,
+        val forageFoodTargets: List<EntityId>,
+        val blightCost: AbilityCost.Blight?,
+        val blightCreatures: List<EntityId>,
+        val discardCost: CostAtom.Discard?,
+        val discardTargets: List<EntityId>?,
+        val craftCost: AbilityCost.Craft?,
+        val craftMaterials: List<EntityId>,
+        val exileCost: CostAtom.ExileFrom?,
+        val exileTargets: List<EntityId>?,
+        val prebuiltCostInfo: AdditionalCostData?,
+        val costAffordable: Boolean,
+        val jointSacrifice: Boolean,
+    )
+
+    /**
+     * Checks [effectiveCost] against the board and gathers the candidates for each choice it asks for.
+     * Null when the ability isn't offered at all; an unaffordable one comes back with
+     * [CostSelection.costAffordable] false.
+     *
+     * Kept out of [enumerateOwnPermanents] so both stay below HotSpot's 8000-byte limit for JIT
+     * compilation (see MethodSizeTest).
+     */
+    private fun selectCosts(
+        context: EnumerationContext,
+        container: ComponentContainer,
+        projected: ProjectedState,
+        entityId: EntityId,
+        ability: ActivatedAbility,
+        effectiveCost: AbilityCost,
+        abilityContext: com.wingedsheep.engine.mechanics.mana.SpellPaymentContext,
+        granterId: EntityId?,
+    ): CostSelection? {
+        val state = context.state
+        val playerId = context.playerId
+        var sacrificeTargets: List<EntityId>? = null
+        var sacrificeCost: CostAtom.Sacrifice? = null
+        var tapTargets: List<EntityId>? = null
+        var tapCost: CostAtom.TapPermanents? = null
+        var bounceTargets: List<EntityId>? = null
+        var bounceCost: CostAtom.ReturnToHand? = null
+        var hasForageCost = false
+        var forageGraveyardCards: List<EntityId> = emptyList()
+        var forageFoodTargets: List<EntityId> = emptyList()
+        var blightCost: AbilityCost.Blight? = null
+        var blightCreatures: List<EntityId> = emptyList()
+        var discardCost: CostAtom.Discard? = null
+        var discardTargets: List<EntityId>? = null
+        var craftCost: AbilityCost.Craft? = null
+        var craftMaterials: List<EntityId> = emptyList()
+        var exileCost: CostAtom.ExileFrom? = null
+        var exileTargets: List<EntityId>? = null
+        var prebuiltCostInfo: AdditionalCostData? = null
+        var costAffordable = true
+
+        if (!com.wingedsheep.engine.mechanics.cost.PlayerCounterPayment.canAffordAbility(state, playerId, effectiveCost)) return null
+
+        // Several sacrifice atoms in one cost ("Sacrifice a Swamp and a Forest") need one
+        // disjoint assignment — a lone Swamp Forest dual pays one atom, not both. Each
+        // atom's own count check below can't see that, so gate the whole cost here.
+        val jointSacrifice = SacrificeCostAssignment.isJoint(effectiveCost)
+        if (jointSacrifice && !SacrificeCostAssignment.hasDisjointAssignment(
+                SacrificeCostAssignment.groups(state, effectiveCost, playerId, entityId, context.predicateEvaluator)
+            )
+        ) return null
+
+        // The costs only the composite branch below selects for, standing alone ("Forage: …").
+        val cost = when (effectiveCost) {
+            is AbilityCost.Forage, is AbilityCost.TapXPermanents, is AbilityCost.Craft -> AbilityCost.Composite(listOf(effectiveCost))
+            else -> effectiveCost
+        }
+        when (cost) {
+            is AbilityCost.Tap -> {
+                if (!state.canTapForCost(entityId, container)) return null
+                if (projected.isCreature(entityId) &&
+                    SummoningSicknessRules.blocksTapOrUntapCost(entityId, container, projected)
+                ) return null
+            }
+            // The untap symbol, CR 302.6's other half. Mirrors the `{T}` branch with the
+            // tapped-check inverted — `{Q}` needs a *tapped* permanent to untap — so the
+            // enumerator and `ActivateAbilityHandler`'s authoritative re-check agree.
+            is AbilityCost.Untap -> {
+                if (!container.has<TappedComponent>()) return null
+                if (projected.isCreature(entityId) &&
+                    SummoningSicknessRules.blocksTapOrUntapCost(entityId, container, projected)
+                ) return null
+            }
+            is AbilityCost.TapAttachedCreature -> {
+                val attachedId = container.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId
+                if (attachedId == null) return null
+                val attachedEntity = state.getEntity(attachedId) ?: return null
+                if (!state.canTapForCost(attachedId, attachedEntity)) return null
+            }
+            // "Tap <the granting Equipment>" — an already-tapped (or departed) granter makes
+            // the whole granted ability unactivatable (Fishing Pole).
+            is AbilityCost.TapGrantingPermanent -> {
+                if (!granterIsUntapped(state, granterId)) return null
+            }
+            // "Sacrifice <the granting permanent>" — unpayable while no cost may sacrifice it.
+            is AbilityCost.SacrificeGrantingPermanent -> {
+                if (!granterIsSacrificeable(state, granterId)) return null
+            }
+            // "Remove all aim counters from Hankyu" names the granter just as "Tap Fishing
+            // Pole" does; it must still be there, though with no counters it pays nothing.
+            is AbilityCost.RemoveAllCounters -> {
+                if (cost.fromGrantingPermanent &&
+                    granterId?.let { it in state.getBattlefield() } != true
+                ) return null
+            }
+            is AbilityCost.Atom -> when (val atom = cost.atom) {
+                is CostAtom.Mana -> {
+                    if (!context.manaSolver.canPay(state, playerId, atom.cost, precomputedSources = context.availableManaSources, spellContext = abilityContext)) {
+                        // If the ability has convoke or waterbend, check if the tap-to-pay
+                        // helpers close the affordability gap.
+                        val affordableViaConvoke = ability.hasConvoke &&
+                            context.costUtils.canAffordWithConvoke(
+                                state, playerId, atom.cost,
+                                context.costUtils.findConvokeCreatures(state, playerId),
+                                precomputedSources = context.availableManaSources,
+                                spellContext = abilityContext
+                            )
+                        val affordableViaWaterbend = ability.hasWaterbend &&
+                            context.costUtils.canAffordWithTapForGeneric(
+                                state, playerId, atom.cost,
+                                context.costUtils.findTapForGenericPermanents(state, playerId, TapForGeneric.WATERBEND),
+                                precomputedSources = context.availableManaSources,
+                                spellContext = abilityContext
+                            )
+                        if (!affordableViaConvoke && !affordableViaWaterbend) {
+                            costAffordable = false
+                        }
+                    }
+                }
+                is CostAtom.Sacrifice -> {
+                    sacrificeCost = atom
+                    sacrificeTargets = context.costUtils.findAbilitySacrificeTargets(
+                        state, playerId, atom.filter, if (atom.excludeSelf) entityId else null, sourceId = entityId
+                    )
+                    if (sacrificeTargets.size < atom.count) return null
+                }
+                is CostAtom.ReturnToHand -> {
+                    bounceCost = atom
+                    bounceTargets = context.costUtils.findAbilityBounceTargets(state, playerId, atom.filter, atom.youControl, entityId)
+                    if (bounceTargets.size < atom.count) return null
+                }
+                is CostAtom.TapPermanents -> {
+                    tapCost = atom
+                    tapTargets = context.costUtils.tapCostCandidates(state, playerId, atom, entityId)
+                    if (tapTargets.size < atom.count) return null
+                }
+                is CostAtom.Discard -> {
+                    val targets = SameNameDiscardCost.eligible(
+                        state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter, entityId)
+                    )
+                    if (targets.size < atom.count) return null
+                    // Random discard is paid automatically at cost time — no player selection.
+                    if (!atom.random) {
+                        discardCost = atom
+                        discardTargets = targets
+                    }
+                }
+                is CostAtom.ExileFrom -> {
+                    val targets = context.costUtils.findExileTargets(
+                        state, playerId, atom,
+                        excludeSelfId = if (atom.excludeSelf) entityId else null, sourceId = entityId
+                    )
+                    if (targets.size < atom.count) return null
+                    if (atom.distinctNames &&
+                        CostPaymentService.distinctNameCount(state, targets) < atom.count
+                    ) return null
+                    exileCost = atom
+                    exileTargets = targets
+                }
+                // CR 701.59b — the ability isn't activatable unless the graveyard's total
+                // mana value reaches N, so an unreachable threshold drops the action
+                // entirely rather than surfacing an unpayable one.
+                is CostAtom.CollectEvidence, is CostAtom.ExileFromGraveyardForTotal -> {
+                    prebuiltCostInfo = context.costUtils.graveyardTotalCostInfo(state, playerId, atom, entityId) ?: return null
+                }
+                // Gated above, before this `when` — only the chooser is offered the
+                // ability at all — and it takes no enumeration-time selection.
+                is CostAtom.RevealChosenOpponent, is CostAtom.RevealNotedCreatureType -> {}
+                // "Unattach this Equipment" (Sunforger). No selection — the source detaches
+                // from whatever it is on — but a *real* affordability gate: the ability is
+                // not offered while the Equipment is unattached (its own 2020-08-07 ruling).
+                // The granter-scoped form (Toralf's Hammer) gates on the granting
+                // Equipment instead of the host that has the ability.
+                is CostAtom.Unattach -> {
+                    if (!unattachSubjectIsAttached(state, atom, entityId, granterId)) return null
+                }
+                // The rest ask nothing the client picks here: always payable, a plain resource check,
+                // or a choice ActivateAbilityHandler raises as a pause.
+                else -> if (!context.costUtils.canPayAbilityCostAtom(
+                        state, playerId, atom, entityId, LifePaymentPurpose.ACTIVATE_ABILITY)
+                ) return null
+            }
+            is AbilityCost.SacrificeChosenCreatureType -> {
+                val chosenType = container.chosenCreatureType()
+                if (chosenType == null) return null
+                val dynamicFilter = GameObjectFilter.Creature.withSubtype(chosenType)
+                sacrificeCost = CostAtom.Sacrifice(dynamicFilter)
+                sacrificeTargets = context.costUtils.findAbilitySacrificeTargets(state, playerId, dynamicFilter, sourceId = entityId)
+                if (sacrificeTargets.isEmpty()) return null
+            }
+            is AbilityCost.SacrificeSelf -> {
+                // Source must be on battlefield (always true when iterating battlefield)
+                if (!com.wingedsheep.engine.mechanics.cost.SacrificeCostLegality.canSacrificeForCost(state, entityId)) return null
+                sacrificeTargets = listOf(entityId)
+            }
+            is AbilityCost.Blight -> {
+                blightCost = cost
+                blightCreatures = projected.getBattlefieldControlledBy(playerId)
+                    .filter { projected.isCreature(it) && projected.canReceiveCounters(it, CounterType.MINUS_ONE_MINUS_ONE) }
+                if (blightCreatures.isEmpty()) return null
+            }
+            is AbilityCost.ExileXFromGraveyard -> {
+                // A bare exile-X cost whose X can't be 0 needs that many matching cards.
+                if (ability.minimumXValue > 0 && context.costUtils.exileXCandidateCount(
+                        state, playerId, cost, entityId
+                    ) < ability.minimumXValue
+                ) return null
+            }
+            is AbilityCost.DiscardLastDrawnThisTurn -> {
+                // No player choice — engine picks the tracked entity at payment. Gate the
+                // ability if the controller hasn't drawn a card this turn or the tracked
+                // card has since left their hand (Jandor's Ring's "if you do not have the
+                // card still in your hand, you can't pay the cost" ruling).
+                val tracked = state.lastCardDrawnThisTurnByPlayer[playerId] ?: return null
+                if (tracked !in state.getZone(ZoneKey(playerId, Zone.HAND))) return null
+            }
+            is AbilityCost.Composite -> {
+                val compositeCost = cost
+                var costCanBePaid = true
+                // If composite cost includes Tap, exclude the source from mana solving
+                val hasTapCost = compositeCost.costs.any { it is AbilityCost.Tap }
+                val excludeFromMana = if (hasTapCost) setOf(entityId) else emptySet()
+                for (subCost in compositeCost.costs) {
+                    when (subCost) {
+                        is AbilityCost.Tap -> {
+                            if (!state.canTapForCost(entityId, container)) {
+                                costCanBePaid = false
+                                break
+                            }
+                            if (projected.isCreature(entityId) &&
+                                SummoningSicknessRules.blocksTapOrUntapCost(entityId, container, projected)
+                            ) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        // `{Q}` as one sub-cost, the mirror of the bare `Untap` branch
+                        // above: CR 302.6 gates the untap symbol exactly as it gates the
+                        // tap symbol, and the permanent must be tapped to untap it. Without
+                        // this the enumerator would offer an activation that
+                        // `ActivateAbilityHandler`'s authoritative re-check then rejects.
+                        is AbilityCost.Untap -> {
+                            if (!container.has<TappedComponent>()) {
+                                costCanBePaid = false
+                                break
+                            }
+                            if (projected.isCreature(entityId) &&
+                                SummoningSicknessRules.blocksTapOrUntapCost(entityId, container, projected)
+                            ) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        is AbilityCost.Atom -> when (val atom = subCost.atom) {
+                            is CostAtom.Mana -> {
+                                if (!context.manaSolver.canPay(state, playerId, atom.cost, excludeSources = excludeFromMana, precomputedSources = context.availableManaSources, spellContext = abilityContext)) {
+                                    // If the ability has convoke or waterbend, check with the tap-to-pay helpers.
+                                    val affordableViaConvoke = ability.hasConvoke &&
+                                        context.costUtils.canAffordWithConvoke(
+                                            state, playerId, atom.cost,
+                                            context.costUtils.findConvokeCreatures(state, playerId),
+                                            precomputedSources = context.availableManaSources,
+                                            spellContext = abilityContext
+                                        )
+                                    val affordableViaWaterbend = ability.hasWaterbend &&
+                                        context.costUtils.canAffordWithTapForGeneric(
+                                            state, playerId, atom.cost,
+                                            context.costUtils.findTapForGenericPermanents(state, playerId, TapForGeneric.WATERBEND),
+                                            precomputedSources = context.availableManaSources,
+                                            spellContext = abilityContext
+                                        )
+                                    if (!affordableViaConvoke && !affordableViaWaterbend) {
+                                        costCanBePaid = false
+                                        break
+                                    }
+                                }
+                            }
+                            is CostAtom.Sacrifice -> {
+                                sacrificeCost = atom
+                                sacrificeTargets = context.costUtils.findAbilitySacrificeTargets(
+                                    state, playerId, atom.filter, if (atom.excludeSelf) entityId else null, sourceId = entityId
+                                )
+                                if (sacrificeTargets.size < atom.count) {
+                                    costCanBePaid = false
+                                    break
+                                }
+                            }
+                            is CostAtom.TapPermanents -> {
+                                tapCost = atom
+                                tapTargets = context.costUtils.tapCostCandidates(
+                                    state, playerId, atom, entityId, sourcePaysTapSymbol = hasTapCost
+                                )
+                                if (tapTargets.size < atom.count) {
+                                    costCanBePaid = false
+                                    break
+                                }
+                            }
+                            is CostAtom.ReturnToHand -> {
+                                bounceCost = atom
+                                bounceTargets = context.costUtils.findAbilityBounceTargets(state, playerId, atom.filter, atom.youControl, entityId)
+                                if (bounceTargets.size < atom.count) {
+                                    costCanBePaid = false
+                                    break
+                                }
+                            }
+                            // CR 701.59b — see the top-level branch.
+                            is CostAtom.CollectEvidence, is CostAtom.ExileFromGraveyardForTotal -> {
+                                prebuiltCostInfo = context.costUtils.graveyardTotalCostInfo(state, playerId, atom, entityId)
+                                if (prebuiltCostInfo == null) {
+                                    costCanBePaid = false
+                                    break
+                                }
+                            }
+                            is CostAtom.ExileFrom -> {
+                                // Filter the source zone by the cost's GameObjectFilter so the
+                                // payability check matches what CostHandler will see, and so
+                                // we can surface the matching cards to the UI via
+                                // AdditionalCostData.validExileTargets (the picker prompt
+                                // for Rust Harvester's "Exile an artifact card from your
+                                // graveyard" cost).
+                                // The atom's own pool flags have to ride along: Night Soil
+                                // pays "{1}, Exile two creature cards from a single
+                                // graveyard" as a *composite* cost, and dropping
+                                // `anyPlayersZone` here narrowed the picker to the
+                                // activating player's graveyard — an opponent's cards were
+                                // legal payment the UI never offered.
+                                val targets = context.costUtils.findExileTargets(
+                                    state, playerId, atom,
+                                    excludeSelfId = if (atom.excludeSelf) entityId else null, sourceId = entityId
+                                )
+                                if (targets.size < atom.count || (atom.distinctNames &&
+                                        CostPaymentService.distinctNameCount(state, targets) < atom.count)
+                                ) {
+                                    costCanBePaid = false
+                                    break
+                                }
+                                exileCost = atom
+                                exileTargets = targets
+                            }
+                            is CostAtom.Discard -> {
+                                val targets = SameNameDiscardCost.eligible(
+                                    state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter, entityId)
+                                )
+                                if (targets.size < atom.count) {
+                                    costCanBePaid = false
+                                    break
+                                }
+                                // Random discard is paid automatically at cost time — no player selection.
+                                if (!atom.random) {
+                                    discardCost = atom
+                                    discardTargets = targets
+                                }
+                            }
+                            // See the top-level branch: gated before the `when`.
+                            is CostAtom.RevealChosenOpponent, is CostAtom.RevealNotedCreatureType -> {}
+                            // See the top-level branch: unpayable while unattached.
+                            is CostAtom.Unattach -> {
+                                if (!unattachSubjectIsAttached(state, atom, entityId, granterId)) {
+                                    costCanBePaid = false
+                                    break
+                                }
+                            }
+                            // See the top-level branch.
+                            else -> if (!context.costUtils.canPayAbilityCostAtom(
+                                    state, playerId, atom, entityId, LifePaymentPurpose.ACTIVATE_ABILITY)
+                            ) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        is AbilityCost.SacrificeChosenCreatureType -> {
+                            val chosenType = container.chosenCreatureType()
+                            if (chosenType == null) {
+                                costCanBePaid = false
+                                break
+                            }
+                            val dynamicFilter = GameObjectFilter.Creature.withSubtype(chosenType)
+                            sacrificeCost = CostAtom.Sacrifice(dynamicFilter)
+                            sacrificeTargets = context.costUtils.findAbilitySacrificeTargets(state, playerId, dynamicFilter, sourceId = entityId)
+                            if (sacrificeTargets.isEmpty()) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        is AbilityCost.SacrificeSelf -> {
+                            // Source must be on battlefield (always true when iterating battlefield)
+                            if (!com.wingedsheep.engine.mechanics.cost.SacrificeCostLegality.canSacrificeForCost(state, entityId)) {
+                                costCanBePaid = false
+                                break
+                            }
+                            sacrificeTargets = listOf(entityId)
+                        }
+                        is AbilityCost.TapAttachedCreature -> {
+                            val attachedId = container.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId
+                            if (attachedId == null) {
+                                costCanBePaid = false
+                                break
+                            }
+                            val attachedEntity = state.getEntity(attachedId)
+                            if (attachedEntity == null || !state.canTapForCost(attachedId, attachedEntity)) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        // "Tap <the granting Equipment>" as one sub-cost of a composite —
+                        // "{1}, {T}, Tap Fishing Pole:".
+                        is AbilityCost.TapGrantingPermanent -> {
+                            if (!granterIsUntapped(state, granterId)) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        is AbilityCost.SacrificeGrantingPermanent -> {
+                            if (!granterIsSacrificeable(state, granterId)) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        // "{T}, Remove all aim counters from Hankyu:" — the granter must
+                        // still be on the battlefield to have its counters removed.
+                        is AbilityCost.RemoveAllCounters -> {
+                            if (subCost.fromGrantingPermanent &&
+                                granterId?.let { it in state.getBattlefield() } != true
+                            ) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        is AbilityCost.Forage -> {
+                            // Forage: can exile 3 from graveyard OR sacrifice a Food
+                            val graveyardZone = ZoneKey(playerId, Zone.GRAVEYARD)
+                            val graveyardCards = state.getZone(graveyardZone)
+                            val projected = state.projectedState
+                            val foods = state.getBattlefield().filter { permId ->
+                                state.getEntity(permId) ?: return@filter false
+                                projected.getController(permId) == playerId &&
+                                    projected.hasSubtype(permId, com.wingedsheep.sdk.core.Subtype.FOOD.value)
+                            }
+                            if (graveyardCards.size < 3 && foods.isEmpty()) {
+                                costCanBePaid = false
+                                break
+                            }
+                            hasForageCost = true
+                            forageGraveyardCards = graveyardCards
+                            forageFoodTargets = foods
+                        }
+                        is AbilityCost.Blight -> {
+                            blightCost = subCost
+                            blightCreatures = projected.getBattlefieldControlledBy(playerId)
+                                .filter { projected.isCreature(it) && projected.canReceiveCounters(it, CounterType.MINUS_ONE_MINUS_ONE) }
+                            if (blightCreatures.isEmpty()) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        is AbilityCost.DiscardLastDrawnThisTurn -> {
+                            val tracked = state.lastCardDrawnThisTurnByPlayer[playerId]
+                            if (tracked == null || tracked !in state.getZone(ZoneKey(playerId, Zone.HAND))) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        is AbilityCost.ExileXFromGraveyard -> {
+                            // The upper bound is the maxAffordableX cap below. An ability
+                            // whose X can't be 0 ("Exile one or more creature cards from
+                            // your graveyard", Corpseweft) also needs that many to exist.
+                            if (ability.minimumXValue > 0 && context.costUtils.exileXCandidateCount(
+                                    state, playerId, subCost, entityId
+                                ) < ability.minimumXValue
+                            ) {
+                                costCanBePaid = false
+                                break
+                            }
+                        }
+                        is AbilityCost.TapXPermanents -> {
+                            // TapXPermanents: validated via maxAffordableX cap below
+                            // Also provide tap targets for the UI
+                            tapTargets = context.costUtils.findAbilityTapTargets(
+                                state, playerId, subCost.filter,
+                                excludeEntityId = ability.cost.tapXExcludedSource(entityId), sourceId = entityId
+                            )
+                        }
+                        is AbilityCost.Craft -> {
+                            // Combined BF+GY material pool (CR 702.167a-b). Records the cost
+                            // and full candidate list so the UI can render BF + GY side-by-side.
+                            val battlefieldMaterials = projected.getBattlefieldControlledBy(playerId)
+                                .filter { it != entityId }
+                                .filter { context.predicateEvaluator.matches(state, projected, it, subCost.filter, com.wingedsheep.engine.handlers.PredicateContext(controllerId = playerId)) }
+                            val graveyardMaterials = state.getZone(ZoneKey(playerId, Zone.GRAVEYARD))
+                                .filter { context.predicateEvaluator.matches(state, state.projectedState, it, subCost.filter, com.wingedsheep.engine.handlers.PredicateContext(controllerId = playerId)) }
+                            val allMaterials = battlefieldMaterials + graveyardMaterials
+                            if (allMaterials.size < subCost.minCount ||
+                                (subCost.sharedCardType && com.wingedsheep.engine.handlers.costs.CraftSlotMatching
+                                    .sharedTypes(state, allMaterials, subCost.minCount).isEmpty())
+                            ) {
+                                costCanBePaid = false
+                                break
+                            }
+                            // Heterogeneous per-slot craft (Throne of the Grim Captain): only
+                            // offer the ability when the candidate pool can actually cover every
+                            // slot (four Vampires don't satisfy Dinosaur/Merfolk/Pirate/Vampire).
+                            if (subCost.slots.isNotEmpty() &&
+                                !com.wingedsheep.engine.handlers.costs.CraftSlotMatching.canSatisfyAllSlots(
+                                    subCost.slots, allMaterials
+                                ) { materialId, slotFilter ->
+                                    context.predicateEvaluator.matches(
+                                        state, projected, materialId, slotFilter,
+                                        com.wingedsheep.engine.handlers.PredicateContext(controllerId = playerId)
+                                    )
+                                }
+                            ) {
+                                costCanBePaid = false
+                                break
+                            }
+                            craftCost = subCost
+                            craftMaterials = allMaterials
+                        }
+                        else -> {}
+                    }
+                }
+                // "Exile a card … and pay its mana cost" (Back from the Brink): the card
+                // picked sets the price, so the picker offers only the cards whose cost is
+                // affordable, and with none the activation is unaffordable.
+                if (costCanBePaid && exileTargets != null &&
+                    ExiledCardManaCostPricing.pricesByExiledCard(compositeCost)
+                ) {
+                    exileTargets = ExiledCardManaCostPricing.affordable(
+                        state, playerId, compositeCost, exileTargets, context.manaSolver,
+                        excludeSources = excludeFromMana, spellContext = abilityContext,
+                        precomputedSources = context.availableManaSources,
+                    )
+                    if (exileTargets.size < (exileCost?.count ?: 1)) costCanBePaid = false
+                }
+                if (!costCanBePaid) costAffordable = false
+            }
+            else -> {}
+        }
+        return CostSelection(
+            sacrificeTargets,
+            sacrificeCost,
+            tapTargets,
+            tapCost,
+            bounceTargets,
+            bounceCost,
+            hasForageCost,
+            forageGraveyardCards,
+            forageFoodTargets,
+            blightCost,
+            blightCreatures,
+            discardCost,
+            discardTargets,
+            craftCost,
+            craftMaterials,
+            exileCost,
+            exileTargets,
+            prebuiltCostInfo,
+            costAffordable,
+            jointSacrifice,
+        )
+    }
+
     /**
      * Check for "any player may activate" abilities on opponent's permanents (e.g., Lethal Vapors).
      */
@@ -1415,30 +1340,21 @@ class ActivatedAbilityEnumerator(
         val playerId = context.playerId
         val projected = context.projected
 
-        val opponentPermanents = state.getOpponents(playerId)
-            .flatMap { projected.getBattlefieldControlledBy(it) }
-
-        for (entityId in opponentPermanents) {
+        for ((entityId, shared) in context.otherPlayersSharedAbilities) {
+            val anyPlayerAbilities = shared.filterNot { it.isManaAbility }
+            if (anyPlayerAbilities.isEmpty()) continue
             val container = state.getEntity(entityId) ?: continue
             val cardComponent = container.get<CardComponent>() ?: continue
             if (container.has<FaceDownComponent>()) continue
             if (projected.hasLostAllAbilities(entityId)) continue
-            if (context.castPermissionUtils.isActivationPrevented(state, entityId)) continue
+            if (context.castPermissionUtils.isActivationPrevented(state, entityId, playerId)) continue
             if (context.castPermissionUtils.isActivationPreventedForPlayer(state, entityId, playerId)) continue
 
-            // By definition id, not name — see enumerateOwnPermanents. An opponent's renamed copy
-            // of a "any player may activate" permanent must still offer its ability.
-            // Null for an inline token, whose own abilities are its CardComponent's copiable text.
-            val cardDef = context.cardRegistry.getCard(cardComponent.cardDefinitionId)
-            val anyPlayerAbilities = com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(cardComponent, cardDef, classLevel = null).filter { ability ->
-                !ability.isManaAbility && ability.activateFromZone == Zone.BATTLEFIELD &&
-                    LegalityKernel.anyPlayerMay(ability)
+            val tapAbilitiesPrevented by lazy(LazyThreadSafetyMode.NONE) {
+                context.castPermissionUtils.isActivationPrevented(state, entityId, playerId, hasTapSymbol = true)
             }
-            if (anyPlayerAbilities.isEmpty()) continue
-
-            val textReplacement = TextChanges.merge(context.globalTextChanges, container.get<TextReplacementComponent>())
-
             for (ability in anyPlayerAbilities) {
+                if (ability.cost.hasTapCost() && tapAbilitiesPrevented) continue
                 if (ability.effect is ModalEffect) {
                     val picker = com.wingedsheep.engine.handlers.actions.ability.ActivationModalChoices(
                         com.wingedsheep.engine.handlers.TargetFinder(context.predicateEvaluator), context.conditionEvaluator)
@@ -1456,28 +1372,37 @@ class ActivatedAbilityEnumerator(
                 // A cost naming a mana cost (Merseine's "enchanted creature's mana cost", payable by
                 // the opponent whose creature is trapped) is priced before the shape check below,
                 // which only recognises plain atoms — as enumerateOwnPermanents does.
-                val effectiveCost = context.castPermissionUtils.lowerReferencedManaCost(
-                    state, entityId,
-                    if (textReplacement != null) ability.cost.applyTextReplacement(textReplacement) else ability.cost
-                )
+                val effectiveCost = context.castPermissionUtils.lowerReferencedManaCost(state, entityId, ability.cost)
 
                 // Check cost payability (Free cost always passes)
-                val anyPlayerAbilityContext = com.wingedsheep.engine.mechanics.mana.buildAbilityPaymentContext(cardComponent, projected, entityId, ability)
+                val anyPlayerAbilityContext = com.wingedsheep.engine.mechanics.mana.buildAbilityPaymentContext(cardComponent, projected, entityId, ability, playerId)
                 var discardCost: CostAtom.Discard? = null
                 var discardTargets: List<EntityId>? = null
+                var sacrificeCost: CostAtom.Sacrifice? = null
+                var sacrificeTargets: List<EntityId>? = null
                 val anyPlayerManaCostString = when (effectiveCost) {
                     is AbilityCost.Free -> null
                     is AbilityCost.Atom -> {
                         when (val atom = effectiveCost.atom) {
                             is CostAtom.Discard -> {
                                 val targets = SameNameDiscardCost.eligible(
-                                    state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter)
+                                    state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter, entityId)
                                 )
                                 if (targets.size < atom.count) continue
                                 if (!atom.random) {
                                     discardCost = atom
                                     discardTargets = targets
                                 }
+                                null
+                            }
+                            is CostAtom.PayLife -> {
+                                val life = com.wingedsheep.engine.handlers.costs.CostAtomAmounts.life(
+                                    state, atom, playerId, context.predicateEvaluator, entityId
+                                )
+                                if (!com.wingedsheep.engine.handlers.costs.CostAtomAmounts.canPayLife(
+                                        state, playerId, life, LifePaymentPurpose.ACTIVATE_ABILITY
+                                    )
+                                ) continue
                                 null
                             }
                             else -> {
@@ -1489,23 +1414,33 @@ class ActivatedAbilityEnumerator(
                             }
                         }
                     }
+                    is AbilityCost.Composite -> {
+                        // The activating player pays both parts from their own resources.
+                        if (effectiveCost.costs.size != 2) continue
+                        val mana = effectiveCost.costs.firstNotNullOfOrNull { it.manaCostOrNull } ?: continue
+                        val selection = selectCosts(
+                            context, container, projected, entityId, ability, effectiveCost,
+                            anyPlayerAbilityContext, granterId = null
+                        ) ?: continue
+                        if (!selection.costAffordable) continue
+                        sacrificeCost = selection.sacrificeCost ?: continue
+                        sacrificeTargets = selection.sacrificeTargets ?: continue
+                        mana.toString()
+                    }
                     else -> continue // Other costs on opponent's permanents not yet supported
                 }
 
                 val costInfo = buildAdditionalCostInfo(
-                    ability, null, null, false, null, null, null, null, emptyList(),
+                    ability, null, null, false, sacrificeTargets, sacrificeCost, null, null, emptyList(),
                     discardCost = discardCost, discardTargets = discardTargets
                 )?.let { SameNameDiscardCost.withNameGroups(state, it) }
 
                 // Check activation restrictions
                 if (!context.legality.activationRestrictionsMet(state, playerId, entityId, ability)) continue
+                val onlyThisStep = LegalityKernel.usableOnlyIn(ability, state.step)
 
                 // Check target requirements
-                val targetReqs = if (textReplacement != null) {
-                    ability.targetRequirements.map { it.applyTextReplacement(textReplacement) }
-                } else {
-                    ability.targetRequirements
-                }
+                val targetReqs = ability.targetRequirements
                 if (targetReqs.isNotEmpty()) {
                     val targetReqInfos = context.targetUtils.buildTargetInfos(state, playerId, targetReqs, sourceId = entityId, targetingSourceType = TargetingSourceType.ACTIVATED_ABILITY)
 
@@ -1524,7 +1459,8 @@ class ActivatedAbilityEnumerator(
                         targetDescription = firstReq.description,
                         targetRequirements = targetReqInfos.surfacedRequirements(),
                         manaCostString = anyPlayerManaCostString,
-                        additionalCostInfo = costInfo
+                        additionalCostInfo = costInfo,
+                        onlyThisStep = onlyThisStep
                     ))
                 } else {
                     result.add(LegalAction(
@@ -1532,7 +1468,8 @@ class ActivatedAbilityEnumerator(
                         description = ability.description,
                         action = ActivateAbility(playerId, entityId, ability.id),
                         manaCostString = anyPlayerManaCostString,
-                        additionalCostInfo = costInfo
+                        additionalCostInfo = costInfo,
+                        onlyThisStep = onlyThisStep
                     ))
                 }
             }
@@ -1567,10 +1504,11 @@ class ActivatedAbilityEnumerator(
      * Commander Data's "Remove three counters from among creatures you control" skipped the
      * picker and was refused with "Counter removal total (0) does not match required count (3)".
      */
-    private fun AdditionalCostData?.withFixedCounterRemovalTotal(atom: CostAtom.RemoveCounters?): AdditionalCostData? {
-        if (this == null || atom == null || atom.self || counterRemovalCreatures.isEmpty()) return this
-        val fixed = (atom.count as? DynamicAmount.Fixed)?.amount ?: return this
-        return if (fixed > 0) copy(distributedCounterRemovalTotal = fixed) else this
+    private fun AdditionalCostData?.withCounterRemovalRules(atom: CostAtom.RemoveCounters?): AdditionalCostData? {
+        if (this == null || atom == null || counterRemovalCreatures.isEmpty()) return this
+        val fixed = (atom.count as? DynamicAmount.Fixed)?.amount ?: 0
+        if (fixed <= 0 && !atom.singleObject) return this
+        return copy(distributedCounterRemovalTotal = fixed, counterRemovalSingleObject = atom.singleObject)
     }
 
     /**
@@ -1627,11 +1565,7 @@ class ActivatedAbilityEnumerator(
             )
         }
         if (tapTargets != null && tapCost != null) {
-            return AdditionalCostData(
-                description = tapCost.description.replaceFirstChar { it.uppercase() },
-                costType = "TapPermanents",
-                validTapTargets = tapTargets,
-                tapCount = tapCost.count,
+            return CostEnumerationUtils.tapCostInfo(tapCost, tapTargets).copy(
                 tapBatchMaxActivations = tapBatchMaxActivations,
                 counterRemovalCreatures = counterRemovalCreatures
             )
@@ -1677,6 +1611,7 @@ class ActivatedAbilityEnumerator(
                 costType = "DiscardCard",
                 validDiscardTargets = discardTargets,
                 discardCount = discardCost.count,
+                discardDistinctNames = discardCost.distinctNames,
                 discardSameName = discardCost.sameName,
                 counterRemovalCreatures = counterRemovalCreatures
             )
@@ -1836,6 +1771,25 @@ class ActivatedAbilityEnumerator(
     }
 
     /**
+     * Tells apart the same ability granted by several permanents of one name, by its id: "(Rakdos Riteknife #2,
+     * 3 blood counters)". They are numbered in the order they became attached or entered.
+     */
+    private fun granterLabels(
+        state: com.wingedsheep.engine.state.GameState,
+        grants: List<StaticGrantedAbility>,
+    ): Map<AbilityId, String> = grants
+        .groupBy { it.ability.description }.values
+        .filter { it.size > 1 && it.first().ability.namesGranter }
+        .flatMap { alike ->
+            alike.asReversed().mapIndexed { index, grant ->
+                val granter = state.getEntity(grant.granterId)
+                val counters = granter?.get<CountersComponent>()?.counters.orEmpty().filterValues { it > 0 }
+                    .map { (type, count) -> ", $count ${type.printed} counter${if (count == 1) "" else "s"}" }
+                grant.ability.id to " (${granter?.get<CardComponent>()?.name} #${index + 1}${counters.joinToString("")})"
+            }
+        }.toMap()
+
+    /**
      * Is [granterId] a permanent that is on the battlefield and untapped? The payability gate for
      * [AbilityCost.TapGrantingPermanent]; an unresolved granter (null) is treated as unpayable,
      * since the cost names a specific permanent that must still be there to tap (CR 201.5a).
@@ -1852,7 +1806,7 @@ class ActivatedAbilityEnumerator(
         if (granterId == null) return false
         val granter = state.getEntity(granterId) ?: return false
         if (granterId !in state.getBattlefield()) return false
-        return !granter.has<TappedComponent>()
+        return state.canTapForCost(granterId, granter)
     }
 
 }

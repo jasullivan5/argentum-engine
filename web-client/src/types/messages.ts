@@ -229,8 +229,9 @@ export interface StateUpdateMessage {
   readonly stopOverrides?: StopOverrideInfo | null
   /** Whether the player can undo their last action */
   readonly undoAvailable?: boolean
-  /** Current priority mode for this player (auto, stops, fullControl) */
+  /** Current priority mode for this player (auto, stops, fullControl, fast) */
   readonly priorityMode?: PriorityModeValue | null
+  readonly nextResponseArmed?: boolean
   /** Monotonically increasing version — used to detect missed messages */
   readonly stateVersion?: number
   /** Live timeline on which actions in this snapshot originate. */
@@ -304,6 +305,8 @@ export interface StateDelta {
   readonly youAreHijackedBy?: EntityId | null
   /** Hotseat indicator — always overwritten on apply */
   readonly hotseat?: boolean | null
+  /** Turn direction — always overwritten on apply */
+  readonly turnOrderReversed?: boolean | null
   /** The viewer's decklist, present only when a `remaining` count moved (draw, mill, tutor). */
   readonly deck?: readonly ClientDeckCard[] | null
   /** The viewer's persistent yields, present only when they changed. */
@@ -324,6 +327,7 @@ export interface StateDeltaUpdateMessage {
   readonly stopOverrides?: StopOverrideInfo | null
   readonly undoAvailable?: boolean
   readonly priorityMode?: PriorityModeValue | null
+  readonly nextResponseArmed?: boolean
   /** Monotonically increasing version — used to detect missed messages */
   readonly stateVersion?: number
   /** Live timeline on which actions in this snapshot originate. */
@@ -418,6 +422,7 @@ export interface SelectCardsDecision extends PendingDecisionBase {
   readonly remainderLabel?: string | null
   /** Cards shown to the player but not selectable (used for "look at" effects) */
   readonly nonSelectableOptions?: readonly EntityId[]
+  readonly previouslyChosenPermanents?: readonly EntityId[]
   /** When true, at most one card of each card type may be selected */
   readonly onePerCardType?: boolean
   /** When true, at most one card of each colour may be selected (colourless unconstrained) */
@@ -430,7 +435,7 @@ export interface SelectCardsDecision extends PendingDecisionBase {
   readonly onePerCardName?: boolean
   /**
    * When true, at most one land of each basic land type may be selected (a kept land claims
-   * every basic type it has); a land with no basic land type can't be selected (Global Ruin).
+   * every basic type it has); a land with no basic land type can't be selected (Yasharn’s library search).
    */
   readonly onePerBasicLandType?: boolean
   /**
@@ -444,6 +449,12 @@ export interface SelectCardsDecision extends PendingDecisionBase {
    * enforces this; the UI disables cards sharing an already-claimed mana value.
    */
   readonly onePerManaValue?: boolean
+  /**
+   * Server-computed pools the selection must stay inside: every pick belongs to one group (a card
+   * may sit in several). "Reveal two cards that share a color" sends one group per color. The UI
+   * disables cards outside every group compatible with the current picks; the server re-checks.
+   */
+  readonly selectionGroups?: readonly (readonly EntityId[])[] | null
   /**
    * The colour budget for [onePerColor] when restricted to the chooser's permanent colours
    * (e.g., Sanar's Vivid trigger). One pip per colour name (e.g., ["WHITE","BLUE"]). When
@@ -467,6 +478,9 @@ export interface SelectCardsDecision extends PendingDecisionBase {
    * set, the UI tracks the running total and disables creatures whose power would push it over.
    */
   readonly maxTotalPower?: number | null
+  /** A nonempty selection must have at least this much projected power. */
+  readonly minTotalPower?: number | null
+  readonly minDistinctCardTypes?: number | null
   /** Conditional lower minimums for choices like "select two unless one matches this subset". */
   readonly conditionalMinimums?: readonly ConditionalSelectionMinimum[]
   /**
@@ -656,6 +670,8 @@ export interface ChooseNumberDecision extends PendingDecisionBase {
   readonly type: 'ChooseNumberDecision'
   readonly minValue: number
   readonly maxValue: number
+  /** Set when the legal range is unbounded in practice; `maxValue` is then only the engine's ceiling. */
+  readonly practicalMax?: number | null
 }
 
 /**
@@ -720,6 +736,8 @@ export interface DistributeDecision extends PendingDecisionBase {
   readonly minPerTarget: number
   readonly maxPerTarget?: Record<EntityId, number>
   readonly allowPartial?: boolean
+  /** The shares are prevention shields on the targets, not something dealt to them. */
+  readonly preventsDamage?: boolean
 }
 
 /**
@@ -848,6 +866,8 @@ export interface ResolutionAttacker {
   readonly attackedDefenderId: EntityId
   readonly blockedByIds: readonly EntityId[]
   readonly markedDamage: number
+  /** Damage without deathtouch that would still be lethal to it, given what is marked. */
+  readonly lethalDamage: number
 }
 
 export interface ResolutionBlocker {
@@ -862,6 +882,8 @@ export interface ResolutionBlocker {
   readonly blockedAttackerIds: readonly EntityId[]
   readonly orderedAttackers: readonly EntityId[]
   readonly markedDamage: number
+  /** Damage without deathtouch that would still be lethal to it, given what is marked. */
+  readonly lethalDamage: number
 }
 
 export type ResolutionTargetKind = 'PLAYER' | 'PLANESWALKER' | 'BATTLE'
@@ -886,6 +908,8 @@ export interface CombatResolutionDecision extends PendingDecisionBase {
   readonly edges: readonly DamageEdge[]
   /** For the two-actor banding case: the other player who owns the inverted edges. */
   readonly coChooserId?: EntityId | null
+  /** Sources a later chooser has yet to divide; their amounts are defaults, not assigned yet. */
+  readonly undecidedSourceIds?: readonly EntityId[]
 }
 
 /**
@@ -1058,6 +1082,8 @@ export type PendingDecision =
  * Includes valid targets so the client knows which entities can be selected.
  */
 export interface LegalActionTargetInfo {
+  /** Include one across all filled slots carrying this requirement. */
+  readonly requiredTargets?: readonly EntityId[] | null
   /** Server-approved pools whose members may be selected together. */
   selectionGroups?: readonly (readonly EntityId[])[] | null
   exclusiveGroups?: readonly (readonly EntityId[])[] | null
@@ -1090,6 +1116,8 @@ export interface LegalActionTargetInfo {
    * server enumerates targets permissively before X is bound.
    */
   readonly xConstrainsPower?: boolean
+  /** Keep only creatures with projected power at most the announced X. */
+  readonly xConstrainsPowerAtMost?: boolean
   /**
    * True when this requirement's max-count scales with the chosen X
    * (TargetObject.dynamicMaxCount == XValue server-side). The client must clamp
@@ -1152,6 +1180,8 @@ export interface LegalActionInfo {
    * [LegalActionTargetInfo.xConstrainsPower].
    */
   readonly xConstrainsTargetPower?: boolean
+  /** Keep only creatures with projected power at most the announced X. */
+  readonly xConstrainsTargetPowerAtMost?: boolean
   /**
    * True when the (single) target requirement's max-count scales with the chosen X
    * (e.g. Builder's Bane: "Destroy X target artifacts"). The client must clamp the
@@ -1190,6 +1220,8 @@ export interface LegalActionInfo {
   readonly hasXCost?: boolean
   /** Maximum X value the player can afford (null if not X cost spell) */
   readonly maxAffordableX?: number
+  /** The chosen X is also paid in life (Bond of Agony). `maxAffordableX` is already capped by it. */
+  readonly xAlsoPaidInLife?: boolean
   /**
    * Set when the caster may pay "any amount of mana" as an additional cost (Chorus of the
    * Conclave): the upper bound for the amount picker. Sent back as `additionalManaForCounters`.
@@ -1285,7 +1317,7 @@ export interface LegalActionInfo {
   readonly totalDamageByX?: Readonly<Record<number, number>>
   /** Minimum damage per target (usually 1 per MTG rules) */
   readonly minDamagePerTarget?: number
-  /** What the division divides when it isn't damage — "+1/+1 counter" (Ajani, Sleeper Agent's −3). Absent means damage. */
+  /** What the division divides when it isn't damage — "+1/+1 counter" (Ajani, Sleeper Agent's −3), "damage prevention" (Remedy). Absent means damage. */
   readonly distributionUnit?: string
   /** Which target requirement (index) the division is among, when scoped to one — Magma Opus divides among its "any number of targets", not the permanents it taps. Absent means every chosen target. */
   readonly distributionTargetGroup?: number | null
@@ -1476,10 +1508,8 @@ export interface AdditionalCostInfo {
   readonly tapBatchMaxActivations?: number
   readonly validDiscardTargets?: readonly EntityId[]
   readonly discardCount?: number
-  /**
-   * "Discard two cards with the same name" (Sphinx of the Chimes): validDiscardTargets split into
-   * name groups. One payment takes its cards from a single group.
-   */
+  /** Pick one from each name group instead of staying within the first chosen group. */
+  readonly discardDistinctNames?: boolean
   readonly discardSelectionGroups?: readonly (readonly EntityId[])[] | null
   /**
    * Upper bound for a variable discard ("discard X cards", Channeled Force): pick
@@ -1547,6 +1577,7 @@ export interface AdditionalCostInfo {
    * `RemoveCountersFromYourCreatures` costs (e.g. Dawnhand Dissident's cast cost).
    */
   readonly distributedCounterRemovalTotal?: number
+  readonly counterRemovalSingleObject?: boolean
   /**
    * Combined battlefield + graveyard candidate pool for an `AbilityCost.Craft` sub-cost
    * (CR 702.167a-b). The activator picks `craftMinCount`+ of these to exile alongside the
@@ -1600,8 +1631,14 @@ export interface MulliganCardInfo {
  */
 export interface MulliganDecisionMessage {
   readonly type: 'mulliganDecision'
+  readonly startingHandSize?: number
+  readonly extraHands?: number
+  readonly pregameReveals?: readonly string[]
   readonly hand: readonly EntityId[]
   readonly mulliganCount: number
+  readonly freeMulligansRemaining?: number
+  readonly canMulligan?: boolean
+  readonly canExileAndRedraw?: boolean
   readonly cardsToPutOnBottom: number
   readonly cards: Record<EntityId, MulliganCardInfo>
   readonly isOnThePlay: boolean
@@ -1612,8 +1649,11 @@ export interface MulliganDecisionMessage {
  */
 export interface ChooseBottomCardsMessage {
   readonly type: 'chooseBottomCards'
+  readonly cards?: Record<EntityId, MulliganCardInfo>
   readonly hand: readonly EntityId[]
   readonly cardsToPutOnBottom: number
+  /** The player hasn't kept yet: a mulligan decision about the smaller hand follows. */
+  readonly beforeKeeping?: boolean
 }
 
 /**
@@ -1645,6 +1685,11 @@ export interface GameOverMessage {
   readonly gameId?: string
   /** What changed hands because the game was played for ante (CR 407). Absent/null otherwise. */
   readonly ante?: AnteResult | null
+  /**
+   * A vs-AI quick game the server can replay at once with the same two decks (random pools and the
+   * AI's generated deck included) — send `playAgainVsAi`.
+   */
+  readonly canPlayAgain?: boolean
 }
 
 /**
@@ -1702,6 +1747,17 @@ export interface SealedRuling {
  * Card information for sealed deck building UI.
  */
 export interface SealedCardInfo {
+  readonly conspiracy?: {
+    readonly hiddenNames?: number
+    readonly deckReduction?: number
+    /** Numbers the player may choose from before the game; empty when the card asks for none. */
+    readonly numberChoices?: readonly number[]
+    readonly excludesBasics?: boolean
+    readonly needsEntirePool?: boolean
+  } | null
+  readonly draftAbility?: string | null
+  /** Draft abilities whose pregame exile accepts this card. */
+  readonly pregameExile?: readonly string[]
   readonly name: string
   readonly manaCost: string | null
   readonly typeLine: string
@@ -1748,6 +1804,8 @@ export interface SealedCardInfo {
   readonly keywords?: readonly string[]
   /** Can be a commander on its own (CR 903.3). Absent from older servers. */
   readonly canBeCommander?: boolean
+  /** How this commander loosens the colour identity rule (server-decided); absent when it doesn’t. */
+  readonly commanderIdentityException?: 'CHOOSE_COLOR' | 'RELAXED' | null
   /** Partner abilities by printed name (CR 702.124) — "Partner", "Choose a Background", …. */
   readonly partnerAbilities?: readonly string[]
 }
@@ -1891,6 +1949,7 @@ export interface LobbySettings {
    * 'COMMANDER' = 30/21). A multiplayer table overrides it with 'POD' (40/21) at game start.
    */
   readonly commanderPreset: CommanderPreset
+  readonly freeMulligans?: number
   /** When true, each booster mixes cards from the union of all selected sets. */
   readonly chaosBoosters: boolean
   /** Optional non-booster product ids selected per set code. */
@@ -2009,6 +2068,7 @@ export interface LobbyStoppedMessage {
  * Player received a pack to draft from.
  */
 export interface DraftPackReceivedMessage {
+  readonly draftTable?: DraftTableView
   readonly type: 'draftPackReceived'
   readonly packNumber: number
   readonly pickNumber: number
@@ -2186,6 +2246,7 @@ export interface TournamentMatchStartingMessage {
  * a reconnect), so the client replaces its copy rather than merging.
  */
 export interface BetweenGamesMessage {
+  readonly draftSelections?: DraftSelections | null
   readonly type: 'betweenGames'
   readonly lobbyId: string
   readonly round: number
@@ -2572,6 +2633,7 @@ export type ClientMessage =
   // Game Settings Messages
   | SetFullControlMessage
   | SetPriorityModeMessage
+  | SetNextResponseMessage
   | SetStopOverridesMessage
   | SetAbilityYieldMessage
   | ClearAbilityYieldMessage
@@ -2594,6 +2656,8 @@ export type ClientMessage =
   | SetQuickGameLobbyPublicMessage
   | SetQuickGameLobbyRankedMessage
   | SetQuickGameLobbyAnteMessage
+  | SetQuickGameCommanderVariantMessage
+  | SetQuickGameFreeMulligansMessage
   | SetQuickGameAiDeckMessage
   | AddQuickGameAiMessage
   | RemoveQuickGameAiMessage
@@ -2606,6 +2670,7 @@ export type ClientMessage =
   | { readonly type: 'postGameAddFriend'; readonly gameId: string }
   | { readonly type: 'postGameBlock'; readonly gameId: string; readonly block: boolean }
   | { readonly type: 'postGameLeave'; readonly gameId: string }
+  | { readonly type: 'playAgainVsAi'; readonly gameId: string }
 
 /**
  * Connect to the server with a player name.
@@ -2680,13 +2745,15 @@ export interface SubmitActionMessage {
  */
 export interface KeepHandMessage {
   readonly type: 'keepHand'
+  readonly handIndex?: number
 }
 
 /**
  * Mulligan: shuffle hand back and draw a new hand.
  */
 export interface MulliganMessage {
-  readonly type: 'mulligan'
+  readonly type: 'mulligan' | 'exileAndRedraw'
+  readonly handIndex?: number
 }
 
 /**
@@ -2739,7 +2806,18 @@ export interface JoinSealedGameMessage {
  * for non-commander formats it's ignored. The card name MUST appear in `deckList` — the
  * server validator and engine both rely on this invariant.
  */
+/** Private command-zone choices and sideboard cards set aside for this game. */
+export interface DraftSelections {
+  readonly conspiracies?: readonly {
+    readonly card: string
+    readonly names?: readonly string[]
+    readonly number?: number | null
+  }[]
+  readonly exiled?: Readonly<Record<string, readonly string[]>>
+}
+
 export interface SubmitSealedDeckMessage {
+  readonly draftSelections?: DraftSelections | null
   readonly type: 'submitSealedDeck'
   readonly deckList: Record<string, number>
   readonly commander?: string | null
@@ -2894,12 +2972,13 @@ export function createSubmitActionMessage(action: GameAction, interactionEpoch: 
   return { type: 'submitAction', action, interactionEpoch }
 }
 
-export function createKeepHandMessage(): KeepHandMessage {
-  return { type: 'keepHand' }
+export function createKeepHandMessage(handIndex = 0): KeepHandMessage {
+  return handIndex === 0 ? { type: 'keepHand' } : { type: 'keepHand', handIndex }
 }
 
-export function createMulliganMessage(): MulliganMessage {
-  return { type: 'mulligan' }
+export function createMulliganMessage(exileAndRedraw = false, handIndex = 0): MulliganMessage {
+  if (exileAndRedraw && handIndex > 0) return { type: 'exileAndRedraw', handIndex }
+  return { type: exileAndRedraw ? 'exileAndRedraw' : 'mulligan' }
 }
 
 export function createChooseBottomCardsMessage(cardIds: readonly EntityId[]): ClientChooseBottomCardsMessage {
@@ -2932,9 +3011,11 @@ export function createSubmitSealedDeckMessage(
   secondCommander?: string | null,
   secondCommanderPrinting?: PrintingRef,
   companion?: string | null,
+  draftSelections?: DraftSelections,
 ): SubmitSealedDeckMessage {
   return {
     type: 'submitSealedDeck',
+    ...(draftSelections && { draftSelections }),
     deckList,
     ...(commander ? { commander } : {}),
     ...(cardEntries && cardEntries.length > 0 ? { cardEntries } : {}),
@@ -2980,7 +3061,20 @@ export interface StartTournamentLobbyMessage {
   readonly type: 'startTournamentLobby'
 }
 
+/** Per-seat draft log, public face-up cards, and server-authorized choices. */
+export interface DraftTableView {
+  readonly revision: number
+  readonly prompt?: string | null
+  readonly waitingFor?: string | null
+  readonly actions: readonly string[]
+  readonly entries: readonly string[]
+  readonly faceUp: readonly string[]
+  readonly notes?: readonly string[]
+}
+
 export interface MakePickMessage {
+  readonly draftAction?: number
+  readonly revision?: number
   readonly type: 'makePick'
   readonly cardNames: readonly string[]
 }
@@ -3054,6 +3148,7 @@ export interface UpdateLobbySettingsMessage {
   readonly limitedCopyLimit?: boolean
   /** Commander Draft/Sealed only — 'BRAWL' or 'COMMANDER'. */
   readonly commanderPreset?: CommanderPreset
+  readonly freeMulligans?: number
   /** Toggle Chaos boosters: each pack pulls from the union of selected sets. */
   readonly chaosBoosters?: boolean
   /** Optional non-booster product ids selected per set code. */
@@ -3095,6 +3190,7 @@ export interface ReadyForNextRoundMessage {
 
 /** Between games: play this deck for the rest of the match, and ready up for the next game. */
 export interface SubmitMatchDeckMessage {
+  readonly draftSelections?: DraftSelections | null
   readonly type: 'submitMatchDeck'
   readonly deck: Readonly<Record<string, number>>
   /** Read only from the seat choosing who goes first; omitted / true means "play". */
@@ -3164,14 +3260,21 @@ export interface SetFullControlMessage {
 
 /**
  * Set priority mode for the current game.
- * Values: "auto", "stops", "fullControl"
+ * Values: "auto", "stops", "fullControl", "fast"
  */
 export interface SetPriorityModeMessage {
   readonly type: 'setPriorityMode'
   readonly mode: PriorityModeValue
+  readonly stops?: StopOverrideInfo
 }
 
-export type PriorityModeValue = 'auto' | 'stops' | 'fullControl'
+export interface SetNextResponseMessage {
+  readonly type: 'setNextResponse'
+  readonly enabled: boolean
+  readonly turnNumber: number
+}
+
+export type PriorityModeValue = 'auto' | 'stops' | 'fullControl' | 'fast'
 
 /**
  * A kind of the player's own stack object they keep priority over (when they can respond) instead of
@@ -3307,8 +3410,12 @@ export function createStartSealedLobbyMessage(): StartTournamentLobbyMessage {
   return createStartTournamentLobbyMessage()
 }
 
-export function createMakePickMessage(cardNames: string[]): MakePickMessage {
-  return { type: 'makePick', cardNames }
+export function createMakePickMessage(cardNames: string[], draftAction?: number, revision?: number): MakePickMessage {
+  return {
+    type: 'makePick', cardNames,
+    ...(draftAction !== undefined && { draftAction }),
+    ...(revision !== undefined && { revision }),
+  }
 }
 
 export function createWinstonTakePileMessage(): WinstonTakePileMessage {
@@ -3378,6 +3485,7 @@ export function createUpdateLobbySettingsMessage(
     randomTeams?: boolean
     teamAssignments?: Readonly<Record<string, number>>
     ranked?: boolean
+    freeMulligans?: number
     playingForAnte?: boolean
   }
 ): UpdateLobbySettingsMessage {
@@ -3391,8 +3499,13 @@ export function createReadyForNextRoundMessage(): ReadyForNextRoundMessage {
 export function createSubmitMatchDeckMessage(
   deck: Readonly<Record<string, number>>,
   playFirst?: boolean,
+  draftSelections?: DraftSelections,
 ): SubmitMatchDeckMessage {
-  return playFirst === undefined ? { type: 'submitMatchDeck', deck } : { type: 'submitMatchDeck', deck, playFirst }
+  return {
+    type: 'submitMatchDeck', deck,
+    ...(playFirst === undefined ? {} : { playFirst }),
+    ...(draftSelections && { draftSelections }),
+  }
 }
 
 export function createEditMatchDeckMessage(): EditMatchDeckMessage {
@@ -3438,8 +3551,8 @@ export function createSetFullControlMessage(enabled: boolean): SetFullControlMes
   return { type: 'setFullControl', enabled }
 }
 
-export function createSetPriorityModeMessage(mode: PriorityModeValue): SetPriorityModeMessage {
-  return { type: 'setPriorityMode', mode }
+export function createSetPriorityModeMessage(mode: PriorityModeValue, stops?: StopOverrideInfo): SetPriorityModeMessage {
+  return { type: 'setPriorityMode', mode, ...(stops && { stops }) }
 }
 
 export function createSetStopOverridesMessage(
@@ -3624,6 +3737,8 @@ export interface QuickGameLobbyStateMessage {
   readonly rules?: GameRules
   /** True for a Momir Basic lobby: no deckbuilding, set scopes the creature pool. */
   readonly momirBasic?: boolean
+  readonly commanderVariant?: CommanderVariant
+  readonly freeMulligans?: number
   /** Ranked toggle (host-controlled); only meaningful when [rankedEligible]. */
   readonly ranked?: boolean
   /** Whether ranked is offered for this lobby: a standard 1v1 human-vs-human lobby. */
@@ -3864,6 +3979,7 @@ export interface CreateQuickGameLobbyMessage {
   readonly ranked?: boolean
   /** Start the lobby playing for ante (CR 407). Ignored for a ranked lobby. */
   readonly playingForAnte?: boolean
+  readonly freeMulligans?: number
 }
 
 export interface JoinQuickGameLobbyMessage {
@@ -3936,6 +4052,20 @@ export interface SetQuickGameLobbyRankedMessage {
   readonly ranked: boolean
 }
 
+/** The planar or scheme deck added to a casual Commander quick game. */
+export type CommanderVariant = 'NONE' | 'MARCH_OF_THE_MACHINE' | 'DOCTOR_WHO' | 'ARCHENEMY'
+
+/** Host picks the variant deck. The server rejects it outside a casual 1v1 Commander lobby. */
+export interface SetQuickGameCommanderVariantMessage {
+  readonly type: 'setQuickGameCommanderVariant'
+  readonly variant: CommanderVariant
+}
+
+export interface SetQuickGameFreeMulligansMessage {
+  readonly type: 'setQuickGameFreeMulligans'
+  readonly count: number
+}
+
 /** Host toggles playing for ante (CR 407). The server ignores it while the lobby is ranked. */
 export interface SetQuickGameLobbyAnteMessage {
   readonly type: 'setQuickGameLobbyAnte'
@@ -3967,6 +4097,7 @@ export function createCreateQuickGameLobbyMessage(
   momirBasic?: boolean,
   ranked?: boolean,
   playingForAnte?: boolean,
+  freeMulligans?: number,
 ): CreateQuickGameLobbyMessage {
   return {
     type: 'createQuickGameLobby',
@@ -3977,6 +4108,7 @@ export function createCreateQuickGameLobbyMessage(
     ...(momirBasic ? { momirBasic } : {}),
     ...(ranked ? { ranked } : {}),
     ...(playingForAnte ? { playingForAnte } : {}),
+    ...(freeMulligans != null ? { freeMulligans } : {}),
   }
 }
 export function createJoinQuickGameLobbyMessage(lobbyId: string): JoinQuickGameLobbyMessage {

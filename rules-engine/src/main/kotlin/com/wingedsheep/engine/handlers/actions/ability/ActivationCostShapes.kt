@@ -1,10 +1,16 @@
 package com.wingedsheep.engine.handlers.actions.ability
 
+import com.wingedsheep.engine.core.ActivateAbility
+import com.wingedsheep.engine.mechanics.cost.CostDefinedX
+import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.scripting.AbilityCost
 import com.wingedsheep.sdk.scripting.costs.CostAtom
 import com.wingedsheep.sdk.scripting.costs.manaCostOrNull
+import com.wingedsheep.sdk.scripting.targets.TargetRequirement
+import com.wingedsheep.sdk.scripting.values.DynamicAmount
 
 /*
  * Shape queries over an activated ability's [AbilityCost], shared by the activation stages
@@ -48,8 +54,16 @@ internal fun AbilityCost.firstExileForTotalAtomOrNull(): CostAtom.ExileFromGrave
 internal fun AbilityCost.hasExileAtom(): Boolean = when (this) {
     // A processor-style ExileFrom (destination = GRAVEYARD) exiles nothing, so it names no
     // "exiled as a cost" card.
-    is AbilityCost.Atom -> (atom as? CostAtom.ExileFrom)?.exiles == true || atom is CostAtom.ExileFromGraveyardForTotal
+    is AbilityCost.Atom -> (atom as? CostAtom.ExileFrom)?.exiles == true || atom is CostAtom.ExileFromGraveyardForTotal ||
+        atom is CostAtom.ExileTopOfLibrary
     is AbilityCost.Composite -> costs.any { it.hasExileAtom() }
+    else -> false
+}
+
+/** Whether this cost puts cards from exile into a graveyard — a [CostAtom.ExileFrom] that exiles nothing. */
+internal fun AbilityCost.hasPutIntoGraveyardAtom(): Boolean = when (this) {
+    is AbilityCost.Atom -> (atom as? CostAtom.ExileFrom)?.exiles == false
+    is AbilityCost.Composite -> costs.any { it.hasPutIntoGraveyardAtom() }
     else -> false
 }
 
@@ -92,11 +106,6 @@ internal fun AbilityCost.touchesTapSymbol(): Boolean {
         (this is AbilityCost.Composite && costs.any(costTouchesTapSymbol))
 }
 
-/** Whether this cost taps the creature the source is attached to (bare or inside a composite). */
-internal fun AbilityCost.hasTapAttachedCreatureCost(): Boolean =
-    this is AbilityCost.TapAttachedCreature ||
-        (this is AbilityCost.Composite && costs.any { it is AbilityCost.TapAttachedCreature })
-
 /**
  * Whether this cost removes the source from its current zone — a self-exile, self-sacrifice, or
  * self-bounce. Used to decide whether to snapshot the source's counters before payment so the
@@ -118,6 +127,12 @@ internal fun AbilityCost.exilesOrSacrificesSelf(): Boolean = when (this) {
 internal fun AbilityCost.revealsNotedCreatureType(): Boolean = when (this) {
     is AbilityCost.Atom -> atom is CostAtom.RevealNotedCreatureType
     is AbilityCost.Composite -> costs.any { it.revealsNotedCreatureType() }
+    else -> false
+}
+
+internal fun AbilityCost.revealsChosenOpponent(): Boolean = when (this) {
+    is AbilityCost.Atom -> atom is CostAtom.RevealChosenOpponent
+    is AbilityCost.Composite -> costs.any { it.revealsChosenOpponent() }
     else -> false
 }
 
@@ -214,11 +229,9 @@ internal fun AbilityCost.extractChosenCardExileCost(): CostAtom.ExileFrom? = whe
 }
 
 /**
- * The card zones whose `CostAtom.ExileFrom` is a real choice the activation pauses to ask about —
- * the graveyard (Rust Harvester), the hand (Q, Stacking the Deck's "Exile a card from your hand")
- * and exile (a processor's "put a card an opponent owns from exile into that player's graveyard").
+ * Zones where an unfilled `CostAtom.ExileFrom` payment can need a selection at activation.
  */
-private val CHOSEN_CARD_EXILE_ZONES = setOf(Zone.GRAVEYARD, Zone.HAND, Zone.EXILE)
+private val CHOSEN_CARD_EXILE_ZONES = setOf(Zone.GRAVEYARD, Zone.HAND, Zone.EXILE, Zone.BATTLEFIELD)
 
 /**
  * Pull the [AbilityCost.ExileXFromGraveyard] sub-cost out of an ability cost, or null if none.
@@ -244,17 +257,51 @@ internal fun AbilityCost.extractDiscardXCost(): AbilityCost.DiscardX? =
         else -> null
     }
 
+/** Pull the [AbilityCost.RevealX] sub-cost ("Reveal X white cards from your hand") out of a cost. */
+internal fun AbilityCost.extractRevealXCost(): AbilityCost.RevealX? =
+    when (this) {
+        is AbilityCost.RevealX -> this
+        is AbilityCost.Composite -> costs.filterIsInstance<AbilityCost.RevealX>().firstOrNull()
+        else -> null
+    }
+
+/**
+ * The X a hand pick announces when [action] carries the pick but no X: a measured discard's mana
+ * value, or how many cards a [AbilityCost.RevealX] cost reveals — 0 with an empty hand, where there
+ * is nothing to ask. Null when this cost's pick doesn't announce X, or hasn't been made.
+ */
+internal fun AbilityCost.xAnnouncedByHandPick(state: GameState, action: ActivateAbility): Int? {
+    if (extractRevealXCost() != null && extractManaCost()?.hasX != true) {
+        val revealed = action.costPayment?.revealedCards.orEmpty()
+        val handEmpty = state.getZone(ZoneKey(action.playerId, Zone.HAND)).isEmpty()
+        return revealed.size.takeIf { it > 0 || handEmpty }
+    }
+    return CostDefinedX.announcedByDiscard(state, extractDiscardXCost(), action.costPayment?.discardedCards)
+}
+
 /**
  * Whether an activation with this cost chooses its controller targets *after* a cost pick that
  * announces X (CR 601.2b via CR 602.2b): a variable-permanents cost (Fabrication Foundry, Scrap
- * Welder), or a measured discard — "discard a card with mana value X" (Kozilek, the Great
- * Distortion) — with no `{X}` mana to fix X first. The enumerator, the validator and the
+ * Welder), or — with no `{X}` mana to fix X first — a measured discard, "discard a card with mana
+ * value X" (Kozilek, the Great Distortion), or "reveal X cards from your hand" (Martyr of Bones). The enumerator, the validator and the
  * activation's pauses all ask this one question, so a bare submission is offered, accepted and
  * then asked for its targets in the same cases.
  */
 internal fun AbilityCost.targetsFollowCostChoice(): Boolean =
     extractVariablePermanentsCost() != null ||
-        (extractDiscardXCost()?.count != null && extractManaCost()?.hasX != true)
+        ((extractDiscardXCost()?.count != null || extractRevealXCost() != null) && extractManaCost()?.hasX != true)
+
+/**
+ * The X that [action]'s own targets announce when it names none, for an ability with exactly X
+ * targets ("untap X target lands", Magus of the Candelabra): as many as were chosen (CR 601.2b–c
+ * via CR 602.2b). Null when the targets don't fix X — X is already announced, a second target
+ * requirement shares the list, or a cost pick announces X before the targets are chosen.
+ */
+internal fun AbilityCost.xFixedByTargets(action: ActivateAbility, requirements: List<TargetRequirement>): Int? {
+    val only = requirements.singleOrNull() ?: return null
+    val exactlyX = only.dynamicMinCount == DynamicAmount.XValue && only.dynamicMaxCount == DynamicAmount.XValue
+    return action.targets.size.takeIf { exactlyX && action.xValue == null && !targetsFollowCostChoice() }
+}
 
 /**
  * Pull the [CostAtom.Sacrifice] sub-cost out of an ability cost (top-level [AbilityCost.Atom] or
@@ -262,11 +309,20 @@ internal fun AbilityCost.targetsFollowCostChoice(): Boolean =
  * to detect that an activation needs to pause for a sacrifice-target selection when the player
  * controls more matching permanents than the cost requires (Sage of Lat-Nam, Atog, …).
  */
-/** The put-from-hand-on-library atom in this cost (Leashling), top-level or in a Composite. */
-internal fun AbilityCost.extractPutOnLibraryCost(): CostAtom.PutFromHandOnTopOfLibrary? = when (this) {
-    is AbilityCost.Atom -> atom as? CostAtom.PutFromHandOnTopOfLibrary
+/** The put-on-library atom in this cost, top-level or in a Composite. */
+internal fun AbilityCost.extractPutOnLibraryCost(): CostAtom.PutOnLibrary? = when (this) {
+    is AbilityCost.Atom -> atom as? CostAtom.PutOnLibrary
     is AbilityCost.Composite -> costs.firstNotNullOfOrNull {
-        (it as? AbilityCost.Atom)?.atom as? CostAtom.PutFromHandOnTopOfLibrary
+        (it as? AbilityCost.Atom)?.atom as? CostAtom.PutOnLibrary
+    }
+    else -> null
+}
+
+/** The reveal-from-hand atom in this cost (Illuminated Folio), top-level or in a Composite. */
+internal fun AbilityCost.extractRevealFromHandCost(): CostAtom.RevealFromHand? = when (this) {
+    is AbilityCost.Atom -> atom as? CostAtom.RevealFromHand
+    is AbilityCost.Composite -> costs.firstNotNullOfOrNull {
+        (it as? AbilityCost.Atom)?.atom as? CostAtom.RevealFromHand
     }
     else -> null
 }
@@ -277,6 +333,12 @@ internal fun AbilityCost.extractMillCost(): CostAtom.Mill? = when (this) {
         (it as? AbilityCost.Atom)?.atom as? CostAtom.Mill
     }
     else -> null
+}
+
+internal fun AbilityCost.sacrificesSource(): Boolean = when (this) {
+    AbilityCost.SacrificeSelf -> true
+    is AbilityCost.Composite -> costs.any { it.sacrificesSource() }
+    else -> false
 }
 
 internal fun AbilityCost.extractSacrificeCost(): CostAtom.Sacrifice? = when (this) {

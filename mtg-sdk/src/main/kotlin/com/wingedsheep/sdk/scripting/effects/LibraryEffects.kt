@@ -31,6 +31,30 @@ data class ShuffleLibraryEffect(
 }
 
 /**
+ * A player reorders their graveyard as they choose — "then reorder your graveyard as you choose"
+ * (Fossil Find). The cards stay put (no zone change, no new objects); only their order changes.
+ *
+ * Graveyard order is something the game tracks only when a card in it reads that order (Nether
+ * Shadow, see `CardDefinition.readsGraveyardOrder`), so the engine asks for the new order only then,
+ * and only when the graveyard holds two or more cards that aren't all copies of one card — every
+ * other answer leaves an indistinguishable graveyard.
+ *
+ * Closest neighbours: [ShuffleLibraryEffect] (reorders a zone in place, but at random) and
+ * `MoveCollectionEffect` with `CardOrder.ControllerChooses` (chooses the order of cards *arriving*
+ * in a zone, which would make every card a new object here).
+ */
+@SerialName("ReorderGraveyard")
+@Serializable
+data class ReorderGraveyardEffect(
+    val target: EffectTarget = EffectTarget.Controller
+) : Effect {
+    override val description: String = when (target) {
+        EffectTarget.Controller -> "Reorder your graveyard as you choose"
+        else -> "${target.description.replaceFirstChar { it.uppercase() }} reorders their graveyard as they choose"
+    }
+}
+
+/**
  * Emit a `ScriedEvent` after a scry pipeline finishes resolving. Appended internally
  * by [com.wingedsheep.sdk.dsl.LibraryPatterns.scry] so that "Whenever you scry"
  * triggers (`Triggers.you.scries()`) fire exactly once
@@ -245,6 +269,11 @@ data class ExileFromTopRepeatingEffect(
             append("Deal $damagePerCard damage to you for each card put into your hand this way.")
         }
     }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newMatchFilter = matchFilter.applyTextReplacement(replacer)
+        return if (newMatchFilter === matchFilter) this else copy(matchFilter = newMatchFilter)
+    }
 }
 
 /**
@@ -313,6 +342,11 @@ data class ExileLibraryUntilManaValueEffect(
         append(" library until ")
         append(if (players == Player.You) "you have" else "they have")
         append(" exiled cards with total mana value ${threshold.description} or greater this way")
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newThreshold = threshold.applyTextReplacement(replacer)
+        return if (newThreshold === threshold) this else copy(threshold = newThreshold)
     }
 }
 
@@ -415,6 +449,10 @@ data class ExileLibraryUntilManaValueEffect(
  * and paid (the card's mana value doesn't change). Stamped on the card for this one cast only and
  * removed if the cast never initiates. A free cast has nothing to reduce, so it needs a price.
  *
+ * **Split cards.** A split card is cast as one half (CR 709.3). If no earlier
+ * [SelectionMode.ChooseSpell] picked the face, the caster is asked which half, among those that
+ * could be cast; with none castable nothing is cast.
+ *
  * **Casting it face down.** Set [castFaceDown] for "you may cast that card face down as a 2/2
  * creature spell without paying its mana cost" (Illusionary Mask). The spell is a face-down spell
  * exactly as a morph cast makes one (CR 708.2, 708.4: a nameless, colorless 2/2 creature spell with no
@@ -484,8 +522,13 @@ data class CastFromCollectionWithoutPayingCostEffect(
     val costReduction: Int = 0,
     /** Mana of any type can be spent to cast the spell — see the class KDoc. */
     val withAnyManaType: Boolean = false,
+    /** Restrict the destination rider to spells with one of these types on the chosen face. */
+    val redirectSpellTypes: Set<com.wingedsheep.sdk.core.CardType> = emptySet(),
 ) : Effect {
     init {
+        require(redirectSpellTypes.isEmpty() || insteadOfGraveyard != null) {
+            "A spell type restriction needs a graveyard destination rider"
+        }
         require(!withAnyManaType || payManaCost || alternativeManaCost != null) {
             "withAnyManaType relaxes the mana paid; a free cast needs payManaCost or alternativeManaCost"
         }
@@ -531,7 +574,13 @@ data class CastFromCollectionWithoutPayingCostEffect(
         }
         if (costReduction > 0) append(". It costs {$costReduction} less to cast this way")
         if (withAnyManaType) append(", and mana of any type can be spent to cast that spell")
-        insteadOfGraveyard?.let { append(it.riderText) }
+        insteadOfGraveyard?.let {
+            if (redirectSpellTypes.isEmpty()) append(it.riderText)
+            else {
+                val types = redirectSpellTypes.joinToString(" or ") { type -> type.name.lowercase() }
+                append(it.riderText.replace("that spell", "the $types spell cast this way"))
+            }
+        }
         if (turnsFaceUpInstead) {
             append(". If the creature that spell becomes as it resolves has not been turned face up and would " +
                 "assign or deal damage, be dealt damage, or become tapped, instead it's turned face up and " +
@@ -591,24 +640,13 @@ data class PlayFromCollectionWithoutPayingCostEffect(
  * **Capping the number of casts.** [maxCasts] bounds the loop for the "you may cast **up to N**
  * spells from among them" wording (Doom Reigns Supreme — "up to two"). It is a ceiling, never a
  * floor: the controller may still stop early, and the loop also ends when the collection runs
- * out. `null` (the default) is the uncapped "any number" form. The remaining budget is carried
- * through each loop iteration by the engine's continuation, so a cast that pauses for
- * targets / X / modes resumes with the count already spent. The budget is spent on a cast that
- * *initiates*, not on the pick: choosing a card whose required target has no legal choice
- * (CR 601.2c) casts nothing and leaves the count untouched, though that card is out of the pool
- * for the rest of the loop.
- *
- * **[maxCasts] is only wired for the free form.** No printed card pairs "up to N" with "paying
- * their mana costs", so the facade ([com.wingedsheep.sdk.dsl.Effects.CastUpToNFromCollectionWithoutPayingCost])
- * only offers the `payManaCost = false` combination. The raw constructor does allow both together,
- * but the engine's "did the cast initiate" precondition asks only about legal targets — not about
- * whether the controller can afford the cost — so a pick that is abandoned for want of mana would
- * still spend one of the N. Don't author that combination without wiring the affordability check
- * to match.
+ * out. `null` (the default) is the uncapped "any number" form.
+ * Both limits use the single-spell cast record, even across a pause for targets or modes.
+ * An unsuccessful pick leaves the pool without spending either allowance.
  *
  * **Capping the total mana value.** [maxTotalManaValue] is the "any number of spells with **total
  * mana value N or less** from among them" wording (Uldaros Theorix). It is a budget, spent by the
- * mana value of each spell whose cast *initiates* (the same precondition as [maxCasts]): each
+ * mana value of each spell whose cast *initiates*: each
  * iteration offers only the cards whose mana value still fits in what is left, and the loop ends
  * once nothing fits. A free cast has X = 0 (CR 107.3b), so a card's mana value off the stack is the
  * mana value it is cast with. Like [maxCasts], it is only wired for the free form.
@@ -632,6 +670,11 @@ data class PlayFromCollectionWithoutPayingCostEffect(
  * that has left those zones since it was gathered (cast, put onto the battlefield, back into a
  * library) is dropped from the pool.
  *
+ * [fromLibrary] also offers cards sitting in their owner's library, for the wordings that cast
+ * straight from there: ripple's "reveal the top N cards of your library … you may cast any of those
+ * cards". Leave it off when the cards were moved out of the library first, so that one which has gone
+ * back there is no longer castable.
+ *
  * **Where the spells go.** [insteadOfGraveyard] is the cast-this-way rider "If those spells would
  * be put into your graveyard, exile them instead" (Invoke Calamity): each spell cast by this loop
  * goes there instead of its owner's graveyard — on resolution, when countered, or when it fizzles.
@@ -652,6 +695,7 @@ data class PlayFromCollectionWithoutPayingCostEffect(
  * @property insteadOfGraveyard Where each spell cast by this loop goes instead of its owner's
  *   graveyard, or `null` for the normal destination.
  * @property storeCastTo Pipeline collection the loop publishes every cast card to, or `null`.
+ * @property fromLibrary When true, cards still in their owner's library may be cast from there.
  */
 @SerialName("CastAnyNumberFromCollectionWithoutPayingCost")
 @Serializable
@@ -663,6 +707,9 @@ data class CastAnyNumberFromCollectionWithoutPayingCostEffect(
     val playLands: Boolean = false,
     val insteadOfGraveyard: AfterResolveDestination? = null,
     val storeCastTo: String? = null,
+    /** Evaluated once, before the first choice. Each continuation carries the remaining fixed budget. */
+    val dynamicManaValueBudget: DynamicAmount? = null,
+    val fromLibrary: Boolean = false,
 ) : Effect {
     override val description: String = buildString {
         append(if (playLands) "Play lands and cast spells from among " else "Cast ")
@@ -674,6 +721,7 @@ data class CastAnyNumberFromCollectionWithoutPayingCostEffect(
             }
         )
         if (maxTotalManaValue != null) append(" with total mana value $maxTotalManaValue or less")
+        dynamicManaValueBudget?.let { append(" with total mana value ${it.description} or less") }
         if (!payManaCost) append(" without paying their mana costs")
         when (insteadOfGraveyard) {
             AfterResolveDestination.EXILE -> append(". If those spells would be put into a graveyard, exile them instead")
@@ -683,6 +731,11 @@ data class CastAnyNumberFromCollectionWithoutPayingCostEffect(
                 append(". If those spells would be put into a graveyard, put them into their owners' hands instead")
             null -> {}
         }
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newBudget = dynamicManaValueBudget?.applyTextReplacement(replacer)
+        return if (newBudget === dynamicManaValueBudget) this else copy(dynamicManaValueBudget = newBudget)
     }
 }
 
@@ -729,4 +782,11 @@ data class DiscoverEffect(
     val thenEffect: Effect? = null,
 ) : Effect {
     override val description: String = "Discover ${amount.description}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAmount = amount.applyTextReplacement(replacer)
+        val newThenEffect = thenEffect?.applyTextReplacement(replacer)
+        return if (newAmount === amount && newThenEffect === thenEffect) this
+        else copy(amount = newAmount, thenEffect = newThenEffect)
+    }
 }

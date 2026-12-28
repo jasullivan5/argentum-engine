@@ -690,6 +690,22 @@ class AutoPassManagerTest : FunSpec({
             autoPassManager.shouldAutoPass(state, player1, actions) shouldBe true
         }
 
+        test("STOP during my upkeep for an ability I can use in no other step, while it can be used") {
+            val state = createMockState(player1, player1, Step.UPKEEP)
+            val pass = passPriorityAction(player1)
+            val upkeepOnly = pumpAbilityAction(player1).copy(onlyThisStep = true)
+
+            autoPassManager.shouldAutoPass(state, player1, listOf(pass, upkeepOnly)) shouldBe false
+            // Unaffordable, already used (so no longer offered), or an ability for any time: pass.
+            autoPassManager.shouldAutoPass(state, player1, listOf(pass, upkeepOnly.copy(isAffordable = false))) shouldBe true
+            autoPassManager.shouldAutoPass(state, player1, listOf(pass)) shouldBe true
+            autoPassManager.shouldAutoPass(state, player1, listOf(pass, pumpAbilityAction(player1))) shouldBe true
+            // Someone else's upkeep comes round again before mine does; that one still passes.
+            autoPassManager.shouldAutoPass(
+                createMockState(player2, player1, Step.UPKEEP), player2, listOf(passPriorityAction(player2), pumpAbilityAction(player2).copy(onlyThisStep = true))
+            ) shouldBe true
+        }
+
         test("STOP during my upkeep with an empty library when holding an instant") {
             // The last window before the draw that loses (CR 704.5b) — a Paradox Shaper activation
             // there is what saves the game.
@@ -1463,6 +1479,28 @@ class AutoPassManagerTest : FunSpec({
             autoPassManager.shouldAutoPass(state, player2, actions) shouldBe true
             // With opponent-turn override on UPKEEP: stop
             autoPassManager.shouldAutoPass(state, player2, actions, opponentTurnStops = setOf(Step.UPKEEP)) shouldBe false
+        }
+
+        test("Fast honors a marked step even over an explicitly yielded ability") {
+            val state = createMockState(
+                player1, player2, Step.PRECOMBAT_MAIN, stackEmpty = false, stackControllerId = player2,
+                stackItemType = StackItemType.ABILITY,
+                stackAbilityIdentity = AbilityIdentity("Test", AbilityId("ability")),
+                priorityPlayerYieldsToStack = true,
+            )
+            val actions = listOf(passPriorityAction(player1))
+            autoPassManager.shouldAutoPass(state, player1, actions, fastMode = true) shouldBe true
+            autoPassManager.shouldAutoPass(
+                state, player1, actions, opponentTurnStops = setOf(Step.PRECOMBAT_MAIN), fastMode = true,
+            ) shouldBe false
+        }
+
+        test("Fast labels a marked end step after main two") {
+            val state = createMockState(player1, player1, Step.POSTCOMBAT_MAIN)
+            autoPassManager.getNextStopPoint(state, player1, true, fastMode = true) shouldBe "End Turn"
+            autoPassManager.getNextStopPoint(
+                state, player1, true, myTurnStops = setOf(Step.END), fastMode = true,
+            ) shouldBe "To End Step"
         }
 
         test("Stop override does not apply when stack is non-empty") {

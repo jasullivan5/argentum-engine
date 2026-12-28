@@ -648,35 +648,33 @@
         "toughness": 3
     },
     "script": {
-        "staticAbilities": [
+        "triggeredAbilities": [
             {
-                "type": "GrantTriggeredAbility",
-                "ability": {
-                    "id": "Brood Sliver:1",
-                    "trigger": {
-                        "type": "DealsDamageEvent",
-                        "damageType": "DamageCombat",
-                        "recipient": {
-                            "type": "RecipientPlayer",
-                            "player": "Any"
-                        }
+                "id": "Brood Sliver:1",
+                "trigger": {
+                    "type": "DealsDamageEvent",
+                    "damageType": "DamageCombat",
+                    "recipient": {
+                        "type": "RecipientPlayer",
+                        "player": "Any"
                     },
-                    "effect": {
-                        "type": "Gated",
-                        "gate": "Gate.MayDecide",
-                        "then": {
-                            "type": "CreateToken",
-                            "power": 1,
-                            "toughness": 1,
-                            "colors": [],
-                            "creatureTypes": [
-                                "Sliver"
-                            ]
-                        }
-                    }
+                    "sourceFilter": "permanent Sliver"
                 },
-                "filter": {
-                    "baseFilter": "permanent Sliver"
+                "binding": "ANY",
+                "effect": {
+                    "type": "Gated",
+                    "gate": "Gate.MayDecide",
+                    "then": {
+                        "type": "CreateToken",
+                        "power": 1,
+                        "toughness": 1,
+                        "colors": [],
+                        "creatureTypes": [
+                            "Sliver"
+                        ],
+                        "controller": "ControllerOfTriggeringEntity"
+                    },
+                    "decisionMaker": "ControllerOfTriggeringEntity"
                 }
             }
         ]
@@ -2144,7 +2142,7 @@
                             "source": {
                                 "type": "TopOfLibrary",
                                 "count": {
-                                    "type": "Count",
+                                    "type": "AggregateZone",
                                     "player": "TriggeringPlayer",
                                     "zone": "Hand"
                                 },
@@ -2557,22 +2555,21 @@
         "toughness": 3
     },
     "script": {
-        "staticAbilities": [
+        "triggeredAbilities": [
             {
-                "type": "GrantTriggeredAbility",
-                "ability": {
-                    "id": "Essence Sliver:1",
-                    "trigger": "DealsDamageEvent",
-                    "effect": {
-                        "type": "GainLife",
-                        "amount": {
-                            "type": "ContextProperty",
-                            "key": "TRIGGER_DAMAGE_AMOUNT"
-                        }
-                    }
+                "id": "Essence Sliver:1",
+                "trigger": {
+                    "type": "DealsDamageEvent",
+                    "sourceFilter": "permanent Sliver"
                 },
-                "filter": {
-                    "baseFilter": "permanent Sliver"
+                "binding": "ANY",
+                "effect": {
+                    "type": "GainLife",
+                    "amount": {
+                        "type": "ContextProperty",
+                        "key": "TRIGGER_DAMAGE_AMOUNT"
+                    },
+                    "target": "ControllerOfTriggeringEntity"
                 }
             }
         ]
@@ -3250,7 +3247,8 @@
                             "type": "ForceSacrifice",
                             "filter": "creature",
                             "target": "Controller"
-                        }
+                        },
+                        "hasWinner": false
                     }
                 }
             }
@@ -4426,7 +4424,7 @@
                 "interveningIf": {
                     "type": "Compare",
                     "left": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "TriggeringPlayer",
                         "zone": "Hand"
                     },
@@ -5177,7 +5175,7 @@
     "name": "Phage the Untouchable",
     "manaCost": "{3}{B}{B}{B}{B}",
     "typeLine": "Legendary Creature — Avatar Minion",
-    "oracleText": "When Phage the Untouchable enters, if you didn't cast it from your hand, you lose the game.\nWhenever Phage the Untouchable deals combat damage to a creature, destroy that creature. It can't be regenerated.\nWhenever Phage the Untouchable deals combat damage to a player, that player loses the game.",
+    "oracleText": "When Phage enters, if you didn't cast it from your hand, you lose the game.\nWhenever Phage deals combat damage to a creature, destroy that creature. It can't be regenerated.\nWhenever Phage deals combat damage to a player, that player loses the game.",
     "creatureStats": {
         "power": 4,
         "toughness": 4
@@ -5196,7 +5194,12 @@
                 },
                 "interveningIf": {
                     "type": "Not",
-                    "condition": "WasCastFromHand"
+                    "condition": {
+                        "type": "WasCast",
+                        "zone": "Hand",
+                        "caster": "You",
+                        "zoneOwner": "You"
+                    }
                 }
             },
             {
@@ -5301,7 +5304,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -6749,33 +6754,31 @@
         "toughness": 3
     },
     "script": {
-        "staticAbilities": [
+        "triggeredAbilities": [
             {
-                "type": "GrantTriggeredAbility",
-                "ability": {
-                    "id": "Synapse Sliver:1",
-                    "trigger": {
-                        "type": "DealsDamageEvent",
-                        "damageType": "DamageCombat",
-                        "recipient": {
-                            "type": "RecipientPlayer",
-                            "player": "Any"
-                        }
+                "id": "Synapse Sliver:1",
+                "trigger": {
+                    "type": "DealsDamageEvent",
+                    "damageType": "DamageCombat",
+                    "recipient": {
+                        "type": "RecipientPlayer",
+                        "player": "Any"
                     },
-                    "effect": {
-                        "type": "Gated",
-                        "gate": "Gate.MayDecide",
-                        "then": {
-                            "type": "DrawCards",
-                            "count": {
-                                "type": "Fixed",
-                                "amount": 1
-                            }
-                        }
-                    }
+                    "sourceFilter": "permanent Sliver"
                 },
-                "filter": {
-                    "baseFilter": "permanent Sliver"
+                "binding": "ANY",
+                "effect": {
+                    "type": "Gated",
+                    "gate": "Gate.MayDecide",
+                    "then": {
+                        "type": "DrawCards",
+                        "count": {
+                            "type": "Fixed",
+                            "amount": 1
+                        },
+                        "target": "ControllerOfTriggeringEntity"
+                    },
+                    "decisionMaker": "ControllerOfTriggeringEntity"
                 }
             }
         ]
@@ -6904,37 +6907,33 @@
         "toughness": 3
     },
     "script": {
-        "staticAbilities": [
+        "triggeredAbilities": [
             {
-                "type": "GrantTriggeredAbility",
-                "ability": {
-                    "id": "Toxin Sliver:1",
-                    "trigger": {
-                        "type": "DealsDamageEvent",
-                        "damageType": "DamageCombat",
-                        "recipient": {
-                            "type": "RecipientObject",
-                            "filter": "creature"
-                        }
+                "id": "Toxin Sliver:1",
+                "trigger": {
+                    "type": "DealsDamageEvent",
+                    "damageType": "DamageCombat",
+                    "recipient": {
+                        "type": "RecipientObject",
+                        "filter": "creature"
                     },
-                    "effect": {
-                        "type": "Composite",
-                        "effects": [
-                            {
-                                "type": "CantBeRegenerated",
-                                "target": "TriggeringEntity"
-                            },
-                            {
-                                "type": "MoveToZone",
-                                "target": "TriggeringEntity",
-                                "destination": "Graveyard",
-                                "byDestruction": true
-                            }
-                        ]
-                    }
+                    "sourceFilter": "permanent Sliver"
                 },
-                "filter": {
-                    "baseFilter": "permanent Sliver"
+                "binding": "ANY",
+                "effect": {
+                    "type": "Composite",
+                    "effects": [
+                        {
+                            "type": "CantBeRegenerated",
+                            "target": "DamageRecipient"
+                        },
+                        {
+                            "type": "MoveToZone",
+                            "target": "DamageRecipient",
+                            "destination": "Graveyard",
+                            "byDestruction": true
+                        }
+                    ]
                 }
             }
         ]

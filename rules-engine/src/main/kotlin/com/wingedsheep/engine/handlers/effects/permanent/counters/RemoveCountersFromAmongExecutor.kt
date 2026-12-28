@@ -39,6 +39,7 @@ class RemoveCountersFromAmongExecutor(
     ): EffectResult {
         val counts = BattlefieldFilterUtils
             .findMatchingOnBattlefield(state, effect.filter, context, predicateEvaluator = predicateEvaluator)
+            .filter { state.projectedState.canRemoveCounters(it, effect.counterType) }
             .associateWith { state.getEntity(it)?.get<CountersComponent>()?.getCount(effect.counterType) ?: 0 }
             .filterValues { it > 0 }
 
@@ -48,7 +49,7 @@ class RemoveCountersFromAmongExecutor(
 
         val sourceId = context.sourceId ?: context.controllerId
         val sourceName = state.getEntity(sourceId)?.get<CardComponent>()?.name ?: "Ability"
-        val total = counts.values.sum()
+        val total = counts.values.sum().coerceAtMost(effect.maxTotal ?: Int.MAX_VALUE)
 
         val decision = { decisionId: String -> DistributeDecision(
             id = decisionId,

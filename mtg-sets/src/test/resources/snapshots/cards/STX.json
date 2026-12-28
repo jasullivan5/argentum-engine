@@ -215,7 +215,8 @@
                                     "type": "BoundVariable",
                                     "name": "t0"
                                 },
-                                "duration": "UntilYourNextTurn"
+                                "duration": "UntilYourNextTurn",
+                                "gainsAbility": false
                             }
                         ]
                     },
@@ -1853,15 +1854,17 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            "IsNonland",
-                                            "IsPermanent",
-                                            {
-                                                "type": "Not",
-                                                "predicate": "IsCreature"
-                                            }
-                                        ]
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                "IsNonland",
+                                                "IsPermanent",
+                                                {
+                                                    "type": "Not",
+                                                    "predicate": "IsCreature"
+                                                }
+                                            ]
+                                        }
                                     }
                                 },
                                 "storeAs": "destroyAll_gathered"
@@ -3057,7 +3060,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
@@ -3628,7 +3631,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "nonland permanent mv<=2"
+                                "group": {
+                                    "baseFilter": "nonland permanent mv<=2"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -4067,7 +4072,15 @@
                         {
                             "type": "TargetObject",
                             "filter": {
-                                "baseFilter": "creature ctrl:opponent"
+                                "baseFilter": {
+                                    "cardPredicates": [
+                                        "IsCreature"
+                                    ],
+                                    "controllerPredicate": {
+                                        "type": "ControllerNot",
+                                        "predicate": "ControlledByYou"
+                                    }
+                                }
                             },
                             "id": "t1"
                         }
@@ -4336,7 +4349,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "nonland permanent"
+                                "group": {
+                                    "baseFilter": "nonland permanent"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -4449,7 +4464,21 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature|planeswalker ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            {
+                                "type": "Or",
+                                "predicates": [
+                                    "IsCreature",
+                                    "IsPlaneswalker"
+                                ]
+                            }
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -7316,7 +7345,8 @@
                                     "amount": 3
                                 }
                             },
-                            "storeSelected": "discarded"
+                            "storeSelected": "discarded",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -7773,15 +7803,19 @@
             "powerModifier": {
                 "type": "Multiply",
                 "amount": {
-                    "type": "IfPositive",
-                    "amount": {
+                    "type": "Max",
+                    "left": {
+                        "type": "Fixed",
+                        "amount": 0
+                    },
+                    "right": {
                         "type": "Subtract",
                         "left": {
                             "type": "Fixed",
                             "amount": 7
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": {
                                 "type": "ControllerOf",
                                 "targetDescription": "target creature"
@@ -7795,15 +7829,19 @@
             "toughnessModifier": {
                 "type": "Multiply",
                 "amount": {
-                    "type": "IfPositive",
-                    "amount": {
+                    "type": "Max",
+                    "left": {
+                        "type": "Fixed",
+                        "amount": 0
+                    },
+                    "right": {
                         "type": "Subtract",
                         "left": {
                             "type": "Fixed",
                             "amount": 7
                         },
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": {
                                 "type": "ControllerOf",
                                 "targetDescription": "target creature"
@@ -9602,7 +9640,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Graveyard"
                             },
@@ -12446,7 +12484,7 @@
                             "type": "AddDynamicCounters",
                             "counterType": "PLUS_ONE_PLUS_ONE",
                             "amount": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
@@ -13532,7 +13570,9 @@
                                             "type": "GatherCards",
                                             "source": {
                                                 "type": "BattlefieldMatching",
-                                                "filter": "creature",
+                                                "group": {
+                                                    "baseFilter": "creature"
+                                                },
                                                 "player": "You"
                                             },
                                             "storeAs": "multipleChoiceCreatures"
@@ -17374,7 +17414,10 @@
                         "descriptionOverride": "Learn"
                     }
                 },
-                "interveningIf": "WasCast"
+                "interveningIf": {
+                    "type": "WasCast",
+                    "caster": "You"
+                }
             }
         ],
         "replacementEffects": [
@@ -18436,7 +18479,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature|planeswalker"
+                                "group": {
+                                    "baseFilter": "creature|planeswalker"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -20404,7 +20449,7 @@
                     "to": "Graveyard"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -20563,7 +20608,7 @@
                     "to": "Graveyard"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -21628,7 +21673,7 @@
                         "type": "GreatestAmongPlayers",
                         "players": "EachOpponent",
                         "inner": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -21637,7 +21682,7 @@
                     "right": {
                         "type": "Add",
                         "left": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         },
@@ -21665,14 +21710,14 @@
                             "type": "GreatestAmongPlayers",
                             "players": "EachOpponent",
                             "inner": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             }
                         },
                         "operator": "GT",
                         "right": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         }
@@ -22247,7 +22292,7 @@
                                         {
                                             "type": "Compare",
                                             "left": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "You",
                                                 "zone": "Hand"
                                             },
@@ -22260,7 +22305,7 @@
                                         {
                                             "type": "Compare",
                                             "left": {
-                                                "type": "Count",
+                                                "type": "AggregateZone",
                                                 "player": "You",
                                                 "zone": "Hand"
                                             },
@@ -22323,7 +22368,7 @@
                         "condition": {
                             "type": "Compare",
                             "left": {
-                                "type": "Count",
+                                "type": "AggregateZone",
                                 "player": "You",
                                 "zone": "Hand"
                             },
@@ -22819,7 +22864,21 @@
                                     {
                                         "type": "TargetObject",
                                         "filter": {
-                                            "baseFilter": "creature|planeswalker ctrl:opponent"
+                                            "baseFilter": {
+                                                "cardPredicates": [
+                                                    {
+                                                        "type": "Or",
+                                                        "predicates": [
+                                                            "IsCreature",
+                                                            "IsPlaneswalker"
+                                                        ]
+                                                    }
+                                                ],
+                                                "controllerPredicate": {
+                                                    "type": "ControllerNot",
+                                                    "predicate": "ControlledByYou"
+                                                }
+                                            }
                                         },
                                         "id": "t0"
                                     }

@@ -2,6 +2,7 @@ package com.wingedsheep.engine.handlers.effects.permanent.counters
 
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.core.CountersAddedEvent
 import com.wingedsheep.engine.core.EffectResult
@@ -31,7 +32,17 @@ class AddCountersExecutor(
         state: GameState,
         effect: AddCountersEffect,
         context: EffectContext
-    ): EffectResult = place(state, effect, context)
+    ): EffectResult {
+        // "Each opponent gets a poison counter" names several players: each gets their own.
+        val players = (effect.target as? EffectTarget.PlayerRef)?.let { context.resolvePlayerTargets(it, state) }.orEmpty()
+        if (players.size < 2 && context.resolvePlayerTarget(effect.target, state) != null || players.isEmpty()) {
+            return place(state, effect, context)
+        }
+        return players.fold(EffectResult.success(state)) { done, player ->
+            val placed = place(done.state, effect.copy(target = EffectTarget.SpecificEntity(player)), context)
+            EffectResult.success(placed.state, done.events + placed.events)
+        }
+    }
 
     internal fun place(
         state: GameState,
@@ -48,7 +59,15 @@ class AddCountersExecutor(
             context.resolveTarget(effect.target, state)
         } ?: return EffectResult.error(state, "No valid target for counters")
 
-        return placeOn(state, targetId, effect.counterType, effect.count, context, totalLimit)
+        // "Put a counter on this creature" after it was sacrificed to pay for it, or after it traded with
+        // the creature it damaged (Vampiric Embrace): its card in the graveyard isn't one.
+        if ((effect.target == EffectTarget.Self || effect.target == EffectTarget.DamageSource) &&
+            state.logicalZone(targetId)?.zoneType == Zone.GRAVEYARD
+        ) {
+            return EffectResult.success(state, emptyList())
+        }
+
+        return placeOn(state, targetId, effect.counterType, effect.count, context, totalLimit, byEffect = !effect.asCost)
     }
 
     /** Synchronous placement on one resolved recipient; no settling or trigger processing here. */
@@ -58,7 +77,8 @@ class AddCountersExecutor(
         counterType: CounterType,
         count: Int,
         context: EffectContext,
-        totalLimit: Int? = null
+        totalLimit: Int? = null,
+        byEffect: Boolean = true
     ): EffectResult {
         // Preserve upstream's deferred placement for permanent spells entering with counters.
         EntersWithReplacements.oweToSpell(state, targetId, counterType, count)
@@ -73,7 +93,7 @@ class AddCountersExecutor(
         // Apply counter placement replacement effects (e.g., Hardened Scales)
         val replacedCount = ReplacementEffectUtils.applyCounterPlacementModifiers(
             state, targetId, counterType, count, placerId = context.controllerId,
-            predicateEvaluator = predicateEvaluator, byEffect = true
+            predicateEvaluator = predicateEvaluator, byEffect = byEffect
         )
 
         val modifiedCount = if (totalLimit == null) replacedCount else

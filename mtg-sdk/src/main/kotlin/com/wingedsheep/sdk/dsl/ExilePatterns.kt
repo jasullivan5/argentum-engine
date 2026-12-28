@@ -4,17 +4,15 @@ import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Step
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.dsl.PipelineBuilder.Companion.namedPattern
 import com.wingedsheep.sdk.scripting.effects.CardDestination
 import com.wingedsheep.sdk.scripting.effects.CardSource
 import com.wingedsheep.sdk.scripting.effects.CompositeEffect
 import com.wingedsheep.sdk.scripting.effects.CreateDelayedTriggerEffect
 import com.wingedsheep.sdk.scripting.effects.CreateTokenEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
-import com.wingedsheep.sdk.scripting.effects.GatherCardsEffect
-import com.wingedsheep.sdk.scripting.effects.GrantMayPlayFromExileEffect
 import com.wingedsheep.sdk.scripting.effects.GrantPlayWithoutPayingCostEffect
 import com.wingedsheep.sdk.scripting.effects.MayPlayExpiry
-import com.wingedsheep.sdk.scripting.effects.MoveCollectionEffect
 import com.wingedsheep.sdk.scripting.effects.MoveToZoneEffect
 import com.wingedsheep.sdk.scripting.effects.ShuffleLibraryEffect
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
@@ -33,7 +31,7 @@ object ExilePatterns {
             MoveToZoneEffect(target, Zone.EXILE),
             CreateDelayedTriggerEffect(
                 step = Step.END,
-                effect = MoveToZoneEffect(target, Zone.BATTLEFIELD)
+                effect = MoveToZoneEffect(target, Zone.BATTLEFIELD, fromZone = Zone.EXILE)
             )
         )
     )
@@ -41,20 +39,9 @@ object ExilePatterns {
     fun exileGroupAndLink(
         filter: GroupFilter,
         storeAs: String = "linked_exile"
-    ): CompositeEffect = CompositeEffect(listOf(
-        GatherCardsEffect(
-            source = CardSource.BattlefieldMatching(
-                filter = filter.baseFilter,
-                excludeSelf = true
-            ),
-            storeAs = storeAs
-        ),
-        MoveCollectionEffect(
-            from = storeAs,
-            destination = CardDestination.ToZone(Zone.EXILE),
-            linkToSource = true
-        )
-    ))
+    ): CompositeEffect = namedPattern {
+        exile(gather(filter.other(), name = storeAs), linkToSource = true)
+    }
 
     /**
      * Gather everything in the source's linked-exile pile and move it to [destination] — the shared
@@ -69,17 +56,10 @@ object ExilePatterns {
         destination: CardDestination = CardDestination.ToZone(Zone.BATTLEFIELD),
         underOwnersControl: Boolean = false,
         storeAs: String = "linked_return"
-    ): CompositeEffect = CompositeEffect(listOf(
-        GatherCardsEffect(
-            source = CardSource.FromLinkedExile(),
-            storeAs = storeAs
-        ),
-        MoveCollectionEffect(
-            from = storeAs,
-            destination = destination,
-            underOwnersControl = underOwnersControl
-        )
-    ))
+    ): CompositeEffect = namedPattern {
+        val linked = gather(CardSource.FromLinkedExile(), name = storeAs)
+        move(linked, destination, underOwnersControl = underOwnersControl)
+    }
 
     fun returnLinkedExileToHand(storeAs: String = "linked_return_hand"): CompositeEffect =
         returnLinkedExile(
@@ -100,17 +80,10 @@ object ExilePatterns {
         storeAs = storeAs
     )
 
-    fun takeFromLinkedExile(storeAs: String = "linked_take"): CompositeEffect = CompositeEffect(listOf(
-        GatherCardsEffect(
-            source = CardSource.FromLinkedExile(count = 1),
-            storeAs = storeAs
-        ),
-        MoveCollectionEffect(
-            from = storeAs,
-            destination = CardDestination.ToZone(Zone.HAND),
-            unlinkFromSource = true
-        )
-    ))
+    fun takeFromLinkedExile(storeAs: String = "linked_take"): CompositeEffect = namedPattern {
+        val card = gather(CardSource.FromLinkedExile(count = 1), name = storeAs)
+        move(card, CardDestination.ToZone(Zone.HAND), unlinkFromSource = true)
+    }
 
     /**
      * Impulse draw: exile the top [count] cards of your library, then grant permission to play
@@ -121,7 +94,7 @@ object ExilePatterns {
      * Named MTG mechanic ("impulse draw") with multiple users — Irascible Wolverine (1),
      * Annie Flash, the Veteran (2), etc.
      *
-     * [player] is whose library is exiled from and who may play the cards — "you" by default;
+     * [player] is the single player whose library supplies the cards and who may play them — "you" by default,
      * `Player.TriggeringPlayer` for "*they* exile the top card of *their* library. *They* may play
      * it this turn" (Urabrask, Heretic Praetor's replaced draw).
      */
@@ -141,32 +114,15 @@ object ExilePatterns {
         expiry: MayPlayExpiry = MayPlayExpiry.EndOfTurn,
         storeAs: String = "impulseExiled",
         player: Player = Player.You
-    ): Effect = CompositeEffect(listOf(
-        GatherCardsEffect(
-            source = CardSource.TopOfLibrary(count, player),
-            storeAs = storeAs
-        ),
-        MoveCollectionEffect(
-            from = storeAs,
-            destination = CardDestination.ToZone(Zone.EXILE)
-        ),
-        if (player == Player.You) GrantMayPlayFromExileEffect(storeAs, expiry)
-        else GrantMayPlayFromExileEffect(storeAs, expiry, recipient = EffectTarget.PlayerRef(player))
-    ))
+    ): Effect = namedPattern {
+        this.impulse(count, expiry, player, name = storeAs)
+    }
 
-    fun shuffleAndExileTopPlayFree(): Effect = CompositeEffect(listOf(
-        ShuffleLibraryEffect(),
-        GatherCardsEffect(
-            source = CardSource.TopOfLibrary(DynamicAmount.Fixed(1)),
-            storeAs = "exiledCard"
-        ),
-        MoveCollectionEffect(
-            from = "exiledCard",
-            destination = CardDestination.ToZone(Zone.EXILE)
-        ),
-        GrantMayPlayFromExileEffect("exiledCard"),
-        GrantPlayWithoutPayingCostEffect("exiledCard")
-    ))
+    fun shuffleAndExileTopPlayFree(): Effect = namedPattern {
+        run(ShuffleLibraryEffect())
+        val card = this.impulse(name = "exiledCard")
+        run(Effects.GrantPlayWithoutPayingCost(card))
+    }
 
     fun exileAndReplaceWithToken(
         target: EffectTarget,

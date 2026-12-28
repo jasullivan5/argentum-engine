@@ -34,8 +34,10 @@ import kotlinx.serialization.Serializable
 data class PlayerIs(
     val subject: Player = Player.TriggeringPlayer,
     val player: Player,
+    val opponentOf: Boolean = false,
 ) : Condition {
-    override val description: String = "if ${subject.description} is ${player.description}"
+    override val description: String = if (opponentOf) "if ${subject.description} is an opponent of ${player.description}"
+        else "if ${subject.description} is ${player.description}"
 }
 
 /**
@@ -173,6 +175,24 @@ enum class ComparisonOperator {
             GT -> "greater than"
             GTE -> "at least"
         }
+
+    /** Whether "[left] (this) [right]" is true. */
+    fun holds(left: Int, right: Int): Boolean = when (this) {
+        LT -> left < right
+        LTE -> left <= right
+        EQ -> left == right
+        NEQ -> left != right
+        GT -> left > right
+        GTE -> left >= right
+    }
+
+    /** The comparison as a card prints it after a characteristic: "power 2", "power 2 or less". */
+    internal fun phraseFor(value: Int): String = when (this) {
+        EQ -> "$value"
+        LTE -> "$value or less"
+        GTE -> "$value or greater"
+        else -> "$phrase $value"
+    }
 }
 
 /**
@@ -239,7 +259,7 @@ data class Compare(
  * [amount] is measured **once per player**, with [Player.You] inside it rebound to the player
  * being measured — the same rebinding [com.wingedsheep.sdk.scripting.values.DynamicAmount.GreatestAmongPlayers]
  * and `ForEachPlayer` do. Write it from that player's own side: `LifeTotal(Player.You)`,
- * `Count(Player.You, Zone.HAND)`, a battlefield count of `Player.You`'s permanents (read from
+ * `AggregateZone(Player.You, Zone.HAND)`, a battlefield count of `Player.You`'s permanents (read from
  * projected state, so animated lands and lost types are honoured).
  *
  * [includeTies] is the axis between the two printed wordings:
@@ -270,12 +290,11 @@ data class PlayerHasMost(
         // "has the most life" / "controls more lands": the printed verb + noun for the amounts the
         // wording takes, falling back to the amount's own phrase for anything else.
         val (verb, noun) = when (amount) {
-            DynamicAmount.YourLifeTotal -> "has" to "life"
             is DynamicAmount.LifeTotal -> "has" to "life"
-            is DynamicAmount.Count -> when (amount.zone) {
-                Zone.BATTLEFIELD -> "controls" to DynamicAmount.pluralize(amount.filter.description)
-                else -> "has" to "${DynamicAmount.pluralize(amount.filter.description)} in ${amount.zone.name.lowercase()}"
-            }
+            is DynamicAmount.AggregateZone ->
+                if (amount.aggregation == Aggregation.COUNT) {
+                    "has" to "${DynamicAmount.pluralize(amount.filter.description)} in ${amount.zone.name.lowercase()}"
+                } else "has" to "of ${amount.description}"
             is DynamicAmount.AggregateBattlefield ->
                 if (amount.aggregation == Aggregation.COUNT && amount.property == null && amount.counterType == null) {
                     "controls" to DynamicAmount.pluralize(amount.filter.description)

@@ -50,6 +50,7 @@ export type ClientEvent =
   | MutatedEvent
   | TransformedEvent
   | DieRolledEvent
+  | VariantDeckEvent
   | CoinFlippedEvent
   | CardFlippedOntoBattlefieldEvent
   | TurnChangedEvent
@@ -418,7 +419,7 @@ export interface CardsRevealedEvent {
   readonly cardNames: readonly string[]
   readonly imageUris: readonly (string | null)[]
   readonly source: string | null
-  /** Owner of each revealed card (parallel to cardIds); set for multi-player reveals. */
+  /** Owner of each revealed card (parallel to cardIds); set when any card isn't the revealing player's own. */
   readonly cardOwnerIds?: readonly EntityId[]
   /** Set when the reveal represents a zone transition (e.g., GRAVEYARD → HAND). */
   readonly fromZone?: string | null
@@ -469,7 +470,9 @@ export interface CardFlippedOntoBattlefieldEvent {
 export interface CoinFlippedEvent {
   readonly type: 'coinFlipped'
   readonly playerId: EntityId
-  readonly won: boolean
+  readonly heads: boolean
+  /** Whether the flipper won; null when nobody wins or loses this flip (heads/tails only, or ignored). */
+  readonly won: boolean | null
   readonly sourceId: EntityId
   readonly sourceName: string
   /**
@@ -702,6 +705,13 @@ export interface CreatureEnlistedEvent {
 export interface AttackCancelledEvent {
   readonly type: 'attackCancelled'
   readonly playerId: string
+  readonly description: string
+}
+
+export interface VariantDeckEvent {
+  readonly type: 'variantDeck'
+  readonly playerId: EntityId
+  readonly cardId: EntityId | null
   readonly description: string
 }
 

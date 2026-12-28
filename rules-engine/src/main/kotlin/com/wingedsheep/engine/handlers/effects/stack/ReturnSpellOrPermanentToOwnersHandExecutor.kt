@@ -38,15 +38,13 @@ class ReturnSpellOrPermanentToOwnersHandExecutor(
     override val effectType: KClass<ReturnSpellOrPermanentToOwnersHandEffect> =
         ReturnSpellOrPermanentToOwnersHandEffect::class
 
-    // Bounce is always to hand, so the entering-permanent recursion can never fire. A throwing
-    // stub rather than a real executor keeps that assumption honest: if this delegation ever
-    // grows a battlefield destination, it fails here instead of silently skipping the entering
-    // permanent's OnEnterRun replacement.
+    // The recursion only serves "both cards of a departed meld", and a bounce names a live spell or
+    // permanent. A throwing stub keeps that assumption honest.
     private val permanentBounce = MoveToZoneEffectExecutor(
         zones,
         cardRegistry,
         effectExecutor = { _, _, _ ->
-            error("ReturnSpellOrPermanentToOwnersHandExecutor bounces to hand; nothing enters the battlefield")
+            error("ReturnSpellOrPermanentToOwnersHandExecutor bounces one live object, never a departed meld")
         },
         targetFinder = targetFinder
     )
@@ -70,9 +68,10 @@ class ReturnSpellOrPermanentToOwnersHandExecutor(
                 ?: return EffectResult.error(state, "Cannot determine spell owner")
 
             // Flashback / aftermath / jump-start: exiled instead of returning to hand (CR 702.34a).
-            val destZone = com.wingedsheep.engine.mechanics.stack.StackExitRider.overrideZone(container) ?: Zone.HAND
+            val (asked, destZone) = com.wingedsheep.engine.mechanics.stack.StackExitRider
+                .exitZone(state, targetId, container, Zone.HAND)
             val (newState, event) = com.wingedsheep.engine.mechanics.stack.StackExitRider
-                .moveOffStack(state, targetId, ownerId, destZone) ?: return EffectResult.success(state)
+                .moveOffStack(asked, targetId, ownerId, destZone) ?: return EffectResult.success(state)
             return EffectResult.success(newState, listOf(event))
         }
 

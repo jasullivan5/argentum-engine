@@ -45,12 +45,57 @@ class SwirlTheMistsScenarioTest : ScenarioTestBase() {
 
     private fun TestGame.keywords(id: EntityId): Set<String> = state.projectedState.getKeywords(id)
 
-    private fun TestGame.doomBladeTargets(): List<EntityId> =
+    private fun TestGame.doomBladeAction() =
         getLegalActions(1)
             .filter { (it.action as? CastSpell)?.let { a -> state.getEntity(a.cardId)?.get<CardComponent>()?.name } == "Doom Blade" }
-            .flatMap { it.validTargets.orEmpty() }
+            .single()
 
     init {
+        test("Ever After adds the changed color to the returning creature without replacing its own") {
+            val game = scenario()
+                .withPlayers("Alice", "Bob")
+                .withCardOnBattlefield(1, "Swirl the Mists")
+                .withCardInHand(1, "Ever After")
+                .withCardInGraveyard(1, "Savannah Lions")
+                .withLandsOnBattlefield(1, "Swamp", 6)
+                .withActivePlayer(1)
+                .inPhase(Phase.PRECOMBAT_MAIN, Step.PRECOMBAT_MAIN)
+                .build()
+            game.chooseSwirlColor(Color.BLUE)
+            val lions = game.state.getGraveyard(game.player1Id).single()
+            val spell = game.findCardsInHand(1, "Ever After").single()
+            val target = ChosenTarget.Card(lions, game.player1Id, Zone.GRAVEYARD)
+            game.execute(CastSpell(game.player1Id, spell, listOf(target))).error shouldBe null
+            game.resolveStack()
+            game.state.projectedState.getColors(lions) shouldBe setOf("WHITE", "BLUE")
+            game.state.projectedState.hasSubtype(lions, "Zombie") shouldBe true
+        }
+
+        test("Swirl changes both color filters of Culmination of Studies after exile") {
+            for (color in listOf(Color.BLUE, Color.GREEN)) {
+                val game = scenario()
+                    .withPlayers("Alice", "Bob")
+                    .withCardOnBattlefield(1, "Swirl the Mists")
+                    .withCardInHand(1, "Culmination of Studies")
+                    .withCardInLibrary(1, "Opt")
+                    .withCardInLibrary(1, "Unsummon")
+                    .withLandsOnBattlefield(1, "Island", 2)
+                    .withLandsOnBattlefield(1, "Mountain", 1)
+                    .withActivePlayer(1)
+                    .inPhase(Phase.PRECOMBAT_MAIN, Step.PRECOMBAT_MAIN)
+                    .build()
+                game.chooseSwirlColor(color)
+                game.castXSpell(1, "Culmination of Studies", xValue = 1).error shouldBe null
+                game.resolveStack()
+
+                val hits = if (color == Color.BLUE) 1 else 0
+                withClue("each printed color word now reads $color") {
+                    game.handSize(1) shouldBe hits
+                    game.getLifeTotal(2) shouldBe 20 - hits
+                }
+            }
+        }
+
         context("Swirl the Mists — the entry color choice") {
             test("casting it asks for a color and records it") {
                 val game = scenario()
@@ -123,6 +168,63 @@ class SwirlTheMistsScenarioTest : ScenarioTestBase() {
                 }
             }
 
+            test("a color word defines the new tokens without recoloring existing ones") {
+                val game = scenario()
+                    .withPlayers("Player1", "Player2")
+                    .withCardOnBattlefield(1, "Swirl the Mists")
+                    .withCardInHand(1, "Dragon Fodder")
+                    .withCardInHand(1, "Dragon Fodder")
+                    .withLandsOnBattlefield(1, "Mountain", 4)
+                    .withActivePlayer(1)
+                    .inPhase(Phase.PRECOMBAT_MAIN, Step.PRECOMBAT_MAIN)
+                    .build()
+
+                fun makeGoblins(color: Color) {
+                    game.chooseSwirlColor(color)
+                    game.castSpell(1, "Dragon Fodder").error shouldBe null
+                    val spell = game.state.stack.single()
+                    for (viewer in 1..2) {
+                        val preview = game.getClientState(viewer).cards.getValue(spell)
+                        preview.stackText shouldBe "Create 2 1/1 ${color.displayName.lowercase()} Goblin creature tokens"
+                    }
+                    game.resolveStack()
+                }
+
+                makeGoblins(Color.BLUE)
+                val first = game.findAllPermanents("Goblin Token")
+                first.size shouldBe 2
+                makeGoblins(Color.GREEN)
+                val second = game.findAllPermanents("Goblin Token") - first.toSet()
+                second.size shouldBe 2
+                first.forEach { game.state.projectedState.getColors(it) shouldBe setOf(Color.BLUE.name) }
+                second.forEach { game.state.projectedState.getColors(it) shouldBe setOf(Color.GREEN.name) }
+            }
+
+            test("living weapon and afterlife keep the colors defined by their keywords") {
+                val game = scenario()
+                    .withPlayers("Player1", "Player2")
+                    .withCardOnBattlefield(1, "Swirl the Mists")
+                    .withCardOnBattlefield(2, "Orzhov Enforcer")
+                    .withCardInHand(1, "Flayer Husk")
+                    .withCardInHand(1, "Lightning Bolt")
+                    .withLandsOnBattlefield(1, "Mountain", 2)
+                    .withActivePlayer(1)
+                    .inPhase(Phase.PRECOMBAT_MAIN, Step.PRECOMBAT_MAIN)
+                    .build()
+                game.chooseSwirlColor(Color.BLUE)
+
+                game.castSpell(1, "Flayer Husk").error shouldBe null
+                game.resolveStack()
+                val germ = game.findPermanent("Phyrexian Germ Token")!!
+                game.state.projectedState.getColors(germ) shouldBe setOf(Color.BLACK.name)
+
+                val enforcer = game.findPermanent("Orzhov Enforcer")!!
+                game.castSpell(1, "Lightning Bolt", enforcer).error shouldBe null
+                game.resolveStack()
+                val spirit = game.findPermanent("Spirit Token")!!
+                game.state.projectedState.getColors(spirit) shouldBe setOf(Color.WHITE.name, Color.BLACK.name)
+            }
+
             test("a spell's targets are chosen against the changed text") {
                 val game = scenario()
                     .withPlayers("Player1", "Player2")
@@ -139,8 +241,10 @@ class SwirlTheMistsScenarioTest : ScenarioTestBase() {
                 val elemental = game.findPermanent("Air Elemental")!!
                 val giant = game.findPermanent("Hill Giant")!!
                 withClue("\"nonblack\" reads \"nonblue\": the blue creature is off-limits, the red one isn't") {
-                    game.doomBladeTargets() shouldContain giant
-                    game.doomBladeTargets() shouldNotContain elemental
+                    val action = game.doomBladeAction()
+                    action.targetDescription shouldBe "target nonblue creature"
+                    action.validTargets.orEmpty() shouldContain giant
+                    action.validTargets.orEmpty() shouldNotContain elemental
                 }
                 withClue("the engine rejects a cast the enumerator didn't offer") {
                     game.castSpell(1, "Doom Blade", elemental).error shouldNotBe null

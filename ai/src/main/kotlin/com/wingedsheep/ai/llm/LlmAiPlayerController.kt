@@ -197,10 +197,10 @@ class LlmAiPlayerController(
                 oracleText = info?.oracleText
             )
         }
-        val prompt = formatter.formatMulligan(cardDisplays, mulliganMessage.mulliganCount, mulliganMessage.isOnThePlay)
+        val prompt = formatter.formatMulligan(cardDisplays, mulliganMessage)
 
-        // Shortcut: always keep if mulliganCount >= 3 (5 or fewer cards)
-        if (mulliganMessage.mulliganCount >= 3) {
+        // Shortcut: always keep after three mulligans, unless the next one is free
+        if (mulliganMessage.mulliganCount >= 3 && !mulliganMessage.canRedrawForFree) {
             logger.info("AI keeping hand after ${mulliganMessage.mulliganCount} mulligans (auto-keep)")
             return true
         }
@@ -401,8 +401,14 @@ class LlmAiPlayerController(
         val laValidTargets = legalAction.validTargets
         if (!laTargetReqs.isNullOrEmpty()) {
             for (req in laTargetReqs) {
-                val validTargets = req.validTargetsByPrefix?.get(targets.joinToString(",") { it.toEntityId().toString() })
+                val offered = req.validTargetsByPrefix?.get(targets.joinToString(",") { it.toEntityId().toString() })
                     ?: if (req.validTargetsByPrefix == null) req.validTargets else emptyList()
+                // A Flagbearer has to be among the targets: the last slot that can take one does,
+                // unless an earlier slot already did.
+                val required = if (req == laTargetReqs.lastOrNull { !it.requiredTargets.isNullOrEmpty() } &&
+                    laTargetReqs.none { slot -> targets.any { it.toEntityId() in slot.requiredTargets.orEmpty() } }
+                ) offered.filter { it in req.requiredTargets.orEmpty() } else emptyList()
+                val validTargets = required.ifEmpty { offered }
                 if (validTargets.isEmpty()) {
                     if (req.minTargets > 0) return legalAction.action
                     continue

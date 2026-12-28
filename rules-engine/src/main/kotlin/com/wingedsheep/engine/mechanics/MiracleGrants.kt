@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.mechanics
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.registry.CardRegistry
@@ -10,7 +12,6 @@ import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GrantMiracleToCardsInHand
 import com.wingedsheep.sdk.scripting.KeywordAbility
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Single source of truth for "does this card have miracle, and at what cost?" — used by every
@@ -48,23 +49,26 @@ object MiracleGrants {
 
         // Granted miracle applies only to cards currently in the controller's hand.
         if (cardId !in state.getZone(ZoneKey(playerId, Zone.HAND))) return null
-        return findGrantedMiracle(state, cardId, playerId, cardRegistry, predicateEvaluator)
+        return findGrantedMiracle(state, cardId, cardDef, playerId, cardRegistry, predicateEvaluator)
     }
 
     private fun findGrantedMiracle(
         state: GameState,
         cardId: EntityId,
+        cardDef: CardDefinition?,
         playerId: EntityId,
         cardRegistry: CardRegistry,
         predicateEvaluator: PredicateEvaluator
     ): KeywordAbility.Miracle? {
         val context = PredicateContext(controllerId = playerId)
         for (entityId in state.controlledBattlefield(playerId)) {
-            val def = state.getEntity(entityId)?.faceUpCardDefinition(cardRegistry) ?: continue
-            for (ability in def.script.staticAbilities) {
+            val def = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
+            for (ability in def.script.staticAbilities.withTextChangesOf(state, entityId)) {
                 if (ability !is GrantMiracleToCardsInHand) continue
                 if (predicateEvaluator.matches(state, state.projectedState, cardId, ability.filter, context)) {
-                    return KeywordAbility.Miracle(ability.cost)
+                    val cost = ability.cost ?: cardDef?.takeUnless { it.hasNoManaCost }?.manaCost
+                        ?.reduceGeneric(ability.genericReduction) ?: continue
+                    return KeywordAbility.Miracle(cost)
                 }
             }
         }

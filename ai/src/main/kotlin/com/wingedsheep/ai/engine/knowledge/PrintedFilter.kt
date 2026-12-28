@@ -54,13 +54,30 @@ internal object PrintedFilter {
         return narrow
     }
 
+    /**
+     * Whether [filter] asks for a particular kind of land — "Gate you control", "an Urza's Tower",
+     * "snow land" — rather than for any land, or for something a land only happens to be ("colorless
+     * permanent"). Only such a filter is answered by a deck's lands ([SynergyProfile.answers]): every
+     * deck holds lands, so counting them toward anything broader would call it fed everywhere.
+     */
+    fun namesLandKind(filter: GameObjectFilter): Boolean {
+        if (filter.anyOf.isNotEmpty()) return filter.anyOf.all(::namesLandKind)
+        return filter.cardPredicates.any(::namesLands) && isNarrow(filter, spells = false) == true
+    }
+
+    private fun namesLands(predicate: CardPredicate): Boolean = when (predicate) {
+        CardPredicate.IsLand -> true
+        is CardPredicate.HasSubtype -> predicate.subtype.value in Subtype.ALL_LAND_TYPES
+        is CardPredicate.HasAnyOfSubtypes ->
+            predicate.subtypes.isNotEmpty() && predicate.subtypes.all { it.value in Subtype.ALL_LAND_TYPES }
+        is CardPredicate.And -> predicate.predicates.any(::namesLands)
+        is CardPredicate.Or -> predicate.predicates.isNotEmpty() && predicate.predicates.all(::namesLands)
+        else -> false
+    }
+
     private fun matches(card: CardDefinition, predicate: CardPredicate): Boolean? {
         val typeLine = card.typeLine
-        val manaCost = if (card.isSplit && card.cardFaces.isNotEmpty()) {
-            ManaCost(card.cardFaces.flatMap { it.manaCost.symbols })
-        } else {
-            card.manaCost
-        }
+        val manaCost = card.manaCost
         val manaValue = manaCost.cmc
         return when (predicate) {
             is CardPredicate.And -> all(predicate.predicates.map { matches(card, it) })
@@ -107,11 +124,11 @@ internal object PrintedFilter {
             is CardPredicate.HasManaSymbolInCost -> manaCost.has(predicate.kind)
             CardPredicate.HasCycling -> card.hasCycling
             is CardPredicate.PowerEquals -> stat(card, power = true) { it == predicate.value }
-            is CardPredicate.BasePowerEquals -> stat(card, power = true) { it == predicate.value }
+            is CardPredicate.BasePowerEquals -> stat(card, power = true) { predicate.matches(it) }
             is CardPredicate.PowerAtMost -> stat(card, power = true) { it <= predicate.max }
             is CardPredicate.PowerAtLeast -> stat(card, power = true) { it >= predicate.min }
             is CardPredicate.ToughnessEquals -> stat(card, power = false) { it == predicate.value }
-            is CardPredicate.BaseToughnessEquals -> stat(card, power = false) { it == predicate.value }
+            is CardPredicate.BaseToughnessEquals -> stat(card, power = false) { predicate.matches(it) }
             is CardPredicate.ToughnessAtMost -> stat(card, power = false) { it <= predicate.max }
             is CardPredicate.ToughnessAtLeast -> stat(card, power = false) { it >= predicate.min }
             is CardPredicate.PowerOrToughnessAtLeast -> or(

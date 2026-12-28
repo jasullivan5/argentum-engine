@@ -236,6 +236,35 @@ data class CycleCardChooseXContinuation(
 ) : AnswerContinuation
 
 /**
+ * Resume a suspend special action after the player announces X for "Suspend X—{X}…" (CR 107.3d) —
+ * Aeon Chronicler. [CycleCardChooseXContinuation]'s twin: the handler is re-entered with `xValue`
+ * bound, pays the cost for that amount and exiles the card with that many time counters.
+ *
+ * @property action The original [SuspendCardFromHand] (its `xValue` is still null on the stored copy).
+ */
+@Serializable
+data class SuspendCardChooseXContinuation(
+    val action: SuspendCardFromHand
+) : AnswerContinuation
+
+/**
+ * Resume a cycling action after the player picks what to sacrifice for a "Cycling—Sacrifice a land"
+ * cost (Edge of Autumn) or one the board adds (Drought). Raised only for a bare [CycleCard] or
+ * [TypecycleCard] with more legal permanents than the cost
+ * takes; on resume the handler is re-entered with `costPayment` bound.
+ *
+ * @property action The [CycleCard] or [TypecycleCard] being paid for, its X (if any) already announced.
+ * @property candidates The permanents that were offered.
+ * @property count How many the cost sacrifices.
+ */
+@Serializable
+data class CycleCardSacrificeContinuation(
+    val action: GameAction,
+    val candidates: List<EntityId>,
+    val count: Int
+) : AnswerContinuation
+
+/**
  * Resume the search step of a typecycling action after cycling triggers have resolved.
  *
  * Like [CycleDrawContinuation], nothing pushes this frame any more; it stays registered so a

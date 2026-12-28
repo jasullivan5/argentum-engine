@@ -1,10 +1,12 @@
 package com.wingedsheep.sdk.scripting
 
-import com.wingedsheep.sdk.core.CounterType
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
+import com.wingedsheep.sdk.scripting.text.replaceTypeWords
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -27,17 +29,25 @@ import kotlinx.serialization.Serializable
  *
  * @property subtype The creature subtype to add (e.g., "Knight")
  * @property filter What this ability applies to; defaults to the source, NOT the enchanted creature
+ * @property includeOwnedCardsOutsideBattlefield Whether cards the controller owns outside the
+ *   battlefield and the stack that match the card predicates of [filter] have the subtype too
+ *   (Dune Chanter). No printed card extends a fixed subtype to spells, so unlike [GrantCardType]
+ *   there is no flag for them.
  */
 @SerialName("GrantSubtype")
 @Serializable
 data class GrantSubtype(
     val subtype: String,
-    val filter: GroupFilter = GroupFilter.source()
+    val filter: GroupFilter = GroupFilter.source(),
+    val includeOwnedCardsOutsideBattlefield: Boolean = false
 ) : StaticAbility {
-    override val description: String = "is a $subtype in addition to its other types"
+    override val description: String = "is a $subtype in addition to its other types" +
+        if (includeOwnedCardsOutsideBattlefield) "; so are your matching cards outside the battlefield" else ""
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newSubtype = replacer.replaceCreatureType(subtype)
-        return if (newSubtype != subtype) copy(subtype = newSubtype) else this
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newSubtype == subtype && newFilter === filter) this
+        else copy(subtype = newSubtype, filter = newFilter)
     }
 }
 
@@ -74,16 +84,21 @@ data class GrantSubtype(
  * @property includeControlledSpells Whether creature spells the controller controls are also the type.
  * @property includeOwnedCardsOutsideBattlefield Whether creature cards the controller owns outside
  *   the battlefield are also the type.
+ * @property replacesCreatureTypes Whether the affected objects lose their other creature types
+ *   (Conspiracy: "Creatures you control are the chosen type", with no "in addition"). The other
+ *   subtypes they have stay (CR 205.1a), and without a chosen creature type nothing changes.
  */
 @SerialName("GrantChosenSubtype")
 @Serializable
 data class GrantChosenSubtype(
     val filter: GroupFilter = GroupFilter.source(),
     val includeControlledSpells: Boolean = false,
-    val includeOwnedCardsOutsideBattlefield: Boolean = false
+    val includeOwnedCardsOutsideBattlefield: Boolean = false,
+    val replacesCreatureTypes: Boolean = false
 ) : StaticAbility {
     override val description: String = buildString {
-        append("${filter.description} are the chosen type in addition to their other types")
+        append("${filter.description} are the chosen type")
+        if (!replacesCreatureTypes) append(" in addition to their other types")
         if (includeControlledSpells || includeOwnedCardsOutsideBattlefield) {
             append("; so are your creature spells and creature cards outside the battlefield")
         }
@@ -122,6 +137,11 @@ data class IsAllCreatureTypes(
         if (includeControlledSpells || includeOwnedCardsOutsideBattlefield) {
             append("; so are your creature spells and creature cards outside the battlefield")
         }
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
     }
 }
 
@@ -167,7 +187,7 @@ data class HasCreatureTypesOf(
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        val newRetained = retainedTypes.map { replacer.replaceCreatureType(it) }.toSet()
+        val newRetained = retainedTypes.replaceTypeWords(replacer)
         return if (newFilter !== filter || newRetained != retainedTypes)
             copy(filter = newFilter, retainedTypes = newRetained) else this
     }
@@ -212,6 +232,11 @@ data class GrantCardType(
             append("; so are your matching spells and cards outside the battlefield")
         }
     }
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -234,6 +259,11 @@ data class RemoveCardType(
     override val description: String = "isn't ${
         if (cardType.first().lowercaseChar() in "aeiou") "an" else "a"
     } ${cardType.lowercase()}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -244,14 +274,26 @@ data class RemoveCardType(
  *
  * @property supertype The supertype to add (e.g., "LEGENDARY")
  * @property filter What this ability applies to (typically AttachedCreature for auras)
+ * @property ownedZones Zones other than the battlefield where cards the controller owns that match
+ *   the card predicates of [filter] have the supertype too. A set of zones instead of the
+ *   `includeOwnedCardsOutsideBattlefield` flag of [GrantCardType], because "land cards in your
+ *   library are basic" (Rootpath Purifier) leaves out the cards in every other zone.
  */
 @SerialName("GrantSupertype")
 @Serializable
 data class GrantSupertype(
     val supertype: String,
-    val filter: GroupFilter = GroupFilter.attachedCreature()
+    val filter: GroupFilter = GroupFilter.attachedCreature(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val ownedZones: Set<Zone> = emptySet()
 ) : StaticAbility {
     override val description: String = "is ${supertype.lowercase()}"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -270,6 +312,13 @@ data class GrantColor(
     val filter: GroupFilter = GroupFilter.attachedCreature()
 ) : StaticAbility {
     override val description: String = "is ${color.name.lowercase()} in addition to its other colors"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        val newColor = replacer.replaceColor(color)
+        return if (newFilter === filter && newColor == color) this
+        else copy(filter = newFilter, color = newColor)
+    }
 }
 
 /**
@@ -292,13 +341,17 @@ data class GrantColor(
  * characteristic-defining ability — "Sphinx of the Guildpact is all colors" (CR 604.3a). Such an
  * ability is folded into `CardDefinition.colors` (`selfDefinedColors`), so the card has those colors
  * in every zone, and is not projected again as a timestamped layer-5 effect (CR 613.3).
+ *
+ * @property fixedColor The text prints no word for [colors], as "the chosen color" asked about color by color
+ *   (Shifting Sky), so a text change leaves it (CR 612.2).
  */
 @SerialName("SetColors")
 @Serializable
 data class SetColors(
     val colors: Set<Color>,
     val filter: GroupFilter,
-    val offBattlefield: Player? = null
+    val offBattlefield: Player? = null,
+    val fixedColor: Boolean = false
 ) : StaticAbility {
     init {
         require(offBattlefield == null || offBattlefield == Player.You || offBattlefield == Player.Each || offBattlefield == Player.EachOpponent) {
@@ -327,7 +380,7 @@ data class SetColors(
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        val newColors = colors.mapTo(linkedSetOf()) { replacer.replaceColor(it) }
+        val newColors = if (fixedColor) colors else colors.replaceColorWords(replacer)
         return if (newFilter === filter && newColors == colors) this else copy(colors = newColors, filter = newFilter)
     }
 }
@@ -341,14 +394,36 @@ data class SetColors(
  *
  * @property filter What this ability applies to (typically AttachedCreature for auras;
  *   for enchant-land auras use `GroupFilter.attachedCreature()` — it resolves to whatever
- *   permanent the aura is attached to via `AttachedToComponent`).
+ *   permanent the aura is attached to via `AttachedToComponent`). It is the battlefield half.
+ * @property offBattlefield Extends the grant past the battlefield, exactly as [SetColors]'
+ *   `offBattlefield` does: to the spells that player set controls and the cards they own in every
+ *   other zone, read relative to this permanent's controller — `null` (the default) is
+ *   battlefield-only, [Player.Each] is Painter's Servant's "All cards that aren't on the
+ *   battlefield, spells, and permanents are the chosen color in addition to their other colors".
+ *   [filter]'s card predicates qualify the off-battlefield objects reached. It shares the
+ *   off-battlefield color overlay with [SetColors], folded in layer order, so a later Mycosynth
+ *   Lattice still makes everything colorless.
  */
 @SerialName("GrantChosenColor")
 @Serializable
 data class GrantChosenColor(
-    val filter: GroupFilter = GroupFilter.attachedCreature()
+    val filter: GroupFilter = GroupFilter.attachedCreature(),
+    val offBattlefield: Player? = null
 ) : StaticAbility {
-    override val description: String = "is the chosen color"
+    init {
+        require(offBattlefield == null || offBattlefield == Player.You || offBattlefield == Player.Each || offBattlefield == Player.EachOpponent) {
+            "GrantChosenColor.offBattlefield must be null, You, Each or EachOpponent, was $offBattlefield"
+        }
+    }
+
+    override val description: String =
+        if (offBattlefield == null) "is the chosen color"
+        else "${filter.description} are the chosen color in addition to their other colors"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -372,50 +447,7 @@ data object ChangeAllColorWordsToChosenColor : StaticAbility {
 }
 
 /**
- * Adds a creature type to all creatures that have a specific counter type.
- * Used for Aurification: "Each creature with a gold counter on it is a Wall."
- *
- * @property creatureType The creature type to add
- * @property counterType The counter type that creatures must have
- */
-@SerialName("AddCreatureTypeByCounter")
-@Serializable
-data class AddCreatureTypeByCounter(
-    val creatureType: String,
-    val counterType: CounterType
-) : StaticAbility {
-    override val description: String =
-        "Each creature with a ${counterType.printed} counter on it is a $creatureType in addition to its other creature types"
-    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
-        val newCreatureType = replacer.replaceCreatureType(creatureType)
-        return if (newCreatureType != creatureType) copy(creatureType = newCreatureType) else this
-    }
-}
-
-/**
- * Adds a basic land type to all lands that have a specific counter type, in addition to their other types.
- * Used for Eluge, the Shoreless Sea: "It's an Island in addition to its other types for as long as it has a flood counter on it."
- *
- * This is a Layer 4 (type-changing) continuous effect that adds a land subtype.
- * Unlike SetEnchantedLandType, this does NOT replace existing land subtypes.
- *
- * @property landType The basic land type to add (e.g., "Island", "Plains")
- * @property counterType The counter type that lands must have
- */
-@SerialName("AddLandTypeByCounter")
-@Serializable
-data class AddLandTypeByCounter(
-    val landType: String,
-    val counterType: CounterType
-) : StaticAbility {
-    override val description: String =
-        "Each land with a ${counterType.printed} counter on it is ${
-            if (landType.first().lowercaseChar() in "aeiou") "an" else "a"
-        } $landType in addition to its other types"
-}
-
-/**
- * Causes the target permanent to lose all abilities.
+ * The affected permanents, or every card in graveyards ([affectedZone]), lose all abilities.
  * Used for Deep Freeze: "Enchanted creature loses all other abilities."
  * Also used for Humility, Overwhelming Splendor, and similar effects.
  *
@@ -427,17 +459,50 @@ data class AddLandTypeByCounter(
  * mana abilities (CR 605.1a — abilities that produce mana, not ones that cost it). A full
  * removal applied alongside it still takes the mana abilities too.
  *
+ * [affectedZone] is the zone the affected objects are in. `Zone.GRAVEYARD` is "Cards in graveyards
+ * lose all abilities" (Yixlid Jailer): the source still functions on the battlefield, and every
+ * card in every graveyard loses its flashback, graveyard-activated and graveyard-triggered
+ * abilities, keywords and characteristic-defining power and toughness. That form reaches *all* such
+ * cards unconditionally, so it takes neither a narrower [filter] nor [exceptManaAbilities].
+ *
  * @property filter What this ability applies to (typically AttachedCreature for auras)
  * @property exceptManaAbilities Whether the affected objects keep their mana abilities
+ * @property affectedZone The zone the affected objects are in: the battlefield or graveyards
  */
 @SerialName("LoseAllAbilities")
 @Serializable
 data class LoseAllAbilities(
     val filter: GroupFilter = GroupFilter.attachedCreature(),
-    val exceptManaAbilities: Boolean = false
+    val exceptManaAbilities: Boolean = false,
+    val affectedZone: Zone = Zone.BATTLEFIELD
 ) : StaticAbility {
-    override val description: String =
-        if (exceptManaAbilities) "loses all abilities except mana abilities" else "loses all abilities"
+    init {
+        require(affectedZone == Zone.BATTLEFIELD || affectedZone == Zone.GRAVEYARD) {
+            "LoseAllAbilities reaches the battlefield or graveyards, not $affectedZone"
+        }
+        require(affectedZone == Zone.BATTLEFIELD || (filter == CARDS_IN_GRAVEYARDS && !exceptManaAbilities)) {
+            "LoseAllAbilities over graveyards reaches every card there: use LoseAllAbilities.cardsInGraveyards()"
+        }
+    }
+
+    override val description: String = when {
+        affectedZone == Zone.GRAVEYARD -> "Cards in graveyards lose all abilities"
+        exceptManaAbilities -> "loses all abilities except mana abilities"
+        else -> "loses all abilities"
+    }
+
+    companion object {
+        private val CARDS_IN_GRAVEYARDS = GroupFilter(GameObjectFilter.Any)
+
+        /** "Cards in graveyards lose all abilities." (Yixlid Jailer) */
+        fun cardsInGraveyards(): LoseAllAbilities =
+            LoseAllAbilities(filter = CARDS_IN_GRAVEYARDS, affectedZone = Zone.GRAVEYARD)
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -456,10 +521,30 @@ data class LoseAllAbilities(
 @SerialName("SetName")
 @Serializable
 data class SetName(
-    val name: String,
-    val filter: GroupFilter = GroupFilter.attachedCreature()
+    /** No fixed name means the last card name chosen for the source, unless names are only added. */
+    val name: String? = null,
+    val filter: GroupFilter = GroupFilter.attachedCreature(),
+    /** Also has the names of all nonlegendary creature cards, retaining its previous names. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val addNonlegendaryCreatureNames: Boolean = false
 ) : StaticAbility {
-    override val description: String = "is named $name"
+    init {
+        require(name == null || !addNonlegendaryCreatureNames) {
+            "SetName either replaces the name or adds to it, not both"
+        }
+    }
+
+    override val description: String = when {
+        addNonlegendaryCreatureNames -> "has all names of nonlegendary creature cards in addition to its name"
+        name == null -> "has the chosen name"
+        else -> "is named $name"
+    }
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -479,6 +564,11 @@ data class CantBeTurnedFaceUp(
     val filter: GroupFilter = GroupFilter.attachedCreature()
 ) : StaticAbility {
     override val description: String = "can't be turned face up"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newFilter = filter.applyTextReplacement(replacer)
+        return if (newFilter === filter) this else copy(filter = newFilter)
+    }
 }
 
 /**
@@ -497,6 +587,11 @@ data class SetEnchantedLandType(
     override val description: String = "Enchanted land is ${
         if (landType.first().lowercaseChar() in "aeiou") "an" else "a"
     } $landType"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newLandType = replacer.replaceCreatureType(landType)
+        return if (newLandType != landType) copy(landType = newLandType) else this
+    }
 }
 
 /**
@@ -523,7 +618,8 @@ data object SetEnchantedLandTypeFromChosen : StaticAbility {
  *
  * @property filter Which permanents are affected (e.g., other creatures)
  * @property addCardTypes Card types to add (e.g., ["ARTIFACT"])
- * @property addSubtypes Subtypes to add (e.g., ["Food"])
+ * @property addSubtypes Subtypes to add (e.g., ["Food"]). Pass all of `Subtype.ALL_BASIC_LAND_TYPES` for "every basic
+ *   land type" (Prismatic Omen): it prints none of the five, so a text change leaves them (CR 612.2).
  */
 @SerialName("GrantAdditionalTypesToGroup")
 @Serializable
@@ -542,7 +638,9 @@ data class GrantAdditionalTypesToGroup(
     }
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newAddSubtypes = addSubtypes.replaceTypeWords(replacer)
+        return if (newFilter !== filter || newAddSubtypes != addSubtypes)
+            copy(filter = newFilter, addSubtypes = newAddSubtypes) else this
     }
 }
 
@@ -575,12 +673,15 @@ data class GrantAdditionalTypesToGroup(
  *
  * @property landTypes The basic land type(s) to set (e.g. {"Mountain"}), replacing every land type
  *   the lands had (basic or not, CR 205.3i); empty to remove them all.
+ * @property fixedWord The text prints no word for [landTypes], as "the second chosen type" asked about type by
+ *   type (Illusionary Terrain), so a text change leaves them (CR 612.2).
  */
 @SerialName("SetLandTypesForGroup")
 @Serializable
 data class SetLandTypesForGroup(
     val filter: GroupFilter,
-    val landTypes: Set<String>
+    val landTypes: Set<String>,
+    val fixedWord: Boolean = false
 ) : StaticAbility {
     override val description: String = buildString {
         append(filter.description)
@@ -595,7 +696,9 @@ data class SetLandTypesForGroup(
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newLandTypes = if (fixedWord) landTypes else landTypes.replaceTypeWords(replacer)
+        return if (newFilter !== filter || newLandTypes != landTypes)
+            copy(filter = newFilter, landTypes = newLandTypes) else this
     }
 }
 
@@ -605,14 +708,14 @@ data class SetLandTypesForGroup(
  *
  * This generates multiple continuous effects across different layers:
  * - Layer 4 (TYPE): AddType("CREATURE") + AddSubtype for each creature subtype
- * - Layer 5 (COLOR): AddColor for specified colors
+ * - Layer 5 (COLOR): ChangeColor to the specified colors
  * - Layer 7b (POWER_TOUGHNESS, SET_VALUES): SetPowerToughness
  *
  * @property filter Which lands to animate (e.g., Forests you control)
  * @property power Base power to set
  * @property toughness Base toughness to set
  * @property creatureSubtypes Creature subtypes to add (e.g., ["Elf"])
- * @property colors Colors to add to the animated lands
+ * @property colors The animated lands' colors, replacing any they had (CR 105.3); empty leaves them alone
  */
 @SerialName("AnimateLandGroup")
 @Serializable
@@ -632,7 +735,9 @@ data class AnimateLandGroup(
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
         val newSubtypes = creatureSubtypes.map { replacer.replaceCreatureType(it) }
-        return if (newFilter !== filter || newSubtypes != creatureSubtypes) copy(filter = newFilter, creatureSubtypes = newSubtypes) else this
+        val newColors = colors.replaceColorWords(replacer)
+        return if (newFilter !== filter || newSubtypes != creatureSubtypes || newColors != colors)
+            copy(filter = newFilter, creatureSubtypes = newSubtypes, colors = newColors) else this
     }
 }
 
@@ -681,10 +786,13 @@ data class TransformPermanent(
     val setName: String? = null,
     val clearSubtypes: Boolean = false,
     val filter: GroupFilter = GroupFilter.attachedCreature(),
-    val setCreatureSubtypes: Set<String> = emptySet()
+    val setCreatureSubtypes: Set<String> = emptySet(),
+    /** Removes only creature subtypes, preserving artifact, enchantment and land subtypes. */
+    val clearCreatureSubtypes: Boolean = false
 ) : StaticAbility {
     override val description: String = buildString {
-        append("is ")
+        if (clearCreatureSubtypes && setCreatureSubtypes.isEmpty()) append("loses all creature types")
+        else append("is ")
         if (setColors?.isEmpty() == true) append("a colorless ")
         else if (setColors != null) append("a ${setColors.joinToString("/") { it.name.lowercase() }} ")
         if (setSubtypes.isNotEmpty()) append(setSubtypes.joinToString(" "))
@@ -699,7 +807,27 @@ data class TransformPermanent(
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
         val newCreatureSubtypes = setCreatureSubtypes.map { replacer.replaceCreatureType(it) }.toSet()
-        return if (newFilter !== filter || newCreatureSubtypes != setCreatureSubtypes)
-            copy(filter = newFilter, setCreatureSubtypes = newCreatureSubtypes) else this
+        val newSetSubtypes = setSubtypes.mapTo(linkedSetOf(), replacer::replaceCreatureType)
+        val newSetColors = setColors?.replaceColorWords(replacer)
+        return if (newFilter !== filter || newCreatureSubtypes != setCreatureSubtypes ||
+            newSetSubtypes != setSubtypes || newSetColors != setColors)
+            copy(filter = newFilter, setCreatureSubtypes = newCreatureSubtypes, setSubtypes = newSetSubtypes,
+                setColors = newSetColors) else this
+    }
+}
+
+/**
+ * A matching source deals damage as though it were colorless (Ghostly Flame). This is a rule
+ * about damage, not a layer-5 change to the source's characteristics.
+ */
+@SerialName("ColorlessDamageSources")
+@Serializable
+data class ColorlessDamageSources(val colors: Set<Color>) : StaticAbility {
+    override val description: String =
+        "${colors.joinToString(" and/or ") { it.name.lowercase() }} permanents and spells are colorless sources of damage"
+
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val changed = colors.mapTo(linkedSetOf()) { replacer.replaceColor(it) }
+        return if (changed == colors) this else copy(colors = changed)
     }
 }

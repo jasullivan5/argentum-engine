@@ -23,7 +23,8 @@ import kotlin.reflect.KClass
  * Executor for ReselectTargetRandomlyEffect.
  * "If it has a single target, reselect its target at random."
  *
- * Uses context.triggeringEntityId to find the spell/ability on the stack.
+ * Reads the effect's spell (by default the triggering spell/ability) on the stack. "Reselect the
+ * targets" ([ReselectTargetRandomlyEffect.everyTarget]) goes through [SpellCopyTargets.reselectRandomly].
  * If it has exactly one target, finds all legal targets for it (via [TargetFinder]) and randomly
  * picks one.
  * If it has zero or multiple targets, does nothing.
@@ -39,12 +40,17 @@ class ReselectTargetRandomlyExecutor(
         effect: ReselectTargetRandomlyEffect,
         context: EffectContext
     ): EffectResult {
-        // 1. Get the triggering spell/ability from context
-        val triggeringEntityId = context.triggeringEntityId
+        // 1. Find the spell/ability: the triggering one unless the effect names another
+        val triggeringEntityId = context.resolveTarget(effect.spell, state)
             ?: return EffectResult.success(state)
 
         val stackEntity = state.getEntity(triggeringEntityId)
             ?: return EffectResult.success(state)
+
+        if (effect.everyTarget) {
+            val excluded = effect.excluding?.let { TargetResolutionUtils.resolvePlayerRef(it, context, state) }
+            return SpellCopyTargets.reselectRandomly(state, targetFinder, triggeringEntityId, excluded)
+        }
 
         // 2. Check if it has exactly one target
         val targetsComponent = stackEntity.get<TargetsComponent>()
@@ -56,7 +62,7 @@ class ReselectTargetRandomlyExecutor(
         }
 
         val currentTarget = spellTargets.first()
-        val requirement = targetsComponent.targetRequirements.firstOrNull()
+        val requirement = targetsComponent.requirementsAsRead(state, triggeringEntityId).firstOrNull()
             ?: return EffectResult.success(state)
 
         // 3. Find all legal targets. The object's own controller judges them ("an opponent
@@ -78,10 +84,9 @@ class ReselectTargetRandomlyExecutor(
         val newTarget = ContestedRetargetLogic.rebuildTarget(stateAfterPick, chosenTargetId, currentTarget)
 
         // 6. Update the target on the stack entity
-        val newTargetsComponent = targetsComponent.retargeted(stateAfterPick, listOf(newTarget))
-        val newState = stateAfterPick.updateEntity(triggeringEntityId) { container ->
-            container.with(newTargetsComponent)
-        }
+        val retargeted = StackRetargeting.replaceTargets(
+            stateAfterPick, triggeringEntityId, listOf(newTarget), keptSlots = emptySet()
+        )
 
         // 7. Emit event for the game log
         val spellName = stackEntity.get<CardComponent>()?.name
@@ -109,7 +114,8 @@ class ReselectTargetRandomlyExecutor(
             emptyList()
         }
 
-        return EffectResult.success(newState, events)
+        return EffectResult.success(retargeted.state, events + retargeted.events +
+            com.wingedsheep.engine.core.PlayerActionTakenEvent(context.controllerId, "Selected a target at random", randomChoice = true))
     }
 
     /**

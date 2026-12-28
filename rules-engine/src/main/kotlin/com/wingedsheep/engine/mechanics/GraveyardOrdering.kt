@@ -5,6 +5,7 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.TokenComponent
+import com.wingedsheep.engine.state.components.identity.isCopyOfSpell
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 
@@ -26,7 +27,8 @@ object GraveyardOrdering {
         if (!result.state.preserveGraveyardOrder) return result
         val events = result.events.map { if (it is ZoneChangeEvent && it.toZone == Zone.GRAVEYARD) it.copy(graveyardOrderFinalized = true) else it }
         val groups = result.events.filterIsInstance<ZoneChangeEvent>()
-            .filter { it.toZone == Zone.GRAVEYARD && !it.graveyardOrderFinalized && it.entityId in result.state.getGraveyard(it.ownerId) && result.state.getEntity(it.entityId)?.has<TokenComponent>() != true }
+            .filter { it.toZone == Zone.GRAVEYARD && !it.graveyardOrderFinalized && it.entityId in result.state.getGraveyard(it.ownerId) }
+            .filterNot { move -> result.state.getEntity(move.entityId)?.let { it.has<TokenComponent>() || it.isCopyOfSpell() } == true }
             .groupBy { it.ownerId }.mapValues { (_, moves) -> moves.map { it.entityId }.distinct() }
             .filterValues { it.size > 1 && !allSameCard(result.state, it) }
         if (groups.isEmpty()) return result.copy(events = events)
@@ -54,15 +56,19 @@ object GraveyardOrdering {
             subtypeGroups: Map<String, List<Set<String>>> = emptyMap(),
             sacrificed: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList(),
             sourceId: EntityId? = null,
-            departed: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList()): ExecutionResult {
+            departed: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList(),
+            wholeGraveyard: Boolean = false): ExecutionResult {
         if (groups.isEmpty()) return ExecutionResult.success(state, events)
         val active = state.turnOrder.indexOf(state.activePlayerId).coerceAtLeast(0)
         val order = state.turnOrder.drop(active) + state.turnOrder.take(active)
         val owner = order.first { it in groups }
         val cards = groups.getValue(owner)
         val sourceName = sourceId?.let { state.getEntity(it)?.get<CardComponent>()?.name }
-        val prompt = if (sourceName != null) "Order the cards $sourceName put into your graveyard (top card first)"
-            else "Order the cards entering your graveyard (top card first)"
+        val prompt = when {
+            wholeGraveyard -> "Reorder your graveyard as you choose (top card first)"
+            sourceName != null -> "Order the cards $sourceName put into your graveyard (top card first)"
+            else -> "Order the cards entering your graveyard (top card first)"
+        }
         return state.suspendForDecision(
             { id -> OrderObjectsDecision(id, owner, prompt,
                 DecisionContext(sourceId = sourceId, sourceName = sourceName, phase = DecisionPhase.RESOLUTION), cards,
@@ -70,9 +76,22 @@ object GraveyardOrdering {
                     val c = state.getEntity(cardId)?.get<CardComponent>()
                     SearchCardInfo(name = c?.name ?: "Card", manaCost = c?.manaCost?.toString() ?: "",
                         typeLine = c?.typeLine?.toString() ?: "", imageUri = c?.imageUri)
-                }, orderingTitle = "Order Graveyard", firstLabel = "TOP OF GRAVEYARD", lastLabel = "BOTTOM OF NEW CARDS") },
+                }, orderingTitle = if (wholeGraveyard) "Reorder Graveyard" else "Order Graveyard", firstLabel = "TOP OF GRAVEYARD",
+                lastLabel = if (wholeGraveyard) "BOTTOM OF GRAVEYARD" else "BOTTOM OF NEW CARDS") },
             GraveyardOrderContinuation(owner, cards, groups - owner, events, collections, numbers, chosenValues, subtypeGroups, sacrificed, sourceId, departed)
         )
+    }
+
+    /**
+     * "Reorder your graveyard as you choose" (Fossil Find): [owner] orders every card already in
+     * their graveyard. Moves nothing, so no card becomes a new object. Asked only where graveyard
+     * order is tracked ([GameState.preserveGraveyardOrder]) and the answer can tell two graveyards
+     * apart — two or more cards, not all copies of one card; otherwise it resolves with no prompt.
+     */
+    fun reorderWhole(state: GameState, owner: EntityId, sourceId: EntityId?): ExecutionResult {
+        val cards = state.getGraveyard(owner).asReversed()
+        if (!state.preserveGraveyardOrder || cards.size < 2 || allSameCard(state, cards)) return ExecutionResult.success(state)
+        return ask(state, mapOf(owner to cards), emptyList(), sourceId = sourceId, wholeGraveyard = true)
     }
 
     fun reorder(state: GameState, owner: EntityId, cards: List<EntityId>, topFirst: List<EntityId>): GameState {

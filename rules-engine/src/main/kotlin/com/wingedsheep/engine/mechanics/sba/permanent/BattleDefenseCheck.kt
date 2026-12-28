@@ -42,10 +42,11 @@ class BattleDefenseCheck(private val zones: ZoneTransitionService) : StateBasedA
         passStartState: GameState,
         pendingTriggerSources: Set<com.wingedsheep.engine.state.ObjectRef>
     ): ExecutionResult {
+        if (!state.projectedState.anyHasType("BATTLE")) return ExecutionResult.success(state)
         var newState = state
         val events = mutableListOf<GameEvent>()
 
-        for (entityId in state.getBattlefield().toList()) {
+        for (entityId in state.getBattlefield()) {
             val container = newState.getEntity(entityId) ?: continue
             val cardComponent = container.get<CardComponent>() ?: continue
             if (!Battles.isBattle(newState, entityId)) continue
@@ -66,7 +67,7 @@ class BattleDefenseCheck(private val zones: ZoneTransitionService) : StateBasedA
                 if (container.has<DefeatTriggerArmedComponent>()) continue
             }
 
-            val result = SbaZoneMovementHelper.putPermanentInGraveyard(zones, newState, entityId, cardComponent)
+            val result = SbaZoneMovementHelper.putPermanentInGraveyard(zones, newState, entityId, cardComponent, passStartState)
             newState = result.newState
             events.addAll(result.events)
         }

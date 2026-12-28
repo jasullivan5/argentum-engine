@@ -1,6 +1,7 @@
 /**
  * Shared types for store slices.
  */
+import type { DraftSelections } from '@/types'
 import type { StateCreator } from 'zustand'
 import type { ServerRestartState } from './serverRestart'
 import type {
@@ -30,6 +31,7 @@ import type {
   LobbyGameMode,
   SpectatorPlayerState,
   SealedCardInfo,
+  DraftTableView,
   Step,
   AvailableSet,
   QuickGameLobbyStateMessage,
@@ -76,7 +78,15 @@ export interface MulliganState {
   phase: 'deciding' | 'choosingBottomCards'
   hand: readonly EntityId[]
   mulliganCount: number
+  freeMulligansRemaining?: number
+  canMulligan?: boolean
+  canExileAndRedraw?: boolean
+  startingHandSize?: number
+  extraHands?: number
+  pregameReveals?: readonly string[]
   cardsToPutOnBottom: number
+  /** Bottoming comes first; keep or mulligan is asked afterwards. */
+  beforeKeeping?: boolean
   selectedCards: readonly EntityId[]
   cards: Record<EntityId, MulliganCardInfo>
   isOnThePlay: boolean
@@ -190,6 +200,8 @@ export interface TargetingState {
  */
 export interface CombatState {
   interactionEpoch: string | null
+  /** When this declaration came up (epoch ms), stamped by `startCombat`. */
+  openedAt?: number
   mode: 'declareAttackers' | 'declareBlockers'
   /**
    * The seat this declaration is being made for, from the legal action's
@@ -258,6 +270,8 @@ export interface GameOverState {
    * of the game) alongside the exit buttons.
    */
   eliminated?: boolean
+  /** A vs-AI quick game the server can replay with the same two decks (Play Again). */
+  canPlayAgain?: boolean
   /** The ante settlement (CR 407) when the game was played for ante. */
   ante?: import('../../types').AnteResult | null
 }
@@ -391,7 +405,7 @@ export interface DamageDistributionState {
   totalDamage: number
   /** Minimum damage per target (usually 1 per MTG rules) */
   minPerTarget: number
-  /** What is divided when it isn't damage — "+1/+1 counter". Absent means damage. */
+  /** What is divided when it isn't damage — "+1/+1 counter", "damage prevention". Absent means damage. */
   unit?: string
   /** Current distribution (targetId -> damage amount) */
   distribution: Record<EntityId, number>
@@ -409,6 +423,8 @@ export interface DistributeState {
   minPerTarget: number
   maxPerTarget?: Record<EntityId, number>
   allowPartial?: boolean
+  /** The shares are prevention shields on the targets, not something dealt to them. */
+  preventsDamage?: boolean
   distribution: Record<EntityId, number>
 }
 
@@ -633,12 +649,15 @@ export interface DeckBuildingState {
    * limit. Sent by the server, which enforces the same cap on submit.
    */
   maxCopiesPerCard: number | null
+  /** Conspiracies and pregame exiles chosen so far; kept here so they outlive the overlay. */
+  draftSelections?: DraftSelections | undefined
 }
 
 /**
  * Draft state during the drafting phase.
  */
 export interface DraftState {
+  draftTable?: DraftTableView | undefined
   currentPack: readonly SealedCardInfo[]
   packNumber: number
   pickNumber: number
@@ -941,7 +960,9 @@ export interface FlipShow {
 export interface CoinFlipAnimation {
   id: string
   sourceName: string
-  won: boolean
+  heads: boolean
+  /** Null when nobody wins or loses this flip: show the side instead. */
+  won: boolean | null
   isOpponent: boolean
   startTime: number
   /** This coin was flipped but ignored by a Krark's Thumb-style replacement. */
@@ -1152,8 +1173,8 @@ export type GameStore = {
   ) => void
   submitCancelDecision: (decisionId: string) => void
   submitSplitPilesDecision: (decisionId: string, piles: readonly (readonly EntityId[])[]) => void
-  keepHand: () => void
-  mulligan: () => void
+  keepHand: (handIndex?: number) => void
+  mulligan: (exileAndRedraw?: boolean, handIndex?: number) => void
   chooseBottomCards: (cardIds: readonly EntityId[]) => void
   toggleMulliganCard: (cardId: EntityId) => void
   /**
@@ -1165,7 +1186,10 @@ export type GameStore = {
   toggleAutoTap: () => void
   cancelGame: () => void
   setFullControl: (enabled: boolean) => void
-  cyclePriorityMode: () => void
+  setPriorityMode: (mode: import('../../types').PriorityModeValue) => void
+  toggleNextResponse: () => void
+  nextResponseArmed: boolean
+  stopsPending: boolean
   toggleStopOverride: (step: Step, isMyTurn: boolean) => void
   setAbilityYield: (cardDefinitionId: string, abilityId: string, kind: YieldKind) => void
   clearAbilityYield: (cardDefinitionId: string, abilityId: string) => void
@@ -1194,7 +1218,7 @@ export type GameStore = {
   disconnectedPlayers: Record<string, { playerName: string; secondsRemaining: number; disconnectedAt: number }>
   readyForNextRound: () => void
   /** Between games of a best-of-three: play `deck` for the rest of the match and ready up. */
-  submitMatchDeck: (deck: Readonly<Record<string, number>>, playFirst?: boolean) => void
+  submitMatchDeck: (deck: Readonly<Record<string, number>>, playFirst?: boolean, draftSelections?: DraftSelections) => void
   /** Between games: take back a ready to keep sideboarding. */
   editMatchDeck: () => void
   addExtraRound: () => void
@@ -1220,7 +1244,7 @@ export type GameStore = {
 
   // Quick Game Lobby slice
   quickGameLobbyState: QuickGameLobbyStateMessage | null
-  createQuickGameLobby: (vsAi?: boolean, setCode?: string, isPublic?: boolean, format?: DeckFormat, momirBasic?: boolean, ranked?: boolean, playingForAnte?: boolean) => void
+  createQuickGameLobby: (vsAi?: boolean, setCode?: string, isPublic?: boolean, format?: DeckFormat, momirBasic?: boolean, ranked?: boolean, playingForAnte?: boolean, freeMulligans?: number) => void
   addQuickGameAi: () => void
   removeQuickGameAi: () => void
   joinQuickGameLobby: (lobbyId: string) => void
@@ -1242,6 +1266,8 @@ export type GameStore = {
   setQuickGameLobbySetCode: (setCodes: readonly string[]) => void
   setQuickGameLobbyPublic: (isPublic: boolean) => void
   setQuickGameLobbyRanked: (ranked: boolean) => void
+  setQuickGameCommanderVariant: (variant: import('@/types/messages').CommanderVariant) => void
+  setQuickGameFreeMulligans: (count: number) => void
   setQuickGameLobbyAnte: (playingForAnte: boolean) => void
   setQuickGameLobbyFormat: (format: DeckFormat | null, momirBasic?: boolean) => void
   /** Host-only: choose what the AI opponent plays (auto / built from sets / an exact list). */
@@ -1274,9 +1300,10 @@ export type GameStore = {
    * pair (CR 702.124). Further names are ignored.
    */
   setCommanders: (cardNames: readonly string[]) => void
-  submitSealedDeck: () => void
+  setDraftSelections: (draftSelections: DraftSelections | undefined) => void
+  submitSealedDeck: (draftSelections?: DraftSelections) => void
   unsubmitDeck: () => void
-  makePick: (cardNames: string[]) => void
+  makePick: (cardNames: string[], draftAction?: number, revision?: number) => void
   winstonTakePile: () => void
   winstonSkipPile: () => void
   gridDraftPick: (selection: string) => void
@@ -1381,18 +1408,19 @@ export type GameStore = {
     source: string | null
     isYourReveal: boolean
     /**
-     * Per-card revealer attribution (parallel to cardIds), present when one effect reveals cards
-     * from more than one player at once (e.g. Psychic Battle). `true` = the viewing player,
-     * `false` = an opponent. Absent for single-player reveals (use [isYourReveal]).
+     * Whether each revealed card (parallel to cardIds) belongs to the viewing player. Present when
+     * any card isn't the revealing player's own (Psychic Battle, clash, "target player reveals").
      */
     cardOwnerIsYours?: readonly boolean[]
     /**
      * Owner of each revealed card (parallel to cardIds), present alongside [cardOwnerIsYours].
-     * Lets a multiplayer reveal name *which* opponent a card belongs to (clash).
+     * Lets the overlay name *whose* cards these are.
      */
     cardOwnerIds?: readonly EntityId[]
-    /** Player who performed the reveal; absent for locally-triggered reveals. */
+    /** Player whose effect revealed the cards, not necessarily their owner; absent for locally-triggered reveals. */
     revealingPlayerId?: EntityId
+    /** Reveals by several players were merged; [revealingPlayerId] is only the first of them. */
+    multipleRevealers?: boolean
     /** Zone the card came from (e.g., 'Graveyard', 'Exile') when this reveal is a zone transition. */
     fromZone?: string | null
     /** Zone the card moved to (e.g., 'Hand', 'Library') when this reveal is a zone transition. */

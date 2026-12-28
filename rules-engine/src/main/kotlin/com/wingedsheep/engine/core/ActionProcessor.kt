@@ -12,6 +12,7 @@ import com.wingedsheep.engine.handlers.actions.room.RoomModule
 import com.wingedsheep.engine.handlers.actions.special.SpecialActionsModule
 import com.wingedsheep.engine.handlers.actions.spell.SpellModule
 import com.wingedsheep.engine.mechanics.SplitSecond
+import com.wingedsheep.engine.replacement.OptionalReplacements
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.core.UndoPolicyComputer
@@ -80,9 +81,21 @@ class ActionProcessor(
             return ProcessedAction(ExecutionResult.rejected(state, Rejection.IllegalAction(validationError)))
         }
 
+        // The answer to an optional replacement's question: record it and replay the action that
+        // asked it, from the state that action started from (OptionalReplacements).
+        if (OptionalReplacements.answersReplay(state, action)) {
+            val (restored, original, submitted) = OptionalReplacements.resume(state, action as SubmitDecision)
+            val replayed = process(restored, original)
+            val result = replayed.result
+            if (result.outcome is Outcome.Rejected) return ProcessedAction(ExecutionResult.rejected(state, result.outcome.reason))
+            return replayed.copy(result = result.copy(events = listOf(submitted) + result.events))
+        }
+        val start = OptionalReplacements.begin(state)
+
         // Handlers never detect triggers or check state-based actions themselves. The one settle
         // boundary does that for every action, paused or not (CR 117.5, 603.3).
-        val executed = services.settler.settle(registry.execute(ControlHistory.initialize(state), action)).let {
+        val initialized = ControlHistory.initialize(start)
+        val executed = services.settler.settle(registry.execute(initialized, action), before = initialized).let {
             it.copy(state = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.settle(it.state))
         }
         val paymentError = forcedManaPaymentSafety.rejection(state, executed, action)
@@ -95,6 +108,10 @@ class ActionProcessor(
         // events describe work that is being thrown away and must not reach the tracker. The
         // typed reason survives: validation refusals above are IllegalAction, and anything
         // execution rejects keeps its own reason.
+        // The run met an optional replacement it has no answer for (or arrivals on top of a library
+        // that its owner still has to order): throw the run away and ask on the starting state.
+        OptionalReplacements.question(start, action, checked)?.let { return ProcessedAction(it) }
+
         val outcome = checked.outcome
         val result = if (outcome is Outcome.Rejected) {
             ExecutionResult.rejected(state, outcome.reason)
@@ -102,7 +119,7 @@ class ActionProcessor(
             // Cards revealed into hand or bounced back to hand stay visible until a same-named
             // card is played — see [RevealedInHandTracker]. Paused actions are accepted in-flight
             // actions, so they retain this existing bookkeeping just like completed successes.
-            com.wingedsheep.engine.mechanics.RevealedInHandTracker.applyAfterAction(checked)
+            com.wingedsheep.engine.mechanics.RevealedInHandTracker.applyAfterAction(OptionalReplacements.finish(checked))
         }
         val undoPolicy = if (computeUndo) {
             UndoPolicyComputer.compute(action, state, result, services.cardRegistry)
@@ -126,9 +143,10 @@ class ActionProcessor(
             state.getEntity(it)?.get<com.wingedsheep.engine.state.components.player.MulliganStateComponent>()
         }
         if (mulligans.any { it == null || !it.skipped || it.leylinePhaseStarted }) return ExecutionResult.success(state, events)
+        val initialized = ControlHistory.initialize(state)
         return services.settler.settle(services.mulliganHandler.tryAdvancePastMulliganPhase(
-            ControlHistory.initialize(state), events, services.turnManager,
-        ))
+            initialized, events, services.turnManager,
+        ), before = initialized)
     }
 
     /**
@@ -138,7 +156,23 @@ class ActionProcessor(
      */
     fun validate(state: GameState, action: GameAction): String? =
         // Basic validation that applies to all actions, then the handler's own.
-        validateBasics(state, action) ?: registry.validate(state, action)
+        validateBasics(state, action) ?: samePaymentTwice(action) ?: registry.validate(state, action)
+
+    /** One card or permanent pays a cost once: naming it again doesn't make it two (CR 118.3). */
+    private fun samePaymentTwice(action: GameAction): String? {
+        val payment = when (action) {
+            is CastSpell -> action.additionalCostPayment
+            is ActivateAbility -> action.costPayment
+            is CycleCard -> action.costPayment
+            is TypecycleCard -> action.costPayment
+            else -> null
+        } ?: return null
+        val chosen = listOf(
+            payment.sacrificedPermanents, payment.discardedCards, payment.exiledCards, payment.variableCostPermanents.orEmpty(),
+            payment.beheldCards, payment.revealedCards, payment.cardsPutOnLibrary, payment.tappedPermanents, payment.bouncedPermanents,
+        )
+        return "The same object can't pay a cost twice".takeIf { chosen.any { it.size != it.toSet().size } }
+    }
 
     /**
      * Basic validation that applies to all actions.
@@ -155,7 +189,7 @@ class ActionProcessor(
         }
 
         // Nobody has priority before the first turn (CR 103.8): until every player has kept and
-        // bottomed, only mulligan decisions are made. A restarted game (CR 727) is back at that point.
+        // bottomed, only mulligan decisions are made. A restarted game (CR 728) is back at that point.
         if (action !is TakeMulligan && action !is KeepHand && action !is BottomCards && action !is Concede &&
             com.wingedsheep.engine.handlers.MulliganHandler.openingHandsPending(state)
         ) {
@@ -171,7 +205,7 @@ class ActionProcessor(
         // Split second (CR 702.61): no spells, no non-mana activated abilities. An ActivateAbility
         // is decided by ActivationValidator, the only place that knows whether it's a mana ability.
         if (action !is ActivateAbility && SplitSecond.forbids(action) &&
-            SplitSecond.isLocked(state, services.cardRegistry)
+            SplitSecond.isLocked(state, services.cardRegistry, services.conditionEvaluator)
         ) {
             return SplitSecond.REJECTION
         }

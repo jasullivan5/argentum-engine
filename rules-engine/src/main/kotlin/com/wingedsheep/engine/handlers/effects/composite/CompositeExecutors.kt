@@ -26,29 +26,30 @@ class CompositeExecutors(
     private val decisionHandler: DecisionHandler = DecisionHandler(),
     private val amountEvaluator: DynamicAmountEvaluator,
     private val targetValidator: TargetValidator,
-    /** The registry's plain entry point (no depth bump), for the effect interpreter's leaves. */
-    private val plainExecutor: (GameState, Effect, EffectContext) -> EffectResult = effectExecutor,
+    /** The registry's one effect-program interpreter. */
+    private val programs: EffectProgramInterpreter,
 ) : ExecutorModule {
-    private val compositeEffectExecutor = CompositeEffectExecutor(plainExecutor)
     private val createDelayedTriggerExecutor = CreateDelayedTriggerExecutor(dynamicAmountEvaluator = amountEvaluator)
+    private val damageExecutor = com.wingedsheep.engine.handlers.effects.damage.DealDamageExecutor(zones, amountEvaluator)
     private val forEachExecutor = ForEachExecutor(effectExecutor, predicateEvaluator = amountEvaluator.predicates, cardRegistry = cardRegistry,
-        damageExecutor = com.wingedsheep.engine.handlers.effects.damage.DealDamageExecutor(zones, amountEvaluator))
-    private val forEachCapturedControllerExecutor = ForEachCapturedControllerExecutor(plainExecutor)
+        damageExecutor = damageExecutor)
+    private val compositeEffectExecutor = CompositeEffectExecutor(programs, DamageInstructionExecutor(forEachExecutor, damageExecutor), MoveInstructions(zones))
+    private val forEachCapturedControllerExecutor = ForEachCapturedControllerExecutor(programs, forEachExecutor)
     private val mayRevealCardFromHandEffectExecutor = MayRevealCardFromHandEffectExecutor(effectExecutor, predicateEvaluator = amountEvaluator.predicates)
     private val beholdEffectExecutor = BeholdEffectExecutor(effectExecutor, predicateEvaluator = amountEvaluator.predicates)
     private val budgetModalEffectExecutor = BudgetModalEffectExecutor(effectExecutor)
     private val modalEffectExecutor = ModalEffectExecutor(effectExecutor, amountEvaluator = amountEvaluator, targetValidator = targetValidator)
     private val gatedEffectExecutor = GatedEffectExecutor(cardRegistry, effectExecutor, predicateEvaluator = amountEvaluator.predicates)
-    private val payManaCostExecutor = PayManaCostExecutor(cardRegistry, predicateEvaluator = amountEvaluator.predicates)
-    private val payDynamicManaCostExecutor = PayDynamicManaCostExecutor(cardRegistry, dynamicAmountEvaluator = amountEvaluator)
-    private val payManaCostRepeatedlyExecutor = PayManaCostRepeatedlyExecutor(cardRegistry, decisionHandler, predicateEvaluator = amountEvaluator.predicates)
+    private val payManaCostExecutor = PayManaCostExecutor(cardRegistry, effectExecutor, predicateEvaluator = amountEvaluator.predicates)
+    private val payDynamicManaCostExecutor = PayDynamicManaCostExecutor(cardRegistry, effectExecutor, dynamicAmountEvaluator = amountEvaluator)
+    private val payManaCostRepeatedlyExecutor = PayManaCostRepeatedlyExecutor(cardRegistry, decisionHandler, predicateEvaluator = amountEvaluator.predicates, effectExecutor = effectExecutor)
     private val reflexiveTriggerEffectExecutor = ReflexiveTriggerEffectExecutor(effectExecutor, targetFinder, decisionHandler, cardRegistry, amountEvaluator = amountEvaluator)
     private val flipCoinExecutor = FlipCoinExecutor(cardRegistry, effectExecutor, decisionHandler)
     private val repeatWhileExecutor = RepeatWhileExecutor(effectExecutor, conditionEvaluator = amountEvaluator.conditions)
     private val conditionalOnCollectionExecutor = ConditionalOnCollectionExecutor(effectExecutor, predicateEvaluator = amountEvaluator.predicates)
     private val flipTwoCoinsExecutor = FlipTwoCoinsExecutor(cardRegistry, effectExecutor, decisionHandler)
-    private val flipCoinsExecutor = FlipCoinsExecutor(cardRegistry, decisionHandler)
-    private val flipCoinsUntilLossExecutor = FlipCoinsUntilLossExecutor(cardRegistry, decisionHandler)
+    private val flipCoinsExecutor = FlipCoinsExecutor(cardRegistry, amountEvaluator, decisionHandler)
+    private val flipCoinsUntilLossExecutor = FlipCoinsUntilLossExecutor(cardRegistry, amountEvaluator, decisionHandler)
     private val chooseActionEffectExecutor = ChooseActionEffectExecutor(effectExecutor, cardRegistry, predicateEvaluator = amountEvaluator.predicates)
     private val repeatDynamicTimesExecutor = RepeatDynamicTimesExecutor(effectExecutor, amountEvaluator = amountEvaluator)
     private val chooseNumberThenExecutor = ChooseNumberThenExecutor(decisionHandler, amountEvaluator, effectExecutor)

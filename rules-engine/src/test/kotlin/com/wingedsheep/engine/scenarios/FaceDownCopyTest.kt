@@ -228,7 +228,7 @@ class FaceDownCopyTest : FunSpec({
                             CreateTokenCopyOfEquippedCreatureEffect(grantHaste = true), context.copy(sourceId = equipment))
                 }
                 else -> com.wingedsheep.engine.handlers.effects.token.TokenCreationReplacementHelper
-                    .createAttachedPermanentCopies(d.state, source, d.player1, 1,
+                    .createAttachedPermanentCopies(d.state, source, d.player1, 1, multiplied = emptySet(),
                         cardRegistry = d.cardRegistry, predicateEvaluator = evaluator,
                         rootEffect = CreateTokenCopyOfSourceEffect(), context = context)
             }
@@ -257,7 +257,7 @@ class FaceDownCopyTest : FunSpec({
         val d = driver()
         val id = faceDown(d, null)
         val source = d.state.getEntity(id)!!
-        val result = CopyExceptionApplier.withNumericKeywords(source, source,
+        val result = CopyExceptionApplier.withKeywordComponents(source, source,
             CopyExceptions(addedNumericKeywords = listOf(com.wingedsheep.sdk.scripting.KeywordAbility.Numeric(Keyword.TOXIC, 1))))
         result.get<ToxicComponent>()!!.amount shouldBe 1
     }
@@ -272,13 +272,13 @@ class FaceDownCopyTest : FunSpec({
             d.replaceState(d.state.updateEntity(equipment) {
                 it.with(com.wingedsheep.engine.state.components.battlefield.AttachedToComponent(source))
                     .with(com.wingedsheep.engine.state.components.battlefield.ReplacementEffectSourceComponent(
-                        listOf(com.wingedsheep.sdk.scripting.ReplaceTokenCreationWithAttachedCopy(optional = optional))))
+                        listOf(com.wingedsheep.sdk.scripting.ReplaceTokenCreationWithCopy(optional = optional))))
             })
             val evaluator = PredicateEvaluator(cardRegistry = d.cardRegistry)
             val before = d.state.getBattlefield().toSet()
             val result = com.wingedsheep.engine.handlers.effects.token.TokenCreationReplacementHelper.checkReplacement(
                 d.state, CreateTokenCopyOfSourceEffect(), EffectContext(sourceId = equipment, controllerId = d.player1),
-                1, d.player1, cardRegistry = d.cardRegistry, predicateEvaluator = evaluator)!!
+                1, d.player1, multiplied = emptySet(), cardRegistry = d.cardRegistry, predicateEvaluator = evaluator)!!
             d.replaceState(result.state)
             if (optional) {
                 d.state.pendingDecision!!.prompt.contains(hidden.name) shouldBe false

@@ -138,6 +138,10 @@ whole-corpus gate (snapshots, lint, facade boundary) and has to stay runnable wi
   `GRADLE_REAP=0` turns that off.
 - Idle reaping refuses to act while another `gradle-locked` slot is held. Sick and orphan reaping
   do not, since a sick daemon is what the in-flight build is stuck on. Neither touches `kotlin-lsp`.
+- Every kill is recorded in `~/.cache/argentum/reaped-daemons.log` with the time, the reason and the
+  worktree that did it. Look there first when a build reports a lost connection to the Kotlin daemon.
+- `kotlin.daemon.useFallbackStrategy=false` makes such a build fail at once. The default fallback
+  recompiles inside the 2 GB Gradle daemon, which runs out of heap on the larger source sets.
 - A user-level `~/.gradle/gradle.properties` overrides the project's `kotlin.daemon.jvmargs`. A
   stale `-Xmx4g` there starved the shared daemon for weeks, so keep it in step with this repo or
   leave the key out.
@@ -152,6 +156,33 @@ whole-corpus gate (snapshots, lint, facade boundary) and has to stay runnable wi
 `kotlin.build.report.output=file` is on, so per-task compile time, GC and memory land in
 `<module>/build/reports/kotlin-build/`. A source set growing back to the point where it needs its own
 module should be visible before it OOMs again.
+
+### Test and class-loading cost
+
+Found by reading the CI logs per test class (December 2026): the engine suite was mostly many small
+classes at ~100 ms each, i.e. setup rather than testing.
+
+- **One corpus index per test JVM.** `GameTestDriver.registerCards(TestCards.all)` and every
+  `ScenarioTestBase` spec used to index all ~27,000 cards into a fresh `CardRegistry` (~15 ms, plus
+  ~6 ms for token art) — for nearly every test. They now layer an empty registry over the shared
+  `TestCards.corpusRegistry`. `TestCards.all + myCard` stays recognisable (`TestCardPool`), so tests
+  need no change. A test that builds its own `CardRegistry().apply { register(TestCards.all) }` still
+  pays the full price; prefer the driver.
+- **Kover only when asked.** Its agent used to instrument every test run of the covered modules. It is
+  now attached only when a `kover*` task is requested.
+- **`-PtestForks=N`** sets test JVMs per test task. It is 1 locally on purpose and raised per group in
+  `ci.yml`, where nothing else shares the machine.
+- **`-PquickTestJvm=true`** (passed by `scripts/test-class`) runs the test JVM with C1 only and the
+  serial collector. Loading the corpus costs a test JVM ~35-40 s of CPU, half of it C2 compiling code
+  that a single test class never runs again; this brings it to ~18-25 s.
+- **`-PkotlinBackendThreads=N`** generates bytecode on N threads; code generation is about half of
+  compile time. Off everywhere, CI included: it intermittently crashes the compiler
+  (`ArrayIndexOutOfBoundsException` in `JvmIrCodegenFactory.invokeCodegen`), and the retry outside the
+  daemon runs out of its 2 GB heap on the larger source sets. Retest after a Kotlin upgrade.
+- **`-PaiTests=fast|simulation`** splits `:ai:test` over two CI runners. The list of heavy classes is in
+  `ai/build.gradle.kts`.
+- *Tried and dropped:* making the card DSL builders `inline`. It removes 42 % of the loaded classes but
+  only ~10-15 % of the load CPU, and any edit to a builder body would recompile the whole corpus.
 
 ## 4. Finding things after the split
 

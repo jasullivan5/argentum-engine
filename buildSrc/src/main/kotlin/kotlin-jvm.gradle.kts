@@ -30,6 +30,13 @@ val kotlinCompileThrottle =
 
 tasks.withType<KotlinCompile>().configureEach {
     usesService(kotlinCompileThrottle)
+    // Code generation is about half of compile time and single-threaded by default. Off everywhere,
+    // CI included: with several threads the compiler intermittently dies with an
+    // ArrayIndexOutOfBoundsException in JvmIrCodegenFactory.invokeCodegen (seen on CI, December 2026).
+    // Retest after a Kotlin upgrade before turning it back on.
+    (project.findProperty("kotlinBackendThreads") as String?)?.let {
+        compilerOptions.freeCompilerArgs.add("-Xbackend-threads=$it")
+    }
 }
 
 tasks.withType<Test>().configureEach {
@@ -39,8 +46,21 @@ tasks.withType<Test>().configureEach {
     // Increase heap size for Spring Boot integration tests with WebSocket connections
     maxHeapSize = if (System.getProperty("eclCollect") == "true") "4g" else "2g"
 
+    // Test JVMs per test task. One by default, so a local run leaves the machine usable for the other
+    // builds and apps on it; CI has each runner to itself and raises this (ci.yml, `forks`).
+    maxParallelForks = (project.findProperty("testForks") as String? ?: "1").toInt()
+
+    // `just test-class` runs a handful of tests, so nearly all its time is the one-off load of the card
+    // corpus. Skipping the C2 compiler there cuts that CPU by over a third. Not for whole suites: they
+    // run long enough to need optimized code.
+    if (project.findProperty("quickTestJvm") == "true") {
+        jvmArgs("-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC")
+    }
+
     // Forward benchmark flags so benchmark tests can check them
     systemProperty("benchmark", System.getProperty("benchmark") ?: "false")
+    // Check every reused projection against a fresh one (see ProjectionReuse). Not while measuring.
+    systemProperty("argentum.verifyProjectionReuse", System.getProperty("benchmark") != "true")
     systemProperty("benchmarkGames", System.getProperty("benchmarkGames") ?: "10")
     systemProperty("benchmarkMaxTurns", System.getProperty("benchmarkMaxTurns") ?: "50")
     systemProperty("benchmarkOutputDir", System.getProperty("benchmarkOutputDir") ?: System.getProperty("java.io.tmpdir"))

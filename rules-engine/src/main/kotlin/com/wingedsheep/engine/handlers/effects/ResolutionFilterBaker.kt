@@ -67,7 +67,7 @@ object ResolutionFilterBaker {
     ): GroupFilter {
         val baked = bake(filter.baseFilter, context, state, amounts)
         val withBase = if (baked == filter.baseFilter) filter else filter.copy(baseFilter = baked)
-        return bakeExclusions(withBase, context)
+        return bakeExclusions(withBase, context, state)
     }
 
     /**
@@ -76,15 +76,15 @@ object ResolutionFilterBaker {
      * they are pinned to its id in [GroupFilter.excludedEntities]. A flag whose object this context
      * doesn't have stays symbolic.
      */
-    private fun bakeExclusions(filter: GroupFilter, context: EffectContext): GroupFilter {
+    internal fun bakeExclusions(filter: GroupFilter, context: EffectContext, state: GameState): GroupFilter {
         val target = if (filter.excludeTarget) {
-            when (val first = context.targets.firstOrNull()) {
+            when (val first = context.positionalTarget(0)) {
                 is ChosenTarget.Permanent -> first.entityId
                 is ChosenTarget.Card -> first.cardId
                 else -> null
             }
         } else null
-        val triggering = if (filter.excludeTriggeringEntity) context.triggeringEntityId else null
+        val triggering = if (filter.excludeTriggeringEntity) context.resolveTarget(EffectTarget.TriggeringEntity, state) else null
         if (target == null && triggering == null) return filter
         return filter.copy(
             excludeTarget = filter.excludeTarget && target == null,
@@ -159,6 +159,20 @@ object ResolutionFilterBaker {
     }
 
     /**
+     * [filter] with a top-level [StatePredicate.IsSource] pinned to the resolving ability's source,
+     * for a grant held by a player: the holder would otherwise be read as the source. Null when the
+     * filter names the source and the source has left the battlefield.
+     */
+    fun pinSource(filter: GameObjectFilter, context: EffectContext, state: GameState): GameObjectFilter? {
+        if (StatePredicate.IsSource !in filter.statePredicates) return filter
+        val source = context.sourceId ?: return null
+        if (context.isUnavailableBattlefieldSource(EffectTarget.Self, state)) return null
+        return filter.copy(statePredicates = filter.statePredicates.map {
+            if (it == StatePredicate.IsSource) StatePredicate.IsEntity(EffectTarget.SpecificEntity(source)) else it
+        })
+    }
+
+    /**
      * An object reference only the resolving context can answer. The source, its attachments and
      * the granter mean the same object at the point of use, so they stay symbolic.
      */
@@ -166,7 +180,9 @@ object ResolutionFilterBaker {
         is EffectTarget.ContextTarget, is EffectTarget.BoundVariable, is EffectTarget.PipelineTarget,
         EffectTarget.TriggeringEntity, EffectTarget.TargetingSource, EffectTarget.DamageSource,
         EffectTarget.DamageRecipient, is EffectTarget.DiscardedAsCost, is EffectTarget.RevealedAsCost,
-        is EffectTarget.SacrificedAsCost, is EffectTarget.ExiledAsCost, is EffectTarget.TappedAsCost -> true
+        is EffectTarget.SacrificedAsCost, is EffectTarget.ExiledAsCost, is EffectTarget.TappedAsCost,
+        is EffectTarget.PutIntoGraveyardAsCost,
+        is EffectTarget.SourceOfAbility -> true
         else -> false
     }
 
@@ -218,8 +234,12 @@ object ResolutionFilterBaker {
         context: EffectContext,
         state: GameState
     ): ControllerPredicate = when (predicate) {
+        is ControllerPredicate.OwnedByReferencedPlayer -> {
+            val owner = bakePlayer(predicate.target, context, state)
+            if (owner == predicate.target) predicate else predicate.copy(target = owner)
+        }
         is ControllerPredicate.ControlledByReferencedPlayer ->
-            if (isContextBound(predicate.target)) pinned(predicate.target, context, state) ?: predicate
+            if (isContextBound(predicate.target)) pinned(predicate.target, context, state)?.copy(opponentOf = predicate.opponentOf) ?: predicate
             else predicate
         ControllerPredicate.ControlledByTargetPlayer ->
             pinned(EffectTarget.PlayerRef(Player.TargetPlayer), context, state) ?: predicate
@@ -233,17 +253,18 @@ object ResolutionFilterBaker {
         else -> predicate
     }
 
-    private fun pinned(target: EffectTarget, context: EffectContext, state: GameState): ControllerPredicate? =
+    private fun pinned(target: EffectTarget, context: EffectContext, state: GameState): ControllerPredicate.ControlledByReferencedPlayer? =
         context.resolvePlayerTarget(target, state)
             ?.takeIf { it in state.turnOrder }
             ?.let { ControllerPredicate.ControlledByReferencedPlayer(EffectTarget.SpecificEntity(it)) }
 
     private fun isContextBound(target: EffectTarget): Boolean = when (target) {
         is EffectTarget.PipelineTarget, is EffectTarget.ContextTarget, is EffectTarget.BoundVariable,
-        EffectTarget.TargetController -> true
+        EffectTarget.Controller, EffectTarget.TargetController -> true
         is EffectTarget.PlayerRef -> when (target.player) {
             Player.TargetPlayer, Player.TargetOpponent, Player.Any, Player.TriggeringPlayer,
-            Player.DefendingPlayer, Player.ChosenOpponent, Player.ChosenPlayer,
+            Player.DefendingPlayer, Player.ChosenOpponent, Player.ChosenPlayer, Player.TargetedByLinkedAbility,
+            Player.ControllerOfIterationEntity,
             is Player.ContextPlayer, is Player.BoundVariable -> true
             else -> false
         }

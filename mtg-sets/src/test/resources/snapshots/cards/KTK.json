@@ -286,10 +286,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "LIFELINK",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -439,10 +451,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "FLYING",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -534,10 +558,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "FIRST_STRIKE",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -1178,7 +1214,15 @@
                     "space": {
                         "type": "IterationSpace.Group",
                         "filter": {
-                            "baseFilter": "creature ctrl:opponent"
+                            "baseFilter": {
+                                "cardPredicates": [
+                                    "IsCreature"
+                                ],
+                                "controllerPredicate": {
+                                    "type": "ControllerNot",
+                                    "predicate": "ControlledByYou"
+                                }
+                            }
                         }
                     },
                     "body": {
@@ -2040,8 +2084,38 @@
                     }
                 },
                 {
-                    "type": "MarkExileControllerGraveyardOnDeath",
-                    "target": {
+                    "type": "CreateDelayedTrigger",
+                    "effect": {
+                        "type": "Composite",
+                        "effects": [
+                            {
+                                "type": "GatherCards",
+                                "source": {
+                                    "type": "FromZone",
+                                    "zone": "Graveyard",
+                                    "player": "ControllerOfTriggeringEntity"
+                                },
+                                "storeAs": "gathered0"
+                            },
+                            {
+                                "type": "MoveCollection",
+                                "from": "gathered0",
+                                "destination": {
+                                    "type": "ToZone",
+                                    "zone": "Exile",
+                                    "player": "ControllerOfTriggeringEntity"
+                                }
+                            }
+                        ]
+                    },
+                    "trigger": {
+                        "event": {
+                            "type": "ZoneChangeEvent",
+                            "from": "Battlefield",
+                            "to": "Graveyard"
+                        }
+                    },
+                    "watchedTarget": {
                         "type": "BoundVariable",
                         "name": "t0"
                     }
@@ -3337,7 +3411,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -3664,7 +3740,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature",
+                        "group": {
+                            "baseFilter": "creature"
+                        },
                         "includeAttachments": true
                     },
                     "storeAs": "destroyAllAttached_gathered"
@@ -6371,10 +6449,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "REACH",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -7128,7 +7218,7 @@
                 {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     },
@@ -7268,10 +7358,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "DEATHTOUCH",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },
@@ -8123,6 +8225,45 @@
     "typeLine": "Enchantment",
     "oracleText": "Creatures you control get +1/+0.\nWhenever a Warrior you control deals combat damage to a player, you may pay 1 life. If you do, draw a card.",
     "script": {
+        "triggeredAbilities": [
+            {
+                "id": "Raiders' Spoils:1",
+                "trigger": {
+                    "type": "DealsDamageEvent",
+                    "damageType": "DamageCombat",
+                    "recipient": {
+                        "type": "RecipientPlayer",
+                        "player": "Any"
+                    },
+                    "sourceFilter": "creature Warrior ctrl:you"
+                },
+                "binding": "ANY",
+                "effect": {
+                    "type": "Gated",
+                    "gate": "Gate.MayDecide",
+                    "then": {
+                        "type": "Composite",
+                        "effects": [
+                            {
+                                "type": "LoseLife",
+                                "amount": {
+                                    "type": "Fixed",
+                                    "amount": 1
+                                },
+                                "target": "Controller"
+                            },
+                            {
+                                "type": "DrawCards",
+                                "count": {
+                                    "type": "Fixed",
+                                    "amount": 1
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        ],
         "staticAbilities": [
             {
                 "type": "ModifyStats",
@@ -8130,47 +8271,6 @@
                 "toughnessBonus": 0,
                 "filter": {
                     "baseFilter": "creature ctrl:you"
-                }
-            },
-            {
-                "type": "GrantTriggeredAbility",
-                "ability": {
-                    "id": "Raiders' Spoils:1",
-                    "trigger": {
-                        "type": "DealsDamageEvent",
-                        "damageType": "DamageCombat",
-                        "recipient": {
-                            "type": "RecipientPlayer",
-                            "player": "Any"
-                        }
-                    },
-                    "effect": {
-                        "type": "Gated",
-                        "gate": "Gate.MayDecide",
-                        "then": {
-                            "type": "Composite",
-                            "effects": [
-                                {
-                                    "type": "LoseLife",
-                                    "amount": {
-                                        "type": "Fixed",
-                                        "amount": 1
-                                    },
-                                    "target": "Controller"
-                                },
-                                {
-                                    "type": "DrawCards",
-                                    "count": {
-                                        "type": "Fixed",
-                                        "amount": 1
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                },
-                "filter": {
-                    "baseFilter": "creature Warrior ctrl:you"
                 }
             }
         ]
@@ -9584,7 +9684,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }
@@ -10017,66 +10125,6 @@
                 "text": "Because you're not casting the creature cards, you can't pay any additional or alternative costs."
             }
         ]
-    },
-    "colorIdentityOverride": [
-        "GREEN"
-    ]
-}
-
-// Seek the Horizon
-{
-    "name": "Seek the Horizon",
-    "manaCost": "{3}{G}",
-    "typeLine": "Sorcery",
-    "oracleText": "Search your library for up to three basic land cards, reveal them, put them into your hand, then shuffle.",
-    "script": {
-        "spellEffect": {
-            "type": "Composite",
-            "effects": [
-                {
-                    "type": "GatherCards",
-                    "source": {
-                        "type": "FromZone",
-                        "zone": "Library",
-                        "filter": "basicland"
-                    },
-                    "storeAs": "searchable",
-                    "search": true
-                },
-                {
-                    "type": "SelectFromCollection",
-                    "from": "searchable",
-                    "selection": {
-                        "type": "ChooseUpTo",
-                        "count": {
-                            "type": "Fixed",
-                            "amount": 3
-                        }
-                    },
-                    "storeSelected": "found",
-                    "prompt": "Search your library for up to three basic land cards to put into your hand",
-                    "selectedLabel": "Put into your hand"
-                },
-                {
-                    "type": "MoveCollection",
-                    "from": "found",
-                    "destination": {
-                        "type": "ToZone",
-                        "zone": "Hand"
-                    },
-                    "revealed": true
-                },
-                "ShuffleLibrary",
-                "EmitLibrarySearchedEvent"
-            ]
-        }
-    },
-    "metadata": {
-        "collectorNumber": "150",
-        "rarity": "UNCOMMON",
-        "artist": "Min Yum",
-        "flavorText": "The Temur call the flickering lights the Path of Whispers, believing that they lead the way to ancestral knowledge.",
-        "imageUri": "https://cards.scryfall.io/normal/front/d/5/d5269292-11be-4647-9074-7ce8115bf36f.jpg?1562794101"
     },
     "colorIdentityOverride": [
         "GREEN"
@@ -11267,11 +11315,12 @@
                     "type": "Gated",
                     "gate": "Gate.MayDecide",
                     "then": {
-                        "type": "ExileUntilLeaves",
+                        "type": "MoveUntilSourceLeaves",
                         "target": {
                             "type": "BoundVariable",
                             "name": "t0"
-                        }
+                        },
+                        "destination": "Exile"
                     }
                 },
                 "targetRequirement": {
@@ -11280,32 +11329,6 @@
                         "baseFilter": "creature tou>=3"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Suspension Field:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -11804,7 +11827,15 @@
                         {
                             "type": "TargetObject",
                             "filter": {
-                                "baseFilter": "creature ctrl:opponent"
+                                "baseFilter": {
+                                    "cardPredicates": [
+                                        "IsCreature"
+                                    ],
+                                    "controllerPredicate": {
+                                        "type": "ControllerNot",
+                                        "predicate": "ControlledByYou"
+                                    }
+                                }
                             },
                             "id": "t1"
                         }
@@ -12439,10 +12470,22 @@
         ],
         "staticAbilities": [
             {
-                "type": "GrantKeywordByCounter",
+                "type": "GrantKeyword",
                 "keyword": "TRAMPLE",
-                "counterType": "PLUS_ONE_PLUS_ONE",
-                "controllerOnly": true
+                "filter": {
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "statePredicates": [
+                            {
+                                "type": "HasCounter",
+                                "counterType": "PLUS_ONE_PLUS_ONE"
+                            }
+                        ],
+                        "controllerPredicate": "ControlledByYou"
+                    }
+                }
             }
         ]
     },

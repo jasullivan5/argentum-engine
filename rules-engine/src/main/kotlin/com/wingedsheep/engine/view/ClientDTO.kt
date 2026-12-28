@@ -118,6 +118,9 @@ data class ClientGameState(
      */
     val hotseat: Boolean = false,
 
+    /** True while turns pass the other way around the table; [players] keeps its seat order. */
+    val turnOrderReversed: Boolean = false,
+
     /**
      * The viewing player's active persistent yields (MTGO right-click yields — backlog §C). Masked
      * per-player: only the viewer's own yields are ever included. Drives the "Active yields" panel
@@ -410,7 +413,7 @@ data class ClientCard(
     /** What's attached to this card (auras, equipment on this permanent) */
     val attachments: List<EntityId>,
 
-    /** Cards exiled by this permanent via linked exile (e.g., Suspension Field, Oblivion Ring) */
+    /** Exiled cards displayed with this permanent, including cards haunting it. */
     val linkedExile: List<EntityId> = emptyList(),
 
     /** Whether this card is face-down (for morph, manifest, hidden info) */
@@ -563,6 +566,8 @@ data class ClientCard(
 
     /** Whether this spell promised a gift (Bloomburrow gift mechanic — only present on stack) */
     val giftPromised: Boolean = false,
+    /** The public, non-target recipient of a gift promised on the stack. */
+    val giftRecipient: EntityId? = null,
 
     /** Whether this spell's optional Blight additional cost was paid (Lorwyn Eclipsed — only present on stack) */
     val wasBlightPaid: Boolean = false,
@@ -953,6 +958,7 @@ data class ClientZone(
 @Serializable
 data class ClientPlayer(
     val playerId: EntityId,
+    val draftNotes: List<String> = emptyList(),
     val name: String,
     val life: Int,
     val poisonCounters: Int,
@@ -1003,6 +1009,7 @@ data class ClientPlayer(
      * serializes it away and the field costs nothing.
      */
     val energyCounters: Int = 0,
+    val ticketCounters: Int = 0,
     val radCounters: Int = 0,
 
     /**

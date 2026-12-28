@@ -1,8 +1,12 @@
 package com.wingedsheep.engine.state
 
+import com.wingedsheep.sdk.core.Color
+import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.TurnPart
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.dsl.Conditions
+import com.wingedsheep.sdk.scripting.EventPattern
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.ProtectionScope
 import com.wingedsheep.sdk.scripting.SkipStepOrPhase
@@ -12,6 +16,8 @@ import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWas
 import com.wingedsheep.sdk.scripting.effects.SkipDuration
 import com.wingedsheep.sdk.scripting.predicates.CardPredicate
+import com.wingedsheep.sdk.scripting.predicates.CombatDeed
+import com.wingedsheep.sdk.scripting.predicates.StatePredicate
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.values.CardNumericProperty
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
@@ -45,6 +51,9 @@ internal object RetiredSdkTypeLift {
 
     private fun predicate(value: CardPredicate) = encode(CardPredicate.serializer(), value)
     private fun condition(value: Condition) = encode(Condition.serializer(), value)
+    private fun anySacrificed(filter: GameObjectFilter) = condition(
+        Conditions.Any(Conditions.SacrificedPermanentMatches(filter, 0), Conditions.SacrificedPermanentMatches(filter, 1))
+    )
     private fun static(value: StaticAbility) = encode(StaticAbility.serializer(), value)
 
     private fun xComparison(property: CardNumericProperty, operator: ComparisonOperator) =
@@ -81,6 +90,9 @@ internal object RetiredSdkTypeLift {
 
     private fun JsonObject.int(key: String): Int = getValue(key).jsonPrimitive.int
     private fun JsonObject.string(key: String): String = getValue(key).jsonPrimitive.content
+    private fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.content == "true"
+
+    private fun renamed(current: String): (JsonObject) -> JsonObject = { old -> JsonObject(old + ("type" to JsonPrimitive(current))) }
 
     /** Retired discriminator → the current object for it. */
     private val rewrites: Map<String, (JsonObject) -> JsonObject> = mapOf(
@@ -98,6 +110,22 @@ internal object RetiredSdkTypeLift {
         "SharesNameWithPermanentYouControl" to { old ->
             JsonObject(old + ("type" to JsonPrimitive("SharesNameWithYourCard")))
         },
+        // Renamed when it gained its keyword axis; hexproof is the old meaning and the default.
+        "SuppressHexproofForGroup" to { old ->
+            JsonObject(old + ("type" to JsonPrimitive("SuppressTargetingKeywordForGroup")))
+        },
+        // Renamed when they widened past what their names said.
+        "GrantFreeCastThisTurn" to renamed("GrantAlternativeCastThisTurn"),
+        "ReplaceTokenCreationWithAttachedCopy" to renamed("ReplaceTokenCreationWithCopy"),
+        "EndTheTurn" to renamed("EndTurnOrPhase"),
+        "MoveAllLastKnownCounters" to renamed("PutSameCounters"),
+        "PlayerAttackedPlayerThisTurn" to renamed("PlayerAttackedPlayer"),
+        "SourceAttackedPlayerThisTurn" to renamed("SourceAttackedPlayer"),
+        // Gained its deeds axis.
+        "BlockedOrWasBlockedSinceLastUpkeep" to { _ ->
+            encode(StatePredicate.serializer(),
+                StatePredicate.CombatSinceYourLastUpkeep(setOf(CombatDeed.BLOCKED, CombatDeed.WAS_BLOCKED)))
+        },
         // Condition — the life comparisons and the last-known type checks
         "AnOpponentLifeAtMost" to { old -> condition(Conditions.AnOpponentLifeAtMost(old.int("threshold"))) },
         "EachPlayerLifeAtMost" to { old -> condition(Conditions.EachPlayerLifeAtMost(old.int("threshold"))) },
@@ -111,6 +139,13 @@ internal object RetiredSdkTypeLift {
                 ?: throw UnsupportedGameStateFormatException("Unsupported GameState format: TriggeringEntityHadCardType($cardType)")
             condition(TriggeringEntityWas(filter))
         },
+        // Condition — what the sacrificed permanent was, now one filter over it. These asked about any
+        // permanent sacrificed: the spell's own, or one paid to cast it (casualty) beside it.
+        "SacrificedPermanentHadSubtype" to { old ->
+            anySacrificed(GameObjectFilter.Any.withSubtype(old.string("subtype"), old.flag("fixedWord")))
+        },
+        "SacrificedPermanentWasLegendary" to { _ -> anySacrificed(GameObjectFilter.Any.legendary()) },
+        "SacrificedPermanentWasSuspected" to { _ -> anySacrificed(GameObjectFilter.Any.suspected()) },
         // DynamicAmount — the card-type entry count, now the filter-shaped one over the same log
         "CardTypeEnteredUnderControlThisTurn" to { old ->
             val cardType = old.string("cardType")
@@ -161,6 +196,36 @@ internal object RetiredSdkTypeLift {
                 }
             )
         },
+        // ReplacementEffect — the token-only controller redirect (Crafty Cutpurse), now the general
+        // entry redirect filtered to tokens; the old event's controller is the would-be controller.
+        "RedirectTokenCreationController" to { old ->
+            JsonObject(
+                mapOf(
+                    "type" to JsonPrimitive("RedirectEntryController"),
+                    "appliesTo" to encode(
+                        EventPattern.serializer(),
+                        EventPattern.ZoneChangeEvent(filter = GameObjectFilter.Token, to = Zone.BATTLEFIELD),
+                    ),
+                    "wouldBeController" to (
+                        (old["appliesTo"] as? JsonObject)?.get("controller")
+                            ?: encode(Player.serializer(), Player.EachOpponent)
+                        ),
+                )
+            )
+        },
+        // ReplacementEffect — "plus an additional Treasure token" (Jolene, the Plunder Queen, its only
+        // card), now the replacement every other additional token uses.
+        "ModifyTokenCount" to { old ->
+            JsonObject(
+                buildMap {
+                    put("type", JsonPrimitive("CreateAdditionalToken"))
+                    put("additionalTokenType", JsonPrimitive("Treasure"))
+                    put("additionalTokenCount", old.getValue("modifier"))
+                    put("inheritTapped", JsonPrimitive(true))
+                    old["appliesTo"]?.let { put("appliesTo", it) }
+                }
+            )
+        },
         // StaticAbility — the toughness-only base setter, now the null-power half of the fixed one
         "SetBaseToughnessForCreatureGroup" to { old ->
             JsonObject(old + ("type" to JsonPrimitive("SetBasePowerToughnessStatic")) + ("power" to JsonNull))
@@ -173,15 +238,22 @@ internal object RetiredSdkTypeLift {
      * a stored grant. A true flag is a cap of one; a false one is the uncapped default.
      */
     private fun withoutRetiredFields(element: JsonObject, type: String?): JsonObject =
-        withTotalCap(element)
+        withKeywordSet(withTotalCap(element), type)
             .let { withRetiredFieldsLifted(it, type) }
 
     private fun withRetiredFieldsLifted(element: JsonObject, type: String?): JsonObject =
-        withoutSacrificeTrackers(element, type).takeIf { it !== element } ?: withDynamicLandCount(withoutSkipUntapFlags(withoutLandEntersTapped(
+        withoutSacrificeTrackers(element, type).takeIf { it !== element } ?: withDynamicAmounts(withoutSkipUntapFlags(withoutLandEntersTapped(
             withoutCreaturesOnly(
-                withoutSingleEntryCounter(withoutCastTimeFlags(withoutColorlessAsAnyColor(withoutSingleUse(element, type))), type)
+                withoutSingleEntryCounter(withoutCastTimeFlags(withoutColorlessAsAnyColor(withoutSingleUse(withoutDynamicManaColor(element, type), type))), type)
             )
         ), type), type)
+
+    /** "… as though they didn't have [keyword]" named one keyword; it now names a set of them (Aetherflame Wall). */
+    private fun withKeywordSet(element: JsonObject, type: String?): JsonObject {
+        if (type != "AttackerLacks") return element
+        val keyword = element["keyword"] ?: return element
+        return JsonObject(element - "keyword" + ("keywords" to JsonArray(listOf(keyword))))
+    }
 
     /**
      * The mana-value-only aggregate target cap became a cap over any numeric property: a card
@@ -233,13 +305,19 @@ internal object RetiredSdkTypeLift {
     }
 
     /**
-     * `PlayAdditionalLandsEffect.count` was a bare number; it is now a `DynamicAmount`, so a stored
-     * `2` becomes `Fixed(2)`.
+     * `PlayAdditionalLandsEffect.count`, `EntersWithCountersWhenSpent.count` and `RedirectNextDamageEffect.amount` were bare numbers; they
+     * are now `DynamicAmount`s, so a stored `2` becomes `Fixed(2)`. The stored redirection *shield*
+     * shares the effect's discriminator and keeps its resolved number (it names a `redirectToId`).
      */
-    private fun withDynamicLandCount(element: JsonObject, type: String?): JsonObject {
-        if (type != "PlayAdditionalLands") return element
-        val count = element["count"] as? JsonPrimitive ?: return element
-        return JsonObject(element + ("count" to encode(DynamicAmount.serializer(), DynamicAmount.Fixed(count.int))))
+    private fun withDynamicAmounts(element: JsonObject, type: String?): JsonObject {
+        val field = when {
+            type == "PlayAdditionalLands" || type == "EntersWithCountersWhenSpent" -> "count"
+            type == "RedirectNextDamage" && "redirectTo" in element -> "amount"
+            else -> return element
+        }
+        val number = element[field] as? JsonPrimitive ?: return element
+        if (number is JsonNull) return element
+        return JsonObject(element + (field to encode(DynamicAmount.serializer(), DynamicAmount.Fixed(number.int))))
     }
 
     /**
@@ -331,6 +409,15 @@ internal object RetiredSdkTypeLift {
         val flags = element["castTimeFlags"] as? JsonArray ?: return element
         val values = JsonObject(flags.associate { it.jsonPrimitive.content to JsonPrimitive(1) })
         return JsonObject(element - "castTimeFlags" + ("castTimeValues" to values))
+    }
+
+    /** "Pay {G} for each …" carried its colour; the unit is now a whole mana cost (Cyclone). */
+    private fun withoutDynamicManaColor(element: JsonObject, type: String?): JsonObject {
+        if (type != "PayDynamicManaCost" || "color" !in element) return element
+        val color = (element["color"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+        val rest = element - "color"
+        return JsonObject(if (color == null) rest else rest +
+            ("costPerUnit" to json.encodeToJsonElement(ManaCost.serializer(), ManaCost.parse("{${Color.valueOf(color).symbol}}"))))
     }
 
     private fun withoutSingleUse(element: JsonObject, type: String?): JsonObject {

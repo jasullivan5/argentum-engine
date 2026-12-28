@@ -1,24 +1,22 @@
 package com.wingedsheep.engine.mechanics.combat
 
+import com.wingedsheep.engine.mechanics.includes
+import com.wingedsheep.engine.mechanics.matchesStaticGroup
+import com.wingedsheep.engine.mechanics.layers.ProjectedState
+import com.wingedsheep.sdk.scripting.filters.unified.Scope
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
-import com.wingedsheep.engine.mechanics.SoulbondPairing
-import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
-import com.wingedsheep.engine.state.components.battlefield.chosenCreatureOf
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
 import com.wingedsheep.engine.state.components.identity.RoomFaceStatics
-import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.CompositeStaticAbility
 import com.wingedsheep.sdk.scripting.ConditionalStaticAbility
 import com.wingedsheep.sdk.scripting.StaticAbility
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
-import com.wingedsheep.sdk.scripting.filters.unified.Scope
 
 /**
  * The combat statics that are enforced at declaration rather than projected ([GoadRules],
@@ -35,6 +33,7 @@ internal object CombatStaticScan {
         state: GameState,
         registry: CardRegistry,
         predicates: PredicateEvaluator,
+        includePlayerGrants: Boolean = false,
         pick: (StaticAbility) -> T?,
     ): List<Entry<T>> = buildList {
         val projected = state.projectedState
@@ -49,20 +48,24 @@ internal object CombatStaticScan {
             }
         }
         val battlefield = state.getBattlefield()
-        for (holder in battlefield) {
+        for (holder in projected.staticAbilityHolders(state, registry)) {
             val container = state.getEntity(holder) ?: continue
             if (container.has<FaceDownComponent>() || projected.hasLostAllAbilities(holder)) continue
             val card = container.get<CardComponent>() ?: continue
             val definition = registry.getCard(card.cardDefinitionId) ?: continue
             val controller = projected.getController(holder) ?: continue
-            val text = TextChanges.of(state, holder)
-            for (ability in RoomFaceStatics.activeStaticAbilities(container, definition)) {
-                visit(holder, controller, if (text == null) ability else ability.applyTextReplacement(text))
+            for (ability in RoomFaceStatics.activeStaticAbilities(state, holder, container, definition)) {
+                visit(holder, controller, ability)
             }
         }
-        for (grant in state.grantedStaticAbilities) {
+        for (grant in projected.liveStaticGrants) {
+            // Some spells give a player a rule for a changing group of attackers.
+            // A player holds that rule even when its source has left the stack.
+            if (includePlayerGrants && grant.entityId in state.turnOrder) {
+                visit(grant.entityId, grant.entityId, grant.ability)
+                continue
+            }
             if (grant.entityId !in battlefield) continue
-            if (!GrantDurationGate.holds(state, grant.entityId, grant.sourceId, grant.duration)) continue
             val controller = grant.controllerId ?: projected.getController(grant.entityId) ?: continue
             visit(grant.entityId, controller, grant.ability)
         }
@@ -78,17 +81,23 @@ internal object CombatStaticScan {
         creatureId: EntityId,
     ): Boolean {
         val projected = state.projectedState
-        val inScope = when (val scope = filter.scope) {
-            Scope.Self -> holder == creatureId
-            Scope.Battlefield -> true
-            Scope.AttachedTo -> state.getEntity(holder)?.get<AttachedToComponent>()?.targetId == creatureId
-            Scope.SoulbondPair -> SoulbondPairing.isInPairOf(state, holder, creatureId)
-            Scope.ChosenCreature -> state.chosenCreatureOf(holder) == creatureId
-            is Scope.Specific -> scope.entityId == creatureId
-        }
-        return inScope && !(filter.excludeSelf && holder == creatureId) &&
-            projected.isCreature(creatureId) &&
-            predicates.matches(state, projected, creatureId, filter.baseFilter,
-                PredicateContext(sourceId = holder, controllerId = controller))
+        return projected.isCreature(creatureId) &&
+            predicates.matchesCombatGroup(state, projected, holder, creatureId, filter, controller)
     }
+}
+
+/** Combat restrictions can further qualify a relative scope, such as a tapped equipped creature. */
+internal fun PredicateEvaluator.matchesCombatGroup(
+    state: GameState,
+    projected: ProjectedState,
+    holder: EntityId,
+    candidate: EntityId,
+    filter: GroupFilter,
+    controller: EntityId
+): Boolean = if (filter.scope == Scope.Battlefield) {
+    matchesStaticGroup(state, projected, holder, candidate, filter, controller)
+} else {
+    filter.scope.includes(state, holder, candidate) &&
+        !(filter.excludeSelf && holder == candidate) && candidate !in filter.excludedEntities &&
+        matches(state, projected, candidate, filter.baseFilter, PredicateContext(sourceId = holder, controllerId = controller))
 }

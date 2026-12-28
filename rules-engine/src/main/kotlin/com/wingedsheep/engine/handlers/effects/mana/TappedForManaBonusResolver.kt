@@ -1,8 +1,15 @@
 package com.wingedsheep.engine.handlers.effects.mana
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
+import com.wingedsheep.engine.state.components.identity.functioningCardDefinition
 import com.wingedsheep.engine.core.AnyColorTapBonus
 import com.wingedsheep.engine.core.ChooseAnyColorTapBonusContinuation
 import com.wingedsheep.engine.core.ColorChosenResponse
+import com.wingedsheep.engine.core.ChooseOptionDecision
+import com.wingedsheep.engine.core.OptionChosenResponse
+import com.wingedsheep.engine.core.DecisionContext
+import com.wingedsheep.engine.core.suspendForDecision
+import com.wingedsheep.sdk.scripting.effects.AddColorlessManaEffect
 import com.wingedsheep.engine.core.DecisionPhase
 import com.wingedsheep.engine.core.DecisionResponse
 import com.wingedsheep.engine.core.ExecutionResult
@@ -22,8 +29,9 @@ import com.wingedsheep.sdk.scripting.AdditionalManaOnTap
 import com.wingedsheep.sdk.scripting.effects.AddManaOfChoiceEffect
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.values.ManaColorSet
+import com.wingedsheep.engine.core.YesNoResponse
+import com.wingedsheep.sdk.scripting.effects.AddManaEffect
 import com.wingedsheep.engine.core.Outcome
-import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
 
 /**
  * Resolves "additional mana of any color" tap bonuses from [AdditionalManaOnTap] auras with
@@ -33,9 +41,9 @@ import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
  * pending bonuses one unit at a time, pausing for a [ChooseAnyColorTapBonusContinuation] when a
  * color choice is needed and resuming with the rest of that bonus, then the remaining bonuses.
  *
- * Fixed-color and mirror-color tap bonuses are handled directly (no decision) earlier in
+ * Bonuses with only one possible type are handled directly earlier in
  * [ManaAbilityResolutionPipeline.finishTapBonuses], which drives this resolver last; this
- * resolver only handles the any-color choice case. The shared [AddManaOfChoiceExecutor] keeps the
+ * resolver handles color choices and optional fixed-color bonuses. The shared [AddManaOfChoiceExecutor] keeps the
  * actual mana addition (and its events) consistent with normal "add one mana of any color".
  */
 class TappedForManaBonusResolver(
@@ -55,8 +63,8 @@ class TappedForManaBonusResolver(
         for (entityId in state.getBattlefield()) {
             val container = state.getEntity(entityId) ?: continue
             if (container.get<AttachedToComponent>()?.targetId != landId) continue
-            val cardDef = container.faceUpCardDefinition(cardRegistry) ?: continue
-            for (staticAbility in cardDef.script.staticAbilities) {
+            val cardDef = state.functioningCardDefinition(entityId, cardRegistry) ?: continue
+            for (staticAbility in cardDef.script.staticAbilities.withTextChangesOf(state, entityId)) {
                 val bonus = staticAbility as? AdditionalManaOnTap ?: continue
                 if (!bonus.anyColor) continue
                 val amount = dynamicAmountEvaluator.evaluate(state, bonus.amount, contextFor(state, entityId, landController))
@@ -66,6 +74,13 @@ class TappedForManaBonusResolver(
         }
         return result
     }
+
+    private fun AnyColorTapBonus.availableColors(state: GameState): Set<Color> =
+        if (producedTypes.isNotEmpty()) producedTypes.filterNotNullTo(mutableSetOf())
+        else ManaColorSetResolver.resolve(
+            ManaColorSet.AnyColor, state, state.projectedState, auraId, controllerId, cardRegistry,
+            predicateEvaluator = dynamicAmountEvaluator.predicates
+        )
 
     /**
      * Resolve [items] in order, carrying [accumulatedEvents] through. Returns success once all
@@ -81,15 +96,35 @@ class TappedForManaBonusResolver(
 
         val item = items.first()
         val remaining = items.drop(1)
-        val available = ManaColorSetResolver.resolve(
-            ManaColorSet.AnyColor, state, state.projectedState, item.auraId, item.controllerId, cardRegistry,
-            predicateEvaluator = dynamicAmountEvaluator.predicates
-        )
+        if (item.fixedColor != null) {
+            val decision = decisionHandler.createYesNoDecision(
+                state = state,
+                playerId = item.controllerId,
+                sourceId = item.auraId,
+                sourceName = state.getEntity(item.auraId)?.get<CardComponent>()?.name,
+                prompt = "Add an additional ${"{${item.fixedColor.symbol}}".repeat(item.amount)}? " +
+                    item.restriction?.description.orEmpty(),
+                answer = ChooseAnyColorTapBonusContinuation(item, remaining)
+            )
+            return ExecutionResult.propagatePause(decision.state, accumulatedEvents + decision.events)
+        }
+        // The color picker has no colorless button. Offer the actual mana types as options.
+        if (null in item.producedTypes) {
+            val name = state.getEntity(item.auraId)?.get<CardComponent>()?.name
+            return state.suspendForDecision(
+                question = { id -> ChooseOptionDecision(
+                    id, item.controllerId, "Choose a type for the additional mana",
+                    DecisionContext(sourceId = item.auraId, sourceName = name, phase = DecisionPhase.RESOLUTION),
+                    options = item.producedTypes.map { it?.displayName ?: "Colorless" }
+                ) },
+                answer = ChooseAnyColorTapBonusContinuation(item, remaining),
+                events = accumulatedEvents
+            )
+        }
+        val available = item.availableColors(state)
         if (available.isEmpty()) return drive(state, remaining, accumulatedEvents)
 
-        // A single legal color needs no choice; add the whole bonus in it directly. (Plain
-        // any-color always offers five, so this only short-circuits if a future colorSet
-        // narrowing is introduced.)
+        // A single legal color needs no choice. Add the whole bonus directly.
         val singleColor = available.singleOrNull()
         if (singleColor != null) {
             val added = addBonus(state, item, item.amount, singleColor, available)
@@ -120,24 +155,40 @@ class TappedForManaBonusResolver(
         )
     }
 
-    /** Resume after the controller picks the color for [continuation]'s current bonus. */
+    /** Resume after the controller picks the color of, or accepts, [continuation]'s current bonus. */
     fun resume(
         state: GameState,
         continuation: ChooseAnyColorTapBonusContinuation,
         response: DecisionResponse,
         checkForMore: CheckForMore,
     ): ExecutionResult {
-        if (response !is ColorChosenResponse) {
-            return ExecutionResult.error(state, "Expected color choice for tapped-for-mana bonus")
+        val fixed = continuation.current.fixedColor
+        if (fixed != null) {
+            val item = continuation.current
+            if (response !is YesNoResponse) {
+                return ExecutionResult.error(state, "Expected a yes/no answer for the optional bonus mana")
+            }
+            val added = if (!response.choice) ExecutionResult.success(state) else AddManaExecutor(dynamicAmountEvaluator).execute(
+                state, AddManaEffect(fixed, DynamicAmount.Fixed(item.amount), item.restriction),
+                contextFor(state, item.auraId, item.controllerId)
+            ).toExecutionResult()
+            val rest = drive(added.state, continuation.remaining, added.events)
+            if (rest.outcome is Outcome.Paused) return rest
+            return checkForMore(rest.state, rest.events)
         }
         val item = continuation.current
-        val available = ManaColorSetResolver.resolve(
-            ManaColorSet.AnyColor, state, state.projectedState, item.auraId, item.controllerId, cardRegistry,
-            predicateEvaluator = dynamicAmountEvaluator.predicates
-        )
-        // Each unit of the bonus is colored independently ("in any combination of colors"): add
-        // one unit, then the rest of this bonus is chosen next, ahead of the remaining bonuses.
-        val added = addBonus(state, item, 1, response.color, available)
+        val available = item.availableColors(state)
+        val color = when {
+            null in item.producedTypes -> {
+                if (response !is OptionChosenResponse || response.optionIndex !in item.producedTypes.indices)
+                    return ExecutionResult.error(state, "Expected a type of mana the source produced")
+                item.producedTypes[response.optionIndex]
+            }
+            response is ColorChosenResponse && response.color in available -> response.color
+            else -> return ExecutionResult.error(state, "Expected a legal color for the additional mana")
+        }
+        // Choose one unit at a time, before proceeding to any other tap bonuses.
+        val added = addBonus(state, item, 1, color, available)
         val rest = if (item.amount > 1) listOf(item.copy(amount = item.amount - 1)) + continuation.remaining
             else continuation.remaining
         val driveResult = drive(added.state, rest, added.events.toList())
@@ -149,8 +200,11 @@ class TappedForManaBonusResolver(
      * Add [units] of [item]'s bonus in [color]. The aura is the source of this mana (CR 106.3), so a snow
      * aura's bonus is snow mana and pays `{S}` (Glittering Frost).
      */
-    private fun addBonus(state: GameState, item: AnyColorTapBonus, units: Int, color: Color, available: Set<Color>): com.wingedsheep.engine.core.EffectResult {
-        val added = manaExecutor.addManaToPool(state, bonusEffect(units), contextFor(state, item.auraId, item.controllerId), color, available)
+    private fun addBonus(state: GameState, item: AnyColorTapBonus, units: Int, color: Color?, available: Set<Color>): com.wingedsheep.engine.core.EffectResult {
+        val context = contextFor(state, item.auraId, item.controllerId)
+        val added = if (color == null) AddColorlessManaExecutor(dynamicAmountEvaluator).execute(
+            state, AddColorlessManaEffect(DynamicAmount.Fixed(units)), context
+        ) else manaExecutor.addManaToPool(state, bonusEffect(units), context, color, available)
         return added.copy(state = ManaProvenanceTracker.markSnowProduction(state, added.state, item.auraId, item.controllerId))
     }
 
@@ -161,6 +215,7 @@ class TappedForManaBonusResolver(
         EffectContext(
             sourceId = auraId,
             controllerId = controllerId,
+            effectControllerId = state.projectedState.getController(auraId) ?: auraId.takeIf { it in state.turnOrder },
             targets = emptyList(),
             xValue = null,
         )

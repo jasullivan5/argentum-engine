@@ -1,6 +1,13 @@
 package com.wingedsheep.engine.handlers.effects
 
+import com.wingedsheep.engine.state.components.identity.entryChoices
+import com.wingedsheep.engine.state.components.identity.entryReplacements
+import com.wingedsheep.engine.core.DecisionContext
+import com.wingedsheep.engine.core.DecisionPhase
 import com.wingedsheep.engine.core.EffectEntryChoiceContinuation
+import com.wingedsheep.engine.core.EffectEntryDevourContinuation
+import com.wingedsheep.engine.core.SelectCardsDecision
+import com.wingedsheep.sdk.scripting.EntersWithDevour
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.core.suspendForDecision
 import com.wingedsheep.engine.handlers.EffectContext
@@ -40,6 +47,8 @@ data class EntryChoiceAnswers(
      * unable to pay, `null` not asked yet ([EffectEntryPayments]).
      */
     val paidToEnter: Boolean? = null,
+    /** What it devoured (CR 702.82a), already sacrificed; `null` until asked. */
+    val devoured: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot>? = null,
 )
 
 /**
@@ -75,13 +84,13 @@ object EffectEntryChoices {
             if (id in state.getBattlefield()) continue
             val entering = (com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy
                 .find(state, id, predicateEvaluator, controller)?.chosen(context.entryCopies[id]) ?: context.entryCopies[id])
-                ?.let { EffectCopyEntry.apply(state, id, it).getEntity(id)?.get<CardComponent>() }
+                ?.let { EffectCopyEntry.apply(state, id, it, registry).getEntity(id)?.get<CardComponent>() }
                 ?: state.getEntity(id)?.get<CardComponent>()
                 ?: continue
             val enteringDef = registry.getCard(entering.cardDefinitionId)
             // Its own "as this enters, choose" is gone if a battlefield static will strip its
             // abilities as it arrives (Blood Sun, Blood Moon — CR 614.12).
-            val printed = enteringDef?.script?.replacementEffects?.filterIsInstance<EntersWithChoice>().orEmpty()
+            val printed = enteringDef.entryChoices(state, id, controller, predicateEvaluator.conditions)
                 .takeUnless {
                     it.isNotEmpty() &&
                         EntryCharacteristics.wouldLoseAllAbilities(state, id, controller, registry, predicateEvaluator)
@@ -98,7 +107,7 @@ object EffectEntryChoices {
                 if (choice.choiceType in answers.asked) continue
                 val prompt = PermanentEntryReplacements.entersChoicePrompt(
                     state, id, controller, entering, choice, fromZone = null,
-                    cardNameOptions = if (choice.choiceType == ChoiceType.CARD_NAME) {
+                    cardNameOptions = if (choice.choiceType.isCardName) {
                         PermanentEntryReplacements.cardNameOptions(state, registry, controller, choice)
                     } else emptyList(),
                     recordedOpponent = (answers.values[ChoiceSlot.OPPONENT] as? ChoiceValue.EntityChoice)?.entityId,
@@ -116,10 +125,18 @@ object EffectEntryChoices {
             val owed = riotInstances - answers.riotModes.size
             if (owed > 0) {
                 val prompt = PermanentEntryReplacements.entersChoicePrompt(
-                    state, id, controller, entering, RiotSynthesis.RIOT_CHOICE, fromZone = null,
+                    state, id, controller, entering, RiotSynthesis.grantedChoice(state.updateEntity(id) { it.with(ControllerComponent(controller)) }, id, registry, predicateEvaluator, owed), fromZone = null,
                     syntheticRiot = true, syntheticRiotRemaining = owed - 1,
-                ) ?: continue
-                return ask(prompt, effect, context, id, answers)
+                )
+                if (prompt != null) return ask(prompt, effect, context, id, answers)
+            }
+
+            val devour = enteringDef.entryReplacements(state, id).filterIsInstance<EntersWithDevour>().firstOrNull()
+            if (devour != null && answers.devoured == null &&
+                !EntryCharacteristics.wouldLoseAllAbilities(state, id, controller, registry, predicateEvaluator)
+            ) {
+                val options = PermanentEntryReplacements.devourSacrificeCandidates(state, controller, devour, id, predicateEvaluator)
+                if (options.isNotEmpty()) return askDevour(state, effect, context, id, controller, entering.name, answers, devour, options)
             }
         }
         return null
@@ -154,6 +171,44 @@ object EffectEntryChoices {
     ): Int {
         val asEntering = state.updateEntity(id) { it.with(ControllerComponent(controller)) }
         return RiotSynthesis.grantedRiotInstanceCount(asEntering, id, registry, predicateEvaluator)
+    }
+
+    private fun askDevour(
+        state: GameState,
+        effect: Effect,
+        context: EffectContext,
+        id: EntityId,
+        controller: EntityId,
+        name: String,
+        answers: EntryChoiceAnswers,
+        devour: EntersWithDevour,
+        options: List<EntityId>,
+    ): EffectResult = EffectResult.from(state.suspendForDecision(
+        { decisionId ->
+            SelectCardsDecision(
+                id = decisionId,
+                playerId = controller,
+                prompt = "${devour.description.substringBefore(" (")}: sacrifice any number of " +
+                    "${devour.sacrificeFilter.description}s for $name",
+                context = DecisionContext(sourceId = id, sourceName = name, phase = DecisionPhase.RESOLUTION),
+                options = options,
+                minSelections = 0,
+                maxSelections = options.size,
+                useTargetingUI = true,
+            )
+        },
+        EffectEntryDevourContinuation(effect, context.copy(entryChoices = context.entryChoices + (id to answers)), id, controller),
+        emptyList(),
+    ))
+
+    /** [context] with what [entityId] devoured recorded. */
+    fun devoured(
+        context: EffectContext,
+        entityId: EntityId,
+        devoured: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot>,
+    ): EffectContext {
+        val prior = context.entryChoices[entityId] ?: EntryChoiceAnswers()
+        return context.copy(entryChoices = context.entryChoices + (entityId to prior.copy(devoured = devoured)))
     }
 
     /** [context] with one more answer recorded for [entityId]. */

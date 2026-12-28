@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.effects.zones
 
+import com.wingedsheep.engine.handlers.predicates.EnchantRestriction
 import com.wingedsheep.engine.core.suspendForDecision
 import com.wingedsheep.engine.core.CardsRevealedEvent
 import com.wingedsheep.engine.core.ChooseTargetsDecision
@@ -13,26 +14,27 @@ import com.wingedsheep.engine.handlers.TargetFinder
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.handlers.effects.EntersWithReplacements
 import com.wingedsheep.engine.handlers.effects.LibraryPlacement
-import com.wingedsheep.engine.handlers.effects.PermanentEntryReplacements
 import com.wingedsheep.engine.handlers.effects.ZoneEntryOptions
 import com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
 import com.wingedsheep.engine.handlers.effects.ZoneMovementUtils.destroyPermanent
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
+import com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.components.player.ReturnDuringUntapComponent
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.OwnerComponent
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.Madness
 import com.wingedsheep.sdk.scripting.effects.Effect
 import com.wingedsheep.sdk.scripting.effects.EnteringAttackDefender
 import com.wingedsheep.sdk.scripting.effects.FaceDownMode
 import com.wingedsheep.sdk.scripting.effects.MoveToZoneEffect
 import com.wingedsheep.sdk.scripting.effects.ZonePlacement
 import kotlin.reflect.KClass
-import com.wingedsheep.engine.core.Outcome
 
 /**
  * Executor for MoveToZoneEffect.
@@ -41,11 +43,8 @@ import com.wingedsheep.engine.core.Outcome
  *
  * Delegates all zone movement to [ZoneTransitionService] for consistent cleanup.
  *
- * @param effectExecutor the registry's recursive executor, used to run an entering permanent's
- *   [com.wingedsheep.sdk.scripting.OnEnterRun] replacement. Required rather than nullable:
- *   a caller that provably never reaches the battlefield passes a throwing stub (the
- *   bounce-to-hand reuse in `ReturnSpellOrPermanentToOwnersHandExecutor`), so if that destination
- *   ever changes it fails loudly instead of silently skipping a rules-required replacement.
+ * @param effectExecutor the registry's recursive executor, used to move both cards of a departed
+ *   meld as a sequence of this effect, so an entry choice can pause between them.
  */
 class MoveToZoneEffectExecutor(
     private val zones: ZoneTransitionService,
@@ -61,8 +60,18 @@ class MoveToZoneEffectExecutor(
         effect: MoveToZoneEffect,
         context: EffectContext
     ): EffectResult {
-        val result = move(state, effect, context)
-        return withDepartedPermanent(state, result, context.resolveTarget(effect.target, state))
+        val targetId = context.resolveTarget(effect.target, state)
+        if (targetId != null && effect.destination == Zone.EXILE &&
+            !com.wingedsheep.engine.mechanics.cost.SacrificeCostLegality.canBeExiled(state, targetId, context)
+        ) return EffectResult.success(state)
+        val result = withDepartedPermanent(state, move(state, effect, context), targetId)
+        val cost = effect.foretellCost ?: return result
+        if (targetId == null || targetId !in state.getBattlefield()) return result
+        val owner = state.getEntity(targetId)?.get<OwnerComponent>()?.playerId ?: return result
+        if (targetId !in result.state.getZone(owner, Zone.EXILE)) return result
+        return result.copy(state = com.wingedsheep.engine.mechanics.ForetellGrants.markForetold(
+            result.state, targetId, owner, cost, emptyMap()
+        ))
     }
 
     /**
@@ -93,16 +102,30 @@ class MoveToZoneEffectExecutor(
         var context = context
         val targetReference = effect.target
         val targetId = context.resolveTarget(targetReference, state)
-            ?: return if (effect.target == com.wingedsheep.sdk.scripting.targets.EffectTarget.Self ||
+            ?: return if ((targetReference is com.wingedsheep.sdk.scripting.targets.EffectTarget.SpecificEntity &&
+                    context.objectReferences.isBoundLost(targetReference.entityId, state)) ||
+                effect.target == com.wingedsheep.sdk.scripting.targets.EffectTarget.Self ||
                 effect.target == com.wingedsheep.sdk.scripting.targets.EffectTarget.IterationEntity ||
                 effect.target == com.wingedsheep.sdk.scripting.targets.EffectTarget.TriggeringEntity ||
                 effect.target is com.wingedsheep.sdk.scripting.targets.EffectTarget.LibraryTop ||
+                // "That source" of damage several sources dealt at once names none of them.
+                effect.target == com.wingedsheep.sdk.scripting.targets.EffectTarget.DamageSource ||
                 (targetReference is com.wingedsheep.sdk.scripting.targets.EffectTarget.BoundVariable &&
                     context.pipeline.declaredTargetNames.any { name ->
                         targetReference.name == name || targetReference.name.startsWith("$name[")
                     })) {
                 EffectResult.success(state)
             } else EffectResult.error(state, "No valid target for move to zone")
+
+        effect.duringNextUntapOf?.let { player ->
+            val playerId = context.resolveTarget(player, state) ?: return EffectResult.success(state)
+            val ref = state.objectRef(targetId)?.takeIf { targetId in state.getBattlefield() }
+                ?: return EffectResult.success(state)
+            return EffectResult.success(state.updateEntity(playerId) {
+                val pending = it.get<ReturnDuringUntapComponent>()?.objects.orEmpty()
+                it.with(ReturnDuringUntapComponent(pending + ref))
+            })
+        }
 
         // A later instruction of this resolution finds both cards of a departed meld.
         // Reuse the composite continuation machinery so entry choices can pause between cards.
@@ -116,12 +139,14 @@ class MoveToZoneEffectExecutor(
             }
         }
 
+        val departureBoard = context.beforeDepartures?.takeIf { targetId in state.getBattlefield() }?.over(state)
         // byDestruction delegates to destroyPermanent (handles indestructible)
         if (effect.byDestruction) {
             return destroyPermanent(
                 zones, state, targetId,
                 lookBackGrants = context.lookBackGrants[targetId],
-                destroyedBy = context.controllerId
+                destroyedBy = context.effectControllerId ?: context.controllerId,
+                lookupState = departureBoard ?: state
             )
         }
 
@@ -145,10 +170,21 @@ class MoveToZoneEffectExecutor(
 
         // Resolve controller override for "under your control" effects
         val controllerOverride = effect.controllerOverride
-        val controllerId = if (controllerOverride != null && effect.destination == Zone.BATTLEFIELD) {
+        val wouldBeControllerId = if (controllerOverride != null && effect.destination == Zone.BATTLEFIELD) {
             context.resolveTarget(controllerOverride, state) ?: ownerId
         } else {
             ownerId
+        }
+        // "If a creature would enter under an opponent's control, it enters under your control
+        // instead" (Gather Specimens) applies before every other entry replacement, so the entry
+        // questions below are asked of — and judged under — the player it really enters under.
+        val controllerId = if (effect.destination != Zone.BATTLEFIELD || currentZone.zoneType == Zone.BATTLEFIELD) {
+            wouldBeControllerId
+        } else {
+            com.wingedsheep.engine.handlers.effects.EntryControllerRedirects.resolveCard(
+                state, targetId, wouldBeControllerId, cardRegistry, zones.predicateEvaluator,
+                faceDown = effect.faceDown != null, faceDownMode = effect.faceDown, entersWith = effect.entersWith,
+            )
         }
 
         // "<Cards> can't enter the battlefield" (Worms of the Earth, Soulless Jailer). The card simply
@@ -159,6 +195,11 @@ class MoveToZoneEffectExecutor(
                 state, targetId, currentZone.zoneType, cardRegistry, zones.predicateEvaluator,
                 faceDown = effect.faceDown != null
             )
+        ) {
+            return EffectResult.success(state)
+        }
+        if (effect.destination == Zone.BATTLEFIELD && currentZone.zoneType != Zone.BATTLEFIELD &&
+            EntryLocks.controllerHasLeft(state, controllerId)
         ) {
             return EffectResult.success(state)
         }
@@ -238,13 +279,18 @@ class MoveToZoneEffectExecutor(
         // Build ZoneEntryOptions based on placement and effect properties
         val entryOptions = buildEntryOptions(effect, libraryDepth, cardComponent, controllerId, context.controllerId)
             .copy(lookBackGrants = context.lookBackGrants[targetId], entryCopy = context.entryCopies[targetId], auraHostId = context.entryAuraHosts[targetId],
+                entryCounterReplacementState = departureBoard,
+                shuffleControllerId = context.effectControllerId ?: context.controllerId,
                 entryChoices = context.entryChoices[targetId]?.values.orEmpty(),
                 grantedRiotModes = context.entryChoices[targetId]?.riotModes.orEmpty(),
+                devoured = context.entryChoices[targetId]?.devoured.orEmpty(),
                 paidToEnter = com.wingedsheep.engine.handlers.effects.EffectEntryPayments.paid(context, targetId),
                 entryCounters = suppliedCounters.takeIf { effect.destination == Zone.BATTLEFIELD }.orEmpty(),
                 entryCounterSourceId = context.sourceId,
                 entryCounterEffectControllerId = context.controllerId,
-                exiledBy = context.controllerId)
+                exiledBy = context.effectControllerId ?: context.controllerId,
+                uncastMadness = currentZone.zoneType == Zone.EXILE &&
+                    context.resolvingTriggeredAbility?.id == Madness.CAST_ABILITY_ID)
 
         val transitionResult = zones.moveToZone(
             state, targetId, effect.destination, entryOptions, currentZone
@@ -323,48 +369,6 @@ class MoveToZoneEffectExecutor(
             )
         )
 
-        // "As this permanent enters, run [effect]" (OnEnterRun) — the self-replacement
-        // PlayLandHandler runs inline for a played land, applied here for every *other* way a card
-        // reaches the battlefield: reanimation, a blink or earthbend return from exile. Without it
-        // a permanent whose entry choice lives in this replacement — Multiversal Passage's "as
-        // this land enters, choose a basic land type" — comes back with the choice never made and
-        // no way to make it afterwards. (A library search that puts a card onto the battlefield
-        // does NOT land here even for a single card: it routes through MoveCollectionExecutor,
-        // which doesn't run this replacement yet.)
-        //
-        // Runs last so the entry's own events are already collected: the effect may pause for the
-        // choice, and the paused result carries them (including the entry ZoneChangeEvent) so the
-        // entry's ETB triggers are deferred by the resume path rather than lost. Skipped for
-        // face-down entries (CR 708.2 — no abilities) and for a battlefield→battlefield redirect,
-        // which is not a new entry. An Aura never reaches here either — attachAuraOnEnter above
-        // returns first — so an Aura carrying this replacement would still skip it; no card does
-        // today, and wiring it belongs with the choose-a-host continuation, not here.
-        if (actualDestZone == Zone.BATTLEFIELD &&
-            effect.faceDown == null &&
-            currentZone.zoneType != Zone.BATTLEFIELD
-        ) {
-            val onEnterResult = PermanentEntryReplacements.runOnEnterRunEffect(
-                resultState, targetId, controllerId, cardRegistry, effectExecutor,
-                resolutionDepth = context.resolutionDepth,
-                parentOrigin = context.programOrigin,
-            )
-            if (onEnterResult != null) {
-                resultState = onEnterResult.state
-                extraEvents.addAll(onEnterResult.events)
-                // One return covers both the paused and the completed case.
-                //
-                // A rejection is deliberately NOT propagated. The permanent did enter —
-                // only the as-enters clause failed — and surfacing an error here would make the
-                // enclosing composite treat the whole move as the failed step (CR 609.3: an
-                // effect that attempts something impossible does only as much as possible).
-                return EffectResult(
-                    state = resultState,
-                    events = transitionResult.events + extraEvents,
-                    outcome = onEnterResult.outcome.takeIf { it is Outcome.Paused } ?: Outcome.Done,
-                )
-            }
-        }
-
         return EffectResult.success(resultState, transitionResult.events + extraEvents)
     }
 
@@ -384,7 +388,7 @@ class MoveToZoneEffectExecutor(
         controllerId: EntityId,
         context: EffectContext
     ): EffectResult {
-        val auraTarget = cardRegistry.getCard(cardComponent.cardDefinitionId)?.script?.auraTarget
+        val auraTarget = EnchantRestriction.requirementOf(state, cardId, cardComponent, cardRegistry)
         val legalHosts = if (auraTarget == null) emptyList() else targetFinder.findLegalTargets(
             state = state,
             requirement = auraTarget,
@@ -451,6 +455,7 @@ class MoveToZoneEffectExecutor(
                 cardNames = listOf(cardName),
                 imageUris = listOf(imageUri),
                 source = sourceName,
+                cardOwnerIds = LibraryRevealUtils.revealedCardOwners(state, listOf(targetId), controllerId),
                 // The controller performed the move themselves — they already know what/where
                 // it is. Only the other player needs the reveal overlay to surface the
                 // transition (e.g. their card being reanimated onto their opponent's board).
@@ -484,7 +489,12 @@ class MoveToZoneEffectExecutor(
             else -> state.getEntity(entityId)
                 ?.get<com.wingedsheep.engine.state.components.combat.AttackingComponent>()?.defenderId
         }
-        if (defender == null || !state.projectedState.isCreature(entityId)) {
+        // CR 506.3b: one put onto the battlefield attacking under a player who isn't attacking
+        // (an entry Gather Specimens redirected) enters, but is never attacking.
+        val enteredUnder = state.projectedState.getController(entityId) ?: controllerId
+        if (defender == null || !state.projectedState.isCreature(entityId) ||
+            !com.wingedsheep.engine.mechanics.combat.CombatDefenders.isAttackingPlayer(state, enteredUnder)
+        ) {
             return state.updateEntity(entityId) {
                 it.without<com.wingedsheep.engine.state.components.combat.AttackingComponent>()
             }
@@ -492,10 +502,7 @@ class MoveToZoneEffectExecutor(
         if (effect.attackDefender != EnteringAttackDefender.RETURNED_ATTACKER) return state
         val updated = state.updateEntity(entityId) {
             it.with(
-                com.wingedsheep.engine.state.components.combat.AttackingComponent(
-                    defender,
-                    defendingPlayerId = com.wingedsheep.engine.mechanics.combat.CombatDefenders.defendingPlayerOf(state, defender),
-                )
+                com.wingedsheep.engine.mechanics.combat.CombatDefenders.attackAt(state, defender)
             )
         }
         return com.wingedsheep.engine.mechanics.combat.AttackedPermanents.markAttacked(updated, defender)
@@ -543,7 +550,7 @@ class MoveToZoneEffectExecutor(
             // this card and saw where it went, so they keep knowing it. The audience policy —
             // including "out of a public zone means the whole table knows" — is
             // LibraryRevealUtils.placementAudience's, not this executor's.
-            libraryMoverId = moverId
+            moverId = moverId
         )
     }
 

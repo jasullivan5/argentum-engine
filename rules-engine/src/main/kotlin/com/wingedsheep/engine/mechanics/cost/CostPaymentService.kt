@@ -1,6 +1,8 @@
 package com.wingedsheep.engine.mechanics.cost
 
-import com.wingedsheep.engine.mechanics.mana.withReservedSnowBonus
+import com.wingedsheep.engine.mechanics.mana.withTapProduction
+import com.wingedsheep.engine.mechanics.mana.allocateFloating
+import com.wingedsheep.engine.mechanics.mana.SpellPaymentContext
 import com.wingedsheep.engine.handlers.costs.CostAtomAmounts
 import com.wingedsheep.engine.state.LifePaymentPurpose
 
@@ -24,7 +26,6 @@ import com.wingedsheep.engine.handlers.DecisionHandler
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.effects.BattlefieldFilterUtils
-import com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.effects.library.KeywordActionAmountModifier
 import com.wingedsheep.engine.handlers.effects.life.LifePaymentService
@@ -45,6 +46,9 @@ import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.costs.CostAtom
 import com.wingedsheep.sdk.scripting.DistributedCounterRemoval
 import com.wingedsheep.sdk.scripting.costs.PayCost
+import com.wingedsheep.sdk.scripting.effects.CounterEffect
+import com.wingedsheep.sdk.scripting.effects.CounterTarget
+import com.wingedsheep.sdk.scripting.effects.CounterTargetSource
 
 /**
  * Single, shared engine service that owns paying every [PayCost] variant.
@@ -176,7 +180,7 @@ class CostPaymentService(private val services: EngineServices) {
                     yesNoPrompt(state, payerId, resolved, sourceId, sourceName, ctx, "${atom.description.replaceFirstChar { it.uppercase() }}?", atom.description.replaceFirstChar { it.uppercase() })
                 is CostAtom.RevealFromHand ->
                     selectionPrompt(state, payerId, resolved, sourceId, sourceName, ctx, candidates, atom.count, useTargetingUI = false)
-                is CostAtom.PutFromHandOnTopOfLibrary ->
+                is CostAtom.PutOnLibrary ->
                     selectionPrompt(state, payerId, resolved, sourceId, sourceName, ctx, candidates, atom.count, useTargetingUI = false)
                 is CostAtom.Sacrifice ->
                     selectionPrompt(state, payerId, resolved, sourceId, sourceName, ctx, candidates, atom.count, useTargetingUI = true)
@@ -230,7 +234,7 @@ class CostPaymentService(private val services: EngineServices) {
                 }
                 // Reading a secret note off the source permanent is activated-ability-only; as a
                 // PayCost there is no such source, so it fails closed like the two below.
-                is CostAtom.RevealNotedCreatureType -> PaymentResult.Unaffordable(state)
+                is CostAtom.RevealChosenOpponent, is CostAtom.RevealNotedCreatureType -> PaymentResult.Unaffordable(state)
                 // Unattaching reads the source's own attachment; a PayCost has no such source, so
                 // it fails closed like its neighbours.
                 is CostAtom.Unattach -> PaymentResult.Unaffordable(state)
@@ -256,13 +260,24 @@ class CostPaymentService(private val services: EngineServices) {
         yesText: String
     ): PaymentResult {
         // A pay-or-suffer caller names what declining costs: "Pay {E}, or sacrifice Static Prison?"
-        val consequence = ctx.consequence
+        // A successful counter payment ends an offer chain. Declining passes the question
+        // along, so show what paying does instead of rendering the next player's nested offer.
+        val counter = ctx.onPaid as? CounterEffect
+        val countering = counter?.targetSource == CounterTargetSource.TriggeringEntity &&
+            counter.target == CounterTarget.Spell
+        val spellName = if (countering) ctx.effectContext?.triggerContext?.triggeringSpellName
+            ?.takeIf { it.isNotBlank() } ?: "that spell" else null
+        val consequence = if (countering) null else ctx.consequence
         val result = decisionHandler.createYesNoDecision(
             state = state,
             playerId = payerId,
             sourceId = sourceId,
             sourceName = sourceName,
-            prompt = if (consequence == null) prompt else "${prompt.removeSuffix("?")}, or $consequence?",
+            prompt = when {
+                spellName != null -> "${prompt.removeSuffix("?")} to counter $spellName?"
+                consequence != null -> "${prompt.removeSuffix("?")}, or $consequence?"
+                else -> prompt
+            },
             yesText = yesText,
             noText = consequence?.replaceFirstChar { it.uppercase() } ?: "Don't pay",
             phase = DecisionPhase.RESOLUTION,
@@ -296,7 +311,9 @@ class CostPaymentService(private val services: EngineServices) {
             playerId = payerId,
             sourceId = sourceId,
             sourceName = sourceName,
-            prompt = "${cost.description.replaceFirstChar { it.uppercase() }}?",
+            // As in [yesNoPrompt], a pay-or-suffer caller names what declining costs.
+            prompt = cost.description.replaceFirstChar { it.uppercase() } +
+                (ctx.consequence?.let { ", or $it?" } ?: "?"),
             options = options,
             minSelections = 0,
             maxSelections = count,
@@ -320,9 +337,10 @@ class CostPaymentService(private val services: EngineServices) {
         ctx: CostPaymentContext
     ): PaymentResult {
         // Offer only options the payer can actually pay; index 0..affordable.size-1 maps positionally,
-        // and the trailing "Don't pay" option means decline.
+        // and the trailing option (the consequence, or "Don't pay") means decline.
         val affordable = cost.options.filter { canAfford(state, payerId, it, sourceId) }
-        val labels = affordable.map { it.description.replaceFirstChar { ch -> ch.uppercase() } } + "Don't pay"
+        val labels = affordable.map(::payCostOptionLabel) +
+            (ctx.consequence?.replaceFirstChar { it.uppercase() } ?: "Don't pay")
         // Store the reduced (affordable-only) Choice so the resumer can map the option index directly.
         val reduced = PayCost.Choice(affordable)
         val result = state.suspendForDecision(
@@ -356,6 +374,7 @@ class CostPaymentService(private val services: EngineServices) {
         namedTargets = ctx.namedTargets,
         storedCollections = ctx.storedCollections,
         effectContext = ctx.effectContext,
+        consequence = ctx.consequence,
     )
 
     // ---------------------------------------------------------------------------------------------
@@ -414,7 +433,7 @@ class CostPaymentService(private val services: EngineServices) {
             is CostAtom.Mill -> millTop(state, payerId, atom.count, millCount)
             is CostAtom.ExileTopOfLibrary -> exileTop(state, payerId, atom.count)
             is CostAtom.RevealFromHand -> revealSelected(state, payerId, selected.keys.toList())
-            is CostAtom.PutFromHandOnTopOfLibrary -> putSelectedOnLibrary(state, selected.keys.toList())
+            is CostAtom.PutOnLibrary -> PutOnLibraryCost.pay(state, services.zones, payerId, atom, selected.keys.toList())
             is CostAtom.Sacrifice -> sacrificeSelected(state, payerId, selected.keys.toList())
             is CostAtom.ReturnToHand -> returnSelected(state, selected.keys.toList())
             is CostAtom.TapPermanents -> tapSelected(state, selected.keys.toList())
@@ -431,7 +450,7 @@ class CostPaymentService(private val services: EngineServices) {
             }
             is CostAtom.RemoveCounters -> performRemoveCounters(state, payerId, atom, sourceId, selected)
             // Likewise activated-ability-only — see the prompt branch above.
-            is CostAtom.RevealNotedCreatureType -> CostPaymentExecution(state, emptyList(), success = false)
+            is CostAtom.RevealChosenOpponent, is CostAtom.RevealNotedCreatureType -> CostPaymentExecution(state, emptyList(), success = false)
             // Likewise activated-ability-only — see the prompt branch above.
             is CostAtom.Unattach -> CostPaymentExecution(state, emptyList(), success = false)
             // VariablePermanents is an activated-ability-only cost, never a PayCost.
@@ -441,18 +460,6 @@ class CostPaymentService(private val services: EngineServices) {
             is CostAtom.ExileFromGraveyardForTotal ->
                 CostPaymentExecution(state, emptyList(), success = false)
         }
-    }
-
-    /** Put each chosen hand card on top of its owner's library in turn — the last chosen ends on top. */
-    private fun putSelectedOnLibrary(state: GameState, cardIds: List<EntityId>): CostPaymentExecution {
-        if (cardIds.isEmpty()) return CostPaymentExecution(state, emptyList(), success = false)
-        val result = services.zones.moveToZoneBatch(
-            state, cardIds, Zone.LIBRARY,
-            com.wingedsheep.engine.handlers.effects.ZoneEntryOptions(
-                libraryPlacement = com.wingedsheep.engine.handlers.effects.LibraryPlacement.Top
-            )
-        )
-        return CostPaymentExecution(result.state, result.events, success = true)
     }
 
     private fun performRemoveCounters(
@@ -482,7 +489,7 @@ class CostPaymentService(private val services: EngineServices) {
             val counters = container.get<CountersComponent>()
                 ?: return CostPaymentExecution(state, emptyList(), success = false)
             if (counterType != null) {
-                if (counters.getCount(counterType) < required) {
+                if (CounterRemovalPool.countersOn(newState, selfId, counterType) < required) {
                     return CostPaymentExecution(state, emptyList(), success = false)
                 }
                 newState = newState.updateEntity(selfId) { c ->
@@ -492,7 +499,7 @@ class CostPaymentService(private val services: EngineServices) {
                 remaining = 0
             } else {
                 var selfRemaining = required
-                for ((type, available) in counters.counters.filterValues { it > 0 }) {
+                for ((type, available) in CounterRemovalPool.removable(newState, selfId)) {
                     if (selfRemaining == 0) break
                     val toRemove = minOf(selfRemaining, available)
                     newState = newState.updateEntity(selfId) { c ->
@@ -523,34 +530,23 @@ class CostPaymentService(private val services: EngineServices) {
             }
             return applyDistributedCounterRemovals(newState, payerId, atom, removals, sourceId, predicateEvaluator = predicateEvaluator)
         } else {
-            // Auto-resolve: remove from permanents with the most counters first
-            val projected = newState.projectedState
-            val candidates = projected.getBattlefieldControlledBy(payerId).filter {
-                predicateEvaluator.matches(newState, projected, it, atom.filter, PredicateContext(controllerId = payerId, sourceId = sourceId))
-            }.sortedByDescending { entityId ->
-                val counters = newState.getEntity(entityId)
-                    ?.get<CountersComponent>()
-                if (counterType != null) counters?.getCount(counterType) ?: 0
-                else counters?.counters?.values?.sum() ?: 0
-            }
+            // Auto-resolve: remove from the pool members with the most counters first
+            val candidates = CounterRemovalPool.members(newState, payerId, atom, sourceId, predicateEvaluator)
+                .sortedByDescending { CounterRemovalPool.countersOn(newState, it, counterType) }
             for (entityId in candidates) {
                 if (remaining <= 0) break
                 val container = newState.getEntity(entityId) ?: continue
-                val counters = container.get<CountersComponent>() ?: continue
-                val available = if (counterType != null) counters.getCount(counterType)
-                else counters.counters.values.sum()
-                val toRemove = minOf(remaining, available)
-                if (toRemove <= 0) continue
-                val removeType = counterType ?: counters.counters
-                    .filterValues { it > 0 }
-                    .maxByOrNull { it.value }
-                    ?.key ?: continue
-                newState = newState.updateEntity(entityId) { c ->
-                    c.with(counters.withRemoved(removeType, toRemove))
-                }
                 val name = container.get<CardComponent>()?.name ?: "Permanent"
-                events.add(CountersRemovedEvent(entityId, removeType, toRemove, name, removedBy = payerId))
-                remaining -= toRemove
+                for ((type, available) in CounterRemovalPool.removable(newState, entityId).entries.sortedByDescending { it.value }) {
+                    if (!atom.accepts(type) || available <= 0) continue
+                    val toRemove = minOf(remaining, available)
+                    newState = newState.updateEntity(entityId) { c ->
+                        c.with(requireNotNull(c.get<CountersComponent>()).withRemoved(type, toRemove))
+                    }
+                    events.add(CountersRemovedEvent(entityId, type, toRemove, name, removedBy = payerId))
+                    remaining -= toRemove
+                    if (remaining == 0) break
+                }
             }
         }
         return CostPaymentExecution(newState, events, success = remaining <= 0)
@@ -562,41 +558,39 @@ class CostPaymentService(private val services: EngineServices) {
         val pool = ManaPool(
             poolComponent.white, poolComponent.blue, poolComponent.black,
             poolComponent.red, poolComponent.green, poolComponent.colorless,
+            restrictedMana = poolComponent.restrictedMana,
             snowMana = poolComponent.snowMana,
             manaUnits = poolComponent.manaUnits,
             snowColorless = poolComponent.snowColorless
         ).withSpendingColors(state, payerId)
 
         // Spend floating mana first, then tap sources for the remainder.
-        val partial = pool.payPartial(manaCost)
+        val paymentContext = SpellPaymentContext.forResolutionCost(manaCost)
+        val partial = pool.payPartial(manaCost, paymentContext)
         var combined = pool
         var current = state
         val events = mutableListOf<GameEvent>()
 
         if (!partial.remainingCost.isEmpty()) {
-            val solution = services.manaSolver.solve(current, payerId, partial.remainingCost)
+            val solution = services.manaSolver.solve(current, payerId, partial.remainingCost, spellContext = paymentContext)
                 ?: return CostPaymentExecution(state, emptyList(), false)
             val (afterTaps, tapEvents) = services.manaAbilitySideEffectExecutor
                 .tapSourcesWithSideEffects(current, solution, payerId)
             current = afterTaps
             events.addAll(tapEvents)
-            for ((_, production) in solution.manaProduced) {
-                combined = combined.addProduction(production)
-            }
-            // Bonus mana from AdditionalManaOnTap / AdditionalManaOnSourceTap (e.g. Badgermole
-            // Cub's "Whenever you tap a creature for mana, add an additional {G}") and mana auras
-            // is not in `manaProduced`, so credit it here — otherwise the cost comes up short even
-            // though the solver counted the bonus toward affordability. Mirrors the activate-ability
-            // auto-tap path (ActivationAutoTapper.autoTapForManaCost).
-            for (source in solution.sources) {
-                for ((color, amount) in source.fixedBonusMana) combined = combined.add(color, amount)
-            }
-            combined = combined.withReservedSnowBonus(solution)
+            combined = combined.withTapProduction(state, solution)
         }
 
-        val newPool = combined.pay(manaCost) ?: return CostPaymentExecution(state, emptyList(), false)
+        val payment = combined.allocateFloating(manaCost, paymentContext)
+            ?: return CostPaymentExecution(state, emptyList(), false)
+        val newPool = payment.pool
         current = current.updateEntity(payerId) {
-            it.with(ManaPoolComponent(newPool.white, newPool.blue, newPool.black, newPool.red, newPool.green, newPool.colorless, snowMana = newPool.snowMana, manaUnits = newPool.manaUnits, snowColorless = newPool.snowColorless))
+            it.with(poolComponent.copy(
+                white = newPool.white, blue = newPool.blue, black = newPool.black,
+                red = newPool.red, green = newPool.green, colorless = newPool.colorless,
+                restrictedMana = newPool.restrictedMana, snowMana = newPool.snowMana,
+                manaUnits = newPool.manaUnits, snowColorless = newPool.snowColorless,
+            ))
         }
 
         val sourceName = state.getEntity(sourceId)?.get<CardComponent>()?.name ?: "the source"
@@ -604,12 +598,12 @@ class CostPaymentService(private val services: EngineServices) {
             ManaSpentEvent(
                 playerId = payerId,
                 reason = "Pay cost for $sourceName",
-                white = combined.white - newPool.white,
-                blue = combined.blue - newPool.blue,
-                black = combined.black - newPool.black,
-                red = combined.red - newPool.red,
-                green = combined.green - newPool.green,
-                colorless = combined.colorless - newPool.colorless
+                white = payment.spent.white,
+                blue = payment.spent.blue,
+                black = payment.spent.black,
+                red = payment.spent.red,
+                green = payment.spent.green,
+                colorless = payment.spent.colorless
             )
         )
         return CostPaymentExecution(current, events, success = true)
@@ -651,7 +645,9 @@ class CostPaymentService(private val services: EngineServices) {
         val (shuffled, stateAfterShuffle) = state.nextRandom { shuffle(valid) }
         val toDiscard = shuffled.take(count)
         val result = services.zones.discardCards(stateAfterShuffle, payerId, toDiscard)
-        return CostPaymentExecution(result.state, result.events, success = true)
+        val events = if (toDiscard.isEmpty()) result.events else result.events +
+            com.wingedsheep.engine.core.PlayerActionTakenEvent(payerId, "Discarded at random", randomChoice = true)
+        return CostPaymentExecution(result.state, events, success = true)
     }
 
     /**
@@ -729,24 +725,19 @@ class CostPaymentService(private val services: EngineServices) {
             events.add(PermanentsSacrificedEvent(payerId, selected, names))
             newState = ZoneTransitionService.trackPermanentSacrifice(newState, selected, payerId)
         }
-        for (permanentId in selected) {
-            val transition = services.zones.moveToZone(newState, permanentId, Zone.GRAVEYARD)
-            newState = transition.state
-            events.addAll(transition.events)
-        }
+        val transition = services.zones.moveToZoneBatch(newState, selected, Zone.GRAVEYARD)
+        newState = transition.state
+        events.addAll(transition.events)
         return CostPaymentExecution(newState, events, success = true)
     }
 
     private fun returnSelected(state: GameState, selected: List<EntityId>): CostPaymentExecution {
-        var newState = state
-        val events = mutableListOf<GameEvent>()
-        for (permanentId in selected) {
-            val result = ZoneMovementUtils.movePermanentToZone(services.zones, newState, permanentId, Zone.HAND)
-            if (result.error != null) return CostPaymentExecution(state, emptyList(), success = false)
-            newState = result.state
-            events.addAll(result.events)
+        if (selected.any { state.getEntity(it)?.get<CardComponent>() == null }) {
+            return CostPaymentExecution(state, emptyList(), success = false)
         }
-        return CostPaymentExecution(newState, events, success = true)
+        // One event: every returned permanent leaves together ([ZoneTransitionService.moveToZoneBatch]).
+        val result = services.zones.moveToZoneBatch(state, selected, Zone.HAND)
+        return CostPaymentExecution(result.state, result.events, success = true)
     }
 
     /**
@@ -854,14 +845,15 @@ class CostPaymentService(private val services: EngineServices) {
                 is PayCost.DynamicLife -> false
                 is PayCost.Choice -> c.options.any { canAfford(state, payerId, it, sourceId, manaSolver, predicateEvaluator = predicateEvaluator, purpose = purpose) }
                 is PayCost.Atom -> when (val atom = c.atom) {
-                    is CostAtom.Mana -> manaSolver.canPay(state, payerId, atom.cost)
+                    is CostAtom.Mana -> manaSolver.canPay(state, payerId, atom.cost,
+                        spellContext = SpellPaymentContext.forResolutionCost(atom.cost))
                     // CR 119.4 — a player may pay life only if their life total is at least the amount; paying
                     // life that would reduce them to 0 or less is legal (they then lose as a state-based action).
                     is CostAtom.PayLife -> CostAtomAmounts.canPayLife( // CR 119.8 too
                         state, payerId, CostAtomAmounts.life(state, atom, payerId, predicateEvaluator, sourceId), purpose
                     )
                     // A same-name discard is wired for activated-ability costs only (see CostAtom.Discard.sameName).
-                    is CostAtom.Discard -> !atom.sameName &&
+                    is CostAtom.Discard -> !atom.sameName && !atom.distinctNames &&
                         domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).size >= atom.count
                     // CR 118.3 — an empty hand discards nothing, and a cost of nothing is payable.
                     is CostAtom.DiscardHand -> true
@@ -891,8 +883,10 @@ class CostPaymentService(private val services: EngineServices) {
                     // CR 118.3 — the top N cards have to be there to be exiled.
                     is CostAtom.ExileTopOfLibrary ->
                         state.getZone(ZoneKey(payerId, Zone.LIBRARY)).size >= atom.count
-                    is CostAtom.RevealFromHand -> domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).size >= atom.count
-                    is CostAtom.PutFromHandOnTopOfLibrary -> domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).size >= atom.count
+                    // A shared-color reveal is wired for activated-ability costs only (see CostAtom.RevealFromHand.sharedColor).
+                    is CostAtom.RevealFromHand -> !atom.sharedColor &&
+                        domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).size >= atom.count
+                    is CostAtom.PutOnLibrary -> domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).size >= atom.count
                     is CostAtom.Sacrifice -> {
                         // Paid as part of casting or activating (not while something resolves), the
                         // pool drops what no cost may sacrifice (Angel of Jubilation).
@@ -901,7 +895,8 @@ class CostPaymentService(private val services: EngineServices) {
                         if (atom.distinctNames) distinctNameCount(state, candidates) >= atom.count
                         else candidates.size >= atom.count
                     }
-                    is CostAtom.ReturnToHand -> domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).size >= atom.count
+                    is CostAtom.ReturnToHand -> atom.exactly == null &&
+                        domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).size >= atom.count
                     is CostAtom.TapPermanents -> domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).size >= atom.count
                     // Activated-ability cost only: no printed morph / "unless you …" cost puts
                     // counters on a permanent, and CostHandler owns the placement path.
@@ -910,7 +905,7 @@ class CostPaymentService(private val services: EngineServices) {
                     // the punisher clause it backs.
                     is CostAtom.PutCountersOnPermanent -> domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator).isNotEmpty()
                     // Activated-ability cost only (it reads a note on the source permanent).
-                    is CostAtom.RevealNotedCreatureType -> false
+                    is CostAtom.RevealChosenOpponent, is CostAtom.RevealNotedCreatureType -> false
                     // Activated-ability cost only (it reads the source's own attachment).
                     is CostAtom.Unattach -> false
                     is CostAtom.PayPlayerCounters ->
@@ -930,14 +925,7 @@ class CostPaymentService(private val services: EngineServices) {
                             if (ct != null) counters.getCount(ct) >= needed
                             else counters.counters.values.sum() >= needed
                         } else {
-                            val counterType = atom.counterType?.let { it }
-                            val candidates = domain(state, payerId, c, sourceId, predicateEvaluator = predicateEvaluator)
-                            val total = candidates.sumOf { entityId ->
-                                val counters = state.getEntity(entityId)?.get<CountersComponent>() ?: return@sumOf 0
-                                if (counterType != null) counters.getCount(counterType)
-                                else counters.counters.values.sum()
-                            }
-                            total >= needed
+                            CounterRemovalPool.available(state, payerId, atom, sourceId, predicateEvaluator) >= needed
                         }
                     }
                     // VariablePermanents is an activated-ability-only cost, never a PayCost.
@@ -973,46 +961,51 @@ class CostPaymentService(private val services: EngineServices) {
         ): List<EntityId>? = when (val c = resolve(state, cost, sourceId)) {
             is PayCost.OwnManaCost, is PayCost.Choice, is PayCost.DynamicLife -> null
             is PayCost.Atom -> when (val atom = c.atom) {
-                is CostAtom.Discard -> cardsInHand(state, payerId, atom.filter, predicateEvaluator = predicateEvaluator)
+                is CostAtom.Discard -> cardsInHand(state, payerId, atom.filter, sourceId, predicateEvaluator = predicateEvaluator)
                 // The whole hand goes, so there is nothing for the payer to pick.
                 is CostAtom.DiscardHand -> null
-                is CostAtom.RevealFromHand -> cardsInHand(state, payerId, atom.filter, predicateEvaluator = predicateEvaluator)
-                is CostAtom.PutFromHandOnTopOfLibrary -> cardsInHand(state, payerId, atom.filter, predicateEvaluator = predicateEvaluator)
+                is CostAtom.RevealFromHand -> cardsInHand(state, payerId, atom.filter, sourceId, predicateEvaluator = predicateEvaluator)
+                is CostAtom.PutOnLibrary -> PutOnLibraryCost.candidates(state, payerId, sourceId, atom, predicateEvaluator)
                 is CostAtom.ExileFrom ->
-                    cardsInZone(state, payerId, atom.filter, atom.zone, if (atom.excludeSelf) sourceId else null, predicateEvaluator = predicateEvaluator)
+                    cardsInZone(state, payerId, atom.filter, atom.zone, if (atom.excludeSelf) sourceId else null, sourceId, predicateEvaluator = predicateEvaluator)
+                        .let { if (atom.topOnly) it.takeLast(atom.count) else it }
                 // Collect evidence N (CR 701.59a) — the whole graveyard is selectable; the gate is
                 // the summed mana value, checked in [canAfford].
                 is CostAtom.CollectEvidence ->
                     com.wingedsheep.engine.handlers.costs.CollectEvidenceResolver.candidates(state, payerId, predicateEvaluator = predicateEvaluator).cards
                 is CostAtom.Sacrifice ->
-                    controlledMatching(state, payerId, atom.filter, if (atom.excludeSelf) sourceId else null, predicateEvaluator = predicateEvaluator)
+                    controlledMatching(state, payerId, atom.filter, if (atom.excludeSelf) sourceId else null, sourceId, predicateEvaluator = predicateEvaluator)
+                        .filter { SacrificeCostLegality.canBeSacrificed(state, it) }
                 // ReturnToHand carries no `excludeSelf` axis, so the source stays out of the pool —
                 // one rule, applied identically by affordability, prompt, and validation. Its
                 // `youControl` axis is off by default only for the handful of cards whose ruling
                 // says any permanent qualifies (Drake Familiar), and then the pool is the whole
                 // battlefield rather than the payer's half.
                 is CostAtom.ReturnToHand ->
-                    if (atom.youControl) controlledMatching(state, payerId, atom.filter, sourceId, predicateEvaluator = predicateEvaluator)
-                    else anyMatching(state, payerId, atom.filter, sourceId, predicateEvaluator = predicateEvaluator)
+                    if (atom.youControl) controlledMatching(state, payerId, atom.filter, sourceId, sourceId, predicateEvaluator = predicateEvaluator)
+                    else anyMatching(state, payerId, atom.filter, sourceId, sourceId, predicateEvaluator = predicateEvaluator)
                 // The untap mirror is an activated-ability cost only (CostHandler pays it); as a
                 // PayCost it has no candidates, so it is reported unaffordable, never paid as a tap.
                 is CostAtom.TapPermanents -> if (atom.untaps) emptyList() else SharedCreatureTypeTapCost.eligible(
                     state, atom,
-                    controlledUntapped(state, payerId, atom.filter, if (atom.excludeSelf) sourceId else null, predicateEvaluator = predicateEvaluator)
+                    controlledUntapped(state, payerId, atom.filter, if (atom.excludeSelf) sourceId else null, sourceId, predicateEvaluator = predicateEvaluator)
                 )
                 // The source is in the pool unless the filter says "other" (`notSourceItself()`,
                 // Tekuthal), which the source id lets the evaluator see. Self-removal picks nothing.
                 is CostAtom.RemoveCounters ->
-                    if (atom.self) null else controlledMatching(state, payerId, atom.filter, sourceId = sourceId, predicateEvaluator = predicateEvaluator)
+                    if (atom.self) null else CounterRemovalPool.members(state, payerId, atom, sourceId, predicateEvaluator)
                 // ExileFromGraveyardForTotal does pick objects, but only ever as an activated-ability
                 // cost — CostHandler owns its selection, and [canAfford] already reports it
                 // unaffordable as a PayCost, so it has no domain on this path.
                 is CostAtom.PutCountersOnPermanent ->
-                    controlledMatching(state, payerId, atom.filter, predicateEvaluator = predicateEvaluator)
+                    controlledMatching(
+                        state, payerId, atom.filter.canReceiveCounter(atom.counterType),
+                        sourceId = sourceId, predicateEvaluator = predicateEvaluator
+                    )
                 is CostAtom.PayPlayerCounters, is CostAtom.Mana, is CostAtom.PayLife, is CostAtom.Mill,
                 is CostAtom.ExileTopOfLibrary,
                 is CostAtom.PutCountersOnSelf, is CostAtom.VariablePermanents, is CostAtom.SacrificeAll,
-                is CostAtom.RevealNotedCreatureType, is CostAtom.Unattach,
+                is CostAtom.RevealChosenOpponent, is CostAtom.RevealNotedCreatureType, is CostAtom.Unattach,
                 is CostAtom.ExileFromGraveyardForTotal -> null
             }
         }
@@ -1033,8 +1026,8 @@ class CostPaymentService(private val services: EngineServices) {
             return PayCost.Atom(CostAtom.Mana(manaCost))
         }
 
-        fun cardsInHand(state: GameState, playerId: EntityId, filter: GameObjectFilter, predicateEvaluator: PredicateEvaluator): List<EntityId> {
-            val context = PredicateContext(controllerId = playerId)
+        fun cardsInHand(state: GameState, playerId: EntityId, filter: GameObjectFilter, sourceId: EntityId? = null, predicateEvaluator: PredicateEvaluator): List<EntityId> {
+            val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
             return state.getZone(playerId, Zone.HAND).filter {
                 predicateEvaluator.matches(state, state.projectedState, it, filter, context)
             }
@@ -1046,15 +1039,16 @@ class CostPaymentService(private val services: EngineServices) {
             filter: GameObjectFilter,
             zone: Zone,
             excludeSelfId: EntityId? = null,
+            sourceId: EntityId? = null,
             predicateEvaluator: PredicateEvaluator
         ): List<EntityId> {
             if (zone == Zone.BATTLEFIELD) {
                 return BattlefieldFilterUtils.findMatchingOnBattlefield(
-                    state, filter.youControl(), PredicateContext(controllerId = playerId), excludeSelfId = excludeSelfId,
+                    state, filter.youControl(), PredicateContext(controllerId = playerId, sourceId = sourceId), excludeSelfId = excludeSelfId,
                     predicateEvaluator = predicateEvaluator
                 )
             }
-            val context = PredicateContext(controllerId = playerId)
+            val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
             return state.getZone(playerId, zone).filter {
                 it != excludeSelfId && predicateEvaluator.matches(state, state.projectedState, it, filter, context)
             }
@@ -1084,17 +1078,18 @@ class CostPaymentService(private val services: EngineServices) {
             playerId: EntityId,
             filter: GameObjectFilter,
             excludeSelfId: EntityId? = null,
+            sourceId: EntityId? = null,
             predicateEvaluator: PredicateEvaluator
         ): List<EntityId> =
             BattlefieldFilterUtils.findMatchingOnBattlefield(
-                state, filter, PredicateContext(controllerId = playerId), excludeSelfId = excludeSelfId,
+                state, filter, PredicateContext(controllerId = playerId, sourceId = sourceId), excludeSelfId = excludeSelfId,
                 predicateEvaluator = predicateEvaluator
             )
 
         /** [excludeSelfId] only for costs that say "another" — a plain "tap two untapped …" may tap the source itself. */
-        fun controlledUntapped(state: GameState, playerId: EntityId, filter: GameObjectFilter, excludeSelfId: EntityId?, predicateEvaluator: PredicateEvaluator): List<EntityId> =
+        fun controlledUntapped(state: GameState, playerId: EntityId, filter: GameObjectFilter, excludeSelfId: EntityId?, sourceId: EntityId? = null, predicateEvaluator: PredicateEvaluator): List<EntityId> =
             BattlefieldFilterUtils.findMatchingOnBattlefield(
-                state, filter.youControl().untapped(), PredicateContext(controllerId = playerId), excludeSelfId = excludeSelfId,
+                state, filter.youControl().untapped(), PredicateContext(controllerId = playerId, sourceId = sourceId), excludeSelfId = excludeSelfId,
                 predicateEvaluator = predicateEvaluator
             )
 
@@ -1110,7 +1105,7 @@ class CostPaymentService(private val services: EngineServices) {
 
         /**
          * Apply distributed counter removals from [removals], validating each against the atom's
-         * filter, controller, and counter availability. Returns the updated state, emitted events,
+         * [CounterRemovalPool] and counter availability. Returns the updated state, emitted events,
          * and whether the operation succeeded.
          *
          * Single implementation shared by [CostHandler][com.wingedsheep.engine.handlers.CostHandler]
@@ -1126,28 +1121,25 @@ class CostPaymentService(private val services: EngineServices) {
             predicateEvaluator: PredicateEvaluator
         ): CostPaymentExecution {
             if (removals.isEmpty()) return CostPaymentExecution(state, emptyList(), success = true)
-            val projected = state.projectedState
-            val ctx = PredicateContext(controllerId = playerId, sourceId = sourceId)
-            val atomCounterType = atom.counterType
+            if (removals.any { it.count <= 0 || (atom.singleObject && it.entityId != removals.first().entityId) }) {
+                return CostPaymentExecution(state, emptyList(), success = false)
+            }
+            val pool = CounterRemovalPool.members(state, playerId, atom, sourceId, predicateEvaluator)
             var newState = state
             val events = mutableListOf<GameEvent>()
             for (removal in removals) {
-                if (removal.count <= 0) continue
                 val container = newState.getEntity(removal.entityId)
                     ?: return CostPaymentExecution(state, emptyList(), success = false)
-                if (projected.getController(removal.entityId) != playerId) {
-                    return CostPaymentExecution(state, emptyList(), success = false)
-                }
-                if (!predicateEvaluator.matches(state, projected, removal.entityId, atom.filter, ctx)) {
+                if (removal.entityId !in pool) {
                     return CostPaymentExecution(state, emptyList(), success = false)
                 }
                 val resolvedType = CounterType.of(removal.counterType)
-                if (atomCounterType != null && resolvedType != atomCounterType) {
+                if (!atom.accepts(resolvedType)) {
                     return CostPaymentExecution(state, emptyList(), success = false)
                 }
                 val counters = container.get<CountersComponent>()
                     ?: return CostPaymentExecution(state, emptyList(), success = false)
-                val available = counters.getCount(resolvedType)
+                val available = CounterRemovalPool.countersOn(newState, removal.entityId, resolvedType)
                 if (available < removal.count) {
                     return CostPaymentExecution(state, emptyList(), success = false)
                 }
@@ -1172,3 +1164,23 @@ data class CostPaymentExecution(
     val events: List<GameEvent>,
     val success: Boolean
 )
+
+/**
+ * Whether [cost] is a mana payment of {0} — the leg a [com.wingedsheep.sdk.scripting.FreeKeywordCosts]
+ * waiver adds, or Shah of Naar Isle's printed Echo {0}. Nothing is spent paying it.
+ */
+fun isFreeManaPayment(cost: PayCost): Boolean {
+    val mana = ((cost as? PayCost.Atom)?.atom as? CostAtom.Mana)?.cost ?: return false
+    return mana.cmc == 0 && mana.symbols.all { it is com.wingedsheep.sdk.core.ManaSymbol.Generic }
+}
+
+/**
+ * One option's button text in a "pay one of these costs" choice, its own verb first: a mana option
+ * reads "Pay {1}{R}" (a [com.wingedsheep.sdk.scripting.FreeKeywordCosts] waiver "Pay {0}"), not a
+ * bare symbol run. Shared by the cost-payment service and `PayOrSufferExecutor`'s choice prompt.
+ */
+fun payCostOptionLabel(cost: PayCost): String {
+    val mana = ((cost as? PayCost.Atom)?.atom as? CostAtom.Mana)?.cost
+    if (mana != null) return "Pay $mana"
+    return cost.description.replaceFirstChar { it.uppercase() }
+}

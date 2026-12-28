@@ -113,6 +113,19 @@ echo '{"type":"result","result":""}'
         self.assertIn("set ecl complete", result.stdout)
         self.assertFalse((self.root / "sleeps").exists())
 
+    def test_units_are_bundles(self):
+        result = self.run_loop("astra")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        prompt = (self.root / "args").read_text()
+        self.assertIn("BUNDLES — a unit is a bundle", prompt)
+        self.assertIn("GAPS PHASE", prompt)
+        self.assertIn("CARDS PHASE", prompt)
+        self.assertIn("just loop-gate --rebless", prompt)
+        self.assertNotIn("up to 15", prompt)
+        # An unescaped backtick or variable in the prompt would run or vanish.
+        self.assertNotIn("command not found", result.stderr)
+        self.assertNotIn("$LOOP_BUNDLE_PROTOCOL", prompt)
+
     def test_picker_without_terminal_does_not_launch(self):
         result = self.run_loop("pick")
         self.assertEqual(result.returncode, 2)
@@ -229,7 +242,7 @@ echo '{"type":"result","result":"SET_COMPLETE"}'
     def test_usage_limit_waits_then_honors_stop_file(self):
         result = self.run_loop("astra", mode="limit")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual((self.root / "sleeps").read_text(), "900\n")
+        self.assertEqual((self.root / "sleeps").read_text(), "300\n")
         self.assertIn("stop file found", result.stdout)
 
     def test_claude_session_limit_waits_then_honors_stop_file(self):
@@ -239,8 +252,8 @@ echo '{"type":"result","result":"SET_COMPLETE"}'
         self.stub("claude", "cat <<'EOF'\n" + event + "\nEOF")
         result = self.run_loop("sonnet")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.root / "sleeps").read_text(), "900\n")
-        self.assertIn("limit reached — waiting 15 min", result.stdout)
+        self.assertEqual((self.root / "sleeps").read_text(), "300\n")
+        self.assertIn("limit reached — waiting 5 min", result.stdout)
         self.assertNotIn("iteration 2", result.stdout)
         self.assertIn("stop file found", result.stdout)
 

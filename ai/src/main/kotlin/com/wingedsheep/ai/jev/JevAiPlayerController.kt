@@ -49,7 +49,7 @@ class JevAiPlayerController(
         repeat(2) {
             val response = if (pendingDecision != null) {
                 q.context("Pending decision: ${compact(json.encodeToJsonElement<PendingDecision>(pendingDecision))}")
-                ActionResponse.SubmitDecision(playerId, JevDecisions(q, ::label) { play ->
+                ActionResponse.SubmitDecision(playerId, JevDecisions(q, ::label, power = { view.cards[it]?.power ?: 0 }) { play ->
                     val info = q.pick(play.prompt, legalActions.filter { it.isAffordable }) { it.description }
                     JevActions(q, view, ::label).complete(info)
                 }.answer(pendingDecision))
@@ -73,9 +73,11 @@ class JevAiPlayerController(
     }
 
     override fun decideMulligan(mulliganMessage: MulliganInfo): Boolean = guarded({ fallback.decideMulligan(mulliganMessage) }) {
+        if (mulliganMessage.freeMulligansRemaining != 0 && !mulliganMessage.canRedrawForFree) return@guarded true
         val q = session("Opening hand: ${hand(mulliganMessage.hand, mulliganMessage.cards)}. " +
             "Mulligans so far: ${mulliganMessage.mulliganCount}. On play: ${mulliganMessage.isOnThePlay}. " +
-            "Cards to bottom if kept: ${mulliganMessage.cardsToPutOnBottom}.")
+            "Cards to bottom if kept: ${mulliganMessage.cardsToPutOnBottom}. " +
+            "Next mulligan is free: ${mulliganMessage.canRedrawForFree}.")
         q.pick("Keep this hand or mulligan?", listOf(true, false)) { if (it) "Keep" else "Mulligan" }
     }
 

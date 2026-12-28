@@ -7,6 +7,7 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.ControllerGrantMarker
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.EmblemStaticAbilityComponent
+import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.ConditionalStaticAbility
 import com.wingedsheep.sdk.scripting.ProjectedStaticAbility
@@ -35,7 +36,8 @@ object ControllerGrants {
      *
      * The condition is evaluated with [entityId] as the source and its *projected* controller as
      * "you", so a control-change effect (Layer 2) correctly re-points a "you control …" gate at
-     * the permanent's current controller.
+     * the permanent's current controller. It reads as [entityId]'s text now does (CR 612.1), so
+     * pass the condition as printed.
      */
     fun isActive(state: GameState, entityId: EntityId, condition: Condition?, predicateEvaluator: PredicateEvaluator): Boolean {
         if (condition == null) return true
@@ -44,7 +46,7 @@ object ControllerGrants {
             ?: return false
         return predicateEvaluator.conditions.evaluate(
             state,
-            condition,
+            TextChanges.of(state, entityId)?.let(condition::applyTextReplacement) ?: condition,
             EffectContext(sourceId = entityId, controllerId = controllerId),
         )
     }
@@ -56,7 +58,7 @@ object ControllerGrants {
      * — the projected and emblem routes already see the loss.
      */
     fun isGrantingNow(state: GameState, entityId: EntityId, marker: ControllerGrantMarker, predicateEvaluator: PredicateEvaluator): Boolean =
-        !state.projectedState.hasLostAllAbilities(entityId) &&
+        !state.projectedState.hasNoPrintedAbilities(entityId) &&
             isActive(state, entityId, marker.condition, predicateEvaluator = predicateEvaluator)
 
     /**
@@ -94,37 +96,20 @@ object ControllerGrants {
         predicateEvaluator: PredicateEvaluator,
         crossinline matches: (marker: M, controllerId: EntityId) -> Boolean
     ): Boolean where M : Component, M : ControllerGrantMarker =
-        state.getBattlefield().any { entityId ->
+        state.abilitySources().any { entityId ->
             val container = state.getEntity(entityId) ?: return@any false
             val marker = container.get<M>() ?: return@any false
             val controllerId = granterController(state, entityId) ?: return@any false
             matches(marker, controllerId) && isGrantingNow(state, entityId, marker, predicateEvaluator = predicateEvaluator)
         }
 
-    /**
-     * Whether any permanent on the battlefield holds an [A] among its *projected* static abilities
-     * and has a controller satisfying [controllerMatches].
-     *
-     * The companion read to [anyGranting] for the controller grants that are also a
-     * [ProjectedStaticAbility]: a printed instance is stamped as a marker at entry (that's what
-     * carries an "as long as …" gate), while one granted to a permanent — by an Equipment or Aura's
-     * [com.wingedsheep.sdk.scripting.GrantStaticAbility] (Cloudsteel Kirin's equipped creature) —
-     * only exists in projection. Projection is the right owner for it: the grant ends when the
-     * Equipment moves, and stops when the holder loses all its abilities. "You" is the holder's
-     * projected controller, never the granting source's.
-     */
-    inline fun <reified A : ProjectedStaticAbility> anyHoldingProjected(
-        state: GameState,
-        crossinline controllerMatches: (EntityId) -> Boolean
-    ): Boolean = anyHoldingProjectedWhere<A>(state) { _, controllerId -> controllerMatches(controllerId) }
-
-    /** [anyHoldingProjected] for abilities that carry their own scope — see [anyGrantingWhere]. */
+    /** Whether a battlefield or face-up command-zone source holds an [A] in projected state, granted or printed, that [matches] — see [anyGrantingWhere]. */
     inline fun <reified A : ProjectedStaticAbility> anyHoldingProjectedWhere(
         state: GameState,
         crossinline matches: (ability: A, controllerId: EntityId) -> Boolean
     ): Boolean {
         val projected = state.projectedState
-        return state.getBattlefield().any { entityId ->
+        return state.abilitySources().any { entityId ->
             val held = projected.getStaticAbilities(entityId).filterIsInstance<A>()
             if (held.isEmpty()) return@any false
             val controllerId = granterController(state, entityId) ?: return@any false
@@ -132,26 +117,7 @@ object ControllerGrants {
         }
     }
 
-    /**
-     * Whether any emblem whose controller satisfies [controllerMatches] has an [A] among its own
-     * statics ([EmblemStaticAbilityComponent]) that is granting right now — the command-zone half
-     * of a player-level grant read, beside [anyGranting] / [anyHoldingProjected] for permanents.
-     * Gideon of the Trials' emblem: "As long as you control a Gideon planeswalker, you can't lose
-     * the game and your opponents can't win the game."
-     *
-     * Emblems never enter the battlefield, so no marker is stamped on them; a bare [A] is always on,
-     * and one behind a [ConditionalStaticAbility] has its gate evaluated here, against current
-     * state, with the emblem as the source and its fixed controller (CR 114.2) as "you".
-     */
-    inline fun <reified A : StaticAbility> anyEmblemGranting(
-        state: GameState,
-        predicateEvaluator: PredicateEvaluator,
-        crossinline controllerMatches: (EntityId) -> Boolean
-    ): Boolean = anyEmblemGrantingWhere<A>(state, predicateEvaluator = predicateEvaluator) { _, controllerId ->
-        controllerMatches(controllerId)
-    }
-
-    /** [anyEmblemGranting] for abilities that carry their own scope — see [anyGrantingWhere]. */
+    /** Whether an emblem holds an active [A] that [matches] — see [anyGrantingWhere]. */
     inline fun <reified A : StaticAbility> anyEmblemGrantingWhere(
         state: GameState,
         predicateEvaluator: PredicateEvaluator,
@@ -168,6 +134,27 @@ object ControllerGrants {
                         isActive(state, emblemId, ability.condition, predicateEvaluator = predicateEvaluator)
                 else -> false
             }
+        }
+    }
+
+    /**
+     * Whether a *player* holds an [A] that a resolved effect handed out for a duration
+     * ([GameState.grantedStaticAbilities] anchored to a player id) and [matches] it — the third
+     * half of a player-level grant read, beside the permanent ([anyGranting] /
+     * [anyHoldingProjectedWhere]) and emblem ([anyEmblemGrantingWhere]) routes. Angel's Grace: "You can't
+     * lose the game this turn and your opponents can't win the game this turn" is an effect of a
+     * resolved spell (CR 611.2), so there is no object to carry it; the caster holds it and is its
+     * "you". Read through [com.wingedsheep.engine.mechanics.layers.ProjectedState.liveStaticGrants],
+     * so a grant whose duration has ended no longer counts.
+     */
+    inline fun <reified A : StaticAbility> anyPlayerHoldingWhere(
+        state: GameState,
+        crossinline matches: (ability: A, holderId: EntityId) -> Boolean
+    ): Boolean {
+        if (state.grantedStaticAbilities.isEmpty()) return false
+        return state.projectedState.liveStaticGrants.any { grant ->
+            val ability = grant.ability as? A ?: return@any false
+            grant.entityId in state.turnOrder && matches(ability, grant.entityId)
         }
     }
 

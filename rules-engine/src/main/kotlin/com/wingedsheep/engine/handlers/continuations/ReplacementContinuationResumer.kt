@@ -41,7 +41,7 @@ class ReplacementContinuationResumer(
         val result = if (continuation.effect != null && continuation.context != null)
             services.effectExecutorRegistry.execute(replay, continuation.effect, continuation.context)
         else com.wingedsheep.engine.handlers.effects.damage.DamageReplacementChain.deal(
-            services.zones, replay, continuation.instances, excessToController = continuation.excessToController)
+            services.zones, replay, continuation.instances, continuation.causeControllerId, excessToController = continuation.excessToController)
         if (result.outcome is Outcome.Paused) return ExecutionResult.propagatePause(result.state, result.events)
         return checkForMore(result.stateWithOutputsHandedOn(), result.events)
     }
@@ -54,9 +54,14 @@ class ReplacementContinuationResumer(
             if (result.outcome is Outcome.Paused) ExecutionResult.propagatePause(result.state, events + result.events)
             else checkForMore(result.state, events + result.events)
         },
+        autoResumer(AssignCombatDamageContinuation::class) { state, continuation, events, checkForMore ->
+            val result = services.combatManager.applyCombatDamage(state, firstStrike = continuation.firstStrike)
+            if (result.outcome !is Outcome.Done) result.copy(events = events + result.events)
+            else checkForMore(result.state, events + result.events)
+        },
         autoResumer(PerformLifeGainContinuation::class) { state, continuation, events, checkForMore ->
             val (gained, event) = com.wingedsheep.engine.handlers.effects.DamageUtils.gainLifePrimitive(
-                state, continuation.playerId, continuation.amount)
+                state, continuation.playerId, continuation.amount, continuation.causeControllerId)
             checkForMore(gained, events + listOfNotNull(event))
         },
         autoResumer(RestoreReplacementChainContinuation::class) { state, continuation, events, checkForMore ->
@@ -157,7 +162,8 @@ class ReplacementContinuationResumer(
                         val execCtx = result.executionContext ?: context
                         handleReplacedOutcome(stateAfterLifecycle, outcome, execCtx, checkForMore,
                             drawParentChain = state.activeReplacementChain,
-                            restoreDrawChain = continuation.pendingEvent is PendingGameEvent.DrawPending)
+                            restoreDrawChain = continuation.pendingEvent is PendingGameEvent.DrawPending ||
+                                continuation.pendingEvent is PendingGameEvent.DrawAmountPending)
                     }
                     is ReplacementOutcome.Consumed -> checkForMore(stateAfterLifecycle, emptyList())
                     is ReplacementOutcome.Modified -> {

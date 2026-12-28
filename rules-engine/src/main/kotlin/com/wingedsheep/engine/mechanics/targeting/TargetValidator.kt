@@ -1,10 +1,11 @@
 package com.wingedsheep.engine.mechanics.targeting
 
+import com.wingedsheep.engine.mechanics.targeting.UntargetableByRules
 import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils.toEntityId
 
-import com.wingedsheep.engine.handlers.SourceTypeTargeting
 import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.PipelineState
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.TargetingSourceType
@@ -14,11 +15,8 @@ import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
 import com.wingedsheep.engine.state.components.stack.ChosenTarget
-import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.Color
-import com.wingedsheep.sdk.core.Keyword
-import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
@@ -44,6 +42,7 @@ class TargetValidator(
     private val predicateEvaluator: PredicateEvaluator
 ) {
     private val amountEvaluator: DynamicAmountEvaluator = predicateEvaluator.amounts
+    private val restrictions = TargetingRestrictions(predicateEvaluator)
 
     /**
      * Validate all targets for a spell/ability against their requirements.
@@ -73,10 +72,11 @@ class TargetValidator(
         targetingSourceType: TargetingSourceType,
         retainedTargetIndices: Set<Int>? = null,
         /** How many of [targets] each requirement owns, when the announcer said so; see [bindTargetGroups]. */
-        groupCounts: List<Int>? = null
+        groupCounts: List<Int>? = null,
+        announcement: Boolean = false,
     ): String? = bindTargetGroups(
         state, targets, requirements, casterId, sourceColors, sourceSubtypes, sourceId, xValue,
-        targetingSourceType, retainedTargetIndices, groupCounts
+        targetingSourceType, retainedTargetIndices, groupCounts, announcement = announcement
     ).error
 
     /**
@@ -113,17 +113,29 @@ class TargetValidator(
          */
         declaredCostSlot: com.wingedsheep.sdk.scripting.ChoiceSlot? = null,
         declaredCostTimes: Int = 1,
+        /** The whole cast or activation, never a mode in isolation, a copy or a retarget. */
+        announcement: Boolean = false,
     ): TargetGroupBinding {
         if (requirements.isEmpty()) return TargetGroupBinding(emptyList(), null)
+        // A later variable-size group can count permanents of an already chosen player (Reap).
+        val bindings = if (requirements.any { it.dynamicMaxCount != null || it.dynamicMinCount != null }) {
+            PipelineState(namedTargets = EffectContext.buildNamedTargets(requirements, targets))
+        } else PipelineState.EMPTY
         val bounds = requirements.map {
-            countBounds(state, it, casterId, sourceId, xValue, retainedTargetIndices, declaredCostSlot, declaredCostTimes)
+            countBounds(state, it, casterId, sourceId, xValue, retainedTargetIndices, declaredCostSlot, declaredCostTimes, bindings)
         }
         val maxCounts = bounds.map { it.max }
         val minCounts = bounds.map { it.min }
-        fun check(counts: List<Int>) = validateGroups(
-            state, targets, requirements, counts, minCounts, casterId, sourceColors, sourceSubtypes, sourceId, xValue,
-            targetingSourceType, retainedTargetIndices
-        )
+        fun check(counts: List<Int>): String? {
+            fun error(picks: List<ChosenTarget>) = validateGroups(
+                state, picks, requirements, counts, minCounts, casterId, sourceColors, sourceSubtypes, sourceId, xValue,
+                targetingSourceType, retainedTargetIndices
+            )
+            error(targets)?.let { return it }
+            if (!announcement || targets.isEmpty() || state.projectedState.requiredTargetSubtypes.isEmpty()) return null
+            return RequiredTargets.error(state, casterId, requirements, counts, targets, sourceId, targetingSourceType,
+                xValue, com.wingedsheep.engine.handlers.TargetFinder(predicateEvaluator)) { error(it) == null }
+        }
         // Counts for a different requirement list (a client that saw the targets grouped another
         // way) say nothing about this one; the split is inferred instead, and still fully validated.
         if (explicitCounts != null && explicitCounts.size == requirements.size) {
@@ -190,6 +202,7 @@ class TargetValidator(
         retainedTargetIndices: Set<Int>?,
         declaredCostSlot: com.wingedsheep.sdk.scripting.ChoiceSlot?,
         declaredCostTimes: Int,
+        bindings: PipelineState,
     ): CountBounds {
         if (retainedTargetIndices != null) return CountBounds(req.effectiveMinCount, req.count)
         if (DynamicTargetCount.objectOf(req)?.ownerDistribution != null) {
@@ -201,7 +214,7 @@ class TargetValidator(
         val unboundedFallback = if (req.unlimited) Int.MAX_VALUE else req.count
         val bounds = DynamicTargetCount.bounds(req, xValue) { amount ->
             amountEvaluator.evaluate(state, amount, EffectContext(sourceId = sourceId, controllerId = casterId, xValue = xValue,
-                declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes))
+                declaredCostSlot = declaredCostSlot, declaredCostTimes = declaredCostTimes, pipeline = bindings))
         }
         return CountBounds(bounds.min, bounds.max ?: unboundedFallback)
     }
@@ -279,6 +292,15 @@ class TargetValidator(
                 }
             }
 
+            if (retainedTargetIndices == null) {
+                DynamicTargetCount.objectOf(requirement)?.otherOwnerCondition?.let { condition ->
+                    val owners = OwnerTargetDistribution.eligibleOwners(state, condition, casterId, sourceId, predicateEvaluator)
+                    if (targetsForReq.any { target ->
+                            state.getEntity(target.toEntityId())
+                                ?.get<com.wingedsheep.engine.state.components.identity.OwnerComponent>()?.playerId !in owners
+                        }) return "That owner does not qualify for this target"
+                }
+            }
             if (DynamicTargetCount.objectOf(requirement)?.ownerDistribution != null &&
                 !OwnerTargetDistribution.isSatisfied(state, requirement, targetsForReq.map { it.toEntityId() })) {
                 return "Targets must come from different owner groups"
@@ -311,19 +333,27 @@ class TargetValidator(
             // No-op for single-target requirements; a target with no creature types can never
             // share, so the set is rejected.
             if (requirement is TargetObject && requirement.sameCreatureType && targetsForReq.size > 1) {
-                val projected = state.projectedState
                 val subtypeSets = targetsForReq.map { target ->
                     when (target) {
-                        is ChosenTarget.Permanent -> target.takeIf { it.entityId in state.getBattlefield() }
-                            ?.let { projected.getSubtypes(it.entityId) }
-                        is ChosenTarget.Card -> state.getEntity(target.cardId)?.get<CardComponent>()
-                            ?.let(::printedCreatureTypes)
-                        else -> null
-                    } ?: emptySet()
+                        is ChosenTarget.Permanent -> CreatureTypeTargets.typesOf(state, target.entityId)
+                        is ChosenTarget.Card -> CreatureTypeTargets.typesOf(state, target.cardId)
+                        else -> emptySet()
+                    }
                 }
                 val shared = subtypeSets.reduce { acc, next -> acc intersect next }
                 if (shared.isEmpty()) {
                     return "Targets must share a creature type"
+                }
+            }
+
+            // "... that share no creature types" (Rivals' Duel) — the pairwise inverse: no two
+            // chosen targets may hold a creature type in common, read the same way. CR 601.2c.
+            if (requirement is TargetObject && requirement.noSharedCreatureType && targetsForReq.size > 1) {
+                val ids = targetsForReq.mapNotNull { target ->
+                    (target as? ChosenTarget.Permanent)?.entityId ?: (target as? ChosenTarget.Card)?.cardId
+                }
+                if (!CreatureTypeTargets.shareNone(state, ids)) {
+                    return "Targets must share no creature types"
                 }
             }
 
@@ -444,11 +474,6 @@ class TargetValidator(
         }
     }
 
-    /** A card's printed creature types; a changeling card has every creature type (CR 702.73a). */
-    private fun printedCreatureTypes(card: CardComponent): Set<String> =
-        if (Keyword.CHANGELING in card.baseKeywords) Subtype.ALL_CREATURE_TYPES.toSet()
-        else card.typeLine.subtypes.map { it.value }.filterTo(mutableSetOf()) { it in Subtype.ALL_CREATURE_TYPES }
-
     /**
      * Validate a single target against a requirement.
      */
@@ -465,14 +490,17 @@ class TargetValidator(
         targetingSourceType: TargetingSourceType = TargetingSourceType.ANY,
         namedTargets: Map<String, ChosenTarget> = emptyMap()
     ): String? {
+        if ((target is ChosenTarget.Player || target is ChosenTarget.Permanent) &&
+            UntargetableByRules.targetingProhibited(state, targetingSourceType, sourceId)) {
+            return "This action can't target players or permanents this turn"
+        }
         // A separately-chosen player target (target index 0 for "target player's graveyard"
         // spells) — lets a later requirement's filter resolve `OwnedByTargetPlayer` /
         // `ControlledByTargetPlayer` against the player already chosen for this same cast
         // (Drafna's Restoration, Hurkyl's-Recall-family relational predicates).
         val chosenPlayerTarget = allTargets.firstNotNullOfOrNull { (it as? ChosenTarget.Player)?.playerId }
         val error = when (requirement) {
-            is TargetPlayer -> validatePlayerTarget(state, target, requirement, casterId, sourceId)
-            is TargetOpponent -> validateOpponentTarget(state, target, requirement, casterId, sourceId)
+            is TargetPlayer, is TargetOpponent -> validatePlayerTarget(state, target, requirement, casterId, sourceId)
             is AnyTarget -> {
                 val baseError = validateAnyTarget(state, target, casterId)
                 val entityId = when (target) {
@@ -501,328 +529,7 @@ class TargetValidator(
         }
         if (error != null) return error
 
-        // Check player-level protection, e.g. The One Ring's "protection from everything" (Rule 702.16),
-        // and "hexproof from [quality]" (Veil of Summer, Rule 702.11d): both depend on the source.
-        if (target is ChosenTarget.Player) {
-            if (PlayerProtectionRules.isProtectedFromSource(state, target.playerId, sourceId, casterId, predicateEvaluator = predicateEvaluator)) {
-                return "Target player has protection from this source"
-            }
-            if (PlayerProtectionRules.hasHexproofFromSource(state, target.playerId, sourceId, casterId, predicateEvaluator = predicateEvaluator)) {
-                return "Target player has hexproof from this source"
-            }
-        }
-
-        // Check hexproof and shroud on permanent targets (Rule 702.11, 702.18)
-        val hexproofShroudError = checkHexproofAndShroud(state, target, casterId)
-        if (hexproofShroudError != null) return hexproofShroudError
-
-        // "Can't be the target of spells unless ..." (Lurker) — spells only, so an ability may
-        // still target it either way.
-        val spellTargetingError = checkCantBeTargetedBySpells(state, target, targetingSourceType)
-        if (spellTargetingError != null) return spellTargetingError
-
-        // CantBeTargetedBy (Tetsuo Umezawa) — read against the face being cast.
-        if (target is ChosenTarget.Permanent) {
-            UntargetableByRules.targetingError(
-                state, target.entityId, sourceId, targetingSourceType, requirement, sourceSubtypes.ifEmpty { null },
-                sourceColors.mapTo(mutableSetOf()) { it.name }
-            )?.let { return it }
-        }
-
-        // "Can't be the target of abilities from <card type> sources [your opponents control]"
-        // (Artifact Ward; Species 8472) — abilities only, keyed on the source's card type.
-        if (target is ChosenTarget.Permanent &&
-            SourceTypeTargeting.cantBeTargetedBySourceTypeAbility(
-                state, target.entityId, sourceId, casterId, targetingSourceType
-            )
-        ) {
-            val cardName = state.getEntity(target.entityId)?.get<CardComponent>()?.name ?: "That permanent"
-            return "$cardName can't be the target of abilities from this source"
-        }
-
-        // CardsInZonesCantBeTargeted (Ground Seal; Tomik) — an object in a locked zone.
-        val lockableId = when (target) {
-            is ChosenTarget.Card -> target.cardId
-            is ChosenTarget.Permanent -> target.entityId
-            else -> null
-        }
-        if (lockableId != null) {
-            UntargetableByRules.zoneLockError(
-                state, lockableId, casterId, predicateEvaluator, sourceId, targetingSourceType
-            )?.let { return it }
-        }
-
-        // Check hexproof from a quality — color, non-color, card type (Rule 702.11d)
-        val hexproofError = checkHexproofFrom(state, target, casterId, sourceColors, sourceId)
-        if (hexproofError != null) return hexproofError
-
-        // Protection / hexproof from a kind of source — spells, permanents cast this turn,
-        // activated or triggered abilities, a mana-value parity (Emrakul, the World Anew; Volatile
-        // Stormdrake; Lavabrink Venturer). A spell's announced X counts toward its mana value.
-        if (target is ChosenTarget.Permanent) {
-            SourceKindProtection.targetingError(
-                state, target.entityId, sourceId, casterId, targetingSourceType, predicateEvaluator, xValue
-            )?.let { return it }
-        }
-
-        // Check protection from each opponent (Rule 702.16e)
-        val protectionFromOpponentError = checkProtectionFromEachOpponent(state, target, casterId)
-        if (protectionFromOpponentError != null) return protectionFromOpponentError
-
-        // Protection from a card type your opponents control (Crypsis)
-        if (target is ChosenTarget.Permanent) {
-            OpponentCardTypeProtection.targetingError(state, target.entityId, sourceId, casterId)?.let { return it }
-        }
-
-        // Check protection from a subtype or supertype, e.g. "protection from Goblins",
-        // "protection from God creatures" (Rule 702.16)
-        val protectionFromTypeError = checkProtectionFromTypeQuality(state, target, sourceId, sourceSubtypes)
-        if (protectionFromTypeError != null) return protectionFromTypeError
-
-        // Check protection from card type, e.g. "protection from instants and from sorceries"
-        // (Rule 702.16). Sword of Wealth and Power.
-        val protectionFromCardTypeError = checkProtectionFromCardType(state, target, sourceId)
-        if (protectionFromCardTypeError != null) return protectionFromCardTypeError
-
-        // "Can't be enchanted" (CR 303.4): an Aura can't legally target a permanent with the
-        // CANT_BE_ENCHANTED restriction (Guardian Beast). Only applies when the source is an Aura.
-        val cantBeEnchantedError = checkCantBeEnchanted(state, target, sourceId, targetingSourceType)
-        if (cantBeEnchantedError != null) return cantBeEnchantedError
-
-        // Check protection from color and creature subtype (Rule 702.16)
-        return checkProtection(state, target, sourceColors, sourceSubtypes, sourceKnown = sourceId != null && state.getEntity(sourceId) != null)
-    }
-
-    /** Host-side enchantment prohibitions restrict Aura spells, rather than abilities of Auras. */
-    private fun checkCantBeEnchanted(
-        state: GameState,
-        target: ChosenTarget,
-        sourceId: EntityId?,
-        targetingSourceType: TargetingSourceType
-    ): String? {
-        if (targetingSourceType != TargetingSourceType.SPELL) return null
-        val sourceIsAura = sourceId
-            ?.let { state.getEntity(it)?.get<CardComponent>()?.typeLine?.isAura }
-            ?: false
-        if (!sourceIsAura || sourceId in state.getBattlefield()) return null
-        val targetId = (target as? ChosenTarget.Permanent)?.entityId ?: return null
-        return if (!com.wingedsheep.engine.handlers.predicates.EnchantRestriction.hostAllowsAura(
-                state, state.projectedState, predicateEvaluator, sourceId, targetId)) {
-            "That permanent can't be enchanted"
-        } else null
-    }
-
-    /**
-     * Check if a target has protection from one of the source's subtypes or supertypes, optionally
-     * narrowed to a card type ("protection from God creatures"). Subtypes are the caller's (the
-     * face being cast); supertypes and card types are projected on the battlefield, the card's
-     * elsewhere.
-     */
-    private fun checkProtectionFromTypeQuality(
-        state: GameState,
-        target: ChosenTarget,
-        sourceId: EntityId?,
-        sourceSubtypes: Set<String>
-    ): String? {
-        val entityId = (target as? ChosenTarget.Permanent)?.entityId ?: return null
-        if (entityId !in state.getBattlefield()) return null
-        val projected = state.projectedState
-        val onBattlefield = sourceId != null && sourceId in state.getBattlefield()
-        val typeLine = sourceId?.let { state.getEntity(it)?.get<CardComponent>()?.typeLine }
-        val supertypes = if (onBattlefield) projected.getSupertypes(sourceId)
-            else typeLine?.supertypes?.map { it.name }.orEmpty()
-        val cardTypes = if (onBattlefield) projected.getTypes(sourceId)
-            else typeLine?.cardTypes?.map { it.name }.orEmpty()
-        val quality = TypeQualityProtection.matchedQuality(projected, entityId, sourceSubtypes, supertypes, cardTypes)
-            ?: return null
-        val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "target"
-        return "$cardName has protection from $quality"
-    }
-
-    /**
-     * Check if a target has protection from one of the source's card types
-     * (e.g. "protection from instants and from sorceries"). Format:
-     * PROTECTION_FROM_CARDTYPE_<CARDTYPE>.
-     *
-     * The source's card types are read from its [CardComponent.typeLine] directly (not the
-     * projected state), because the source is typically an instant/sorcery spell on the stack —
-     * which the layer projector does not project. Card types of a spell aren't changed by
-     * continuous effects in the cases this guards, so the printed type line is authoritative here.
-     */
-    private fun checkProtectionFromCardType(
-        state: GameState,
-        target: ChosenTarget,
-        sourceId: EntityId?
-    ): String? {
-        if (sourceId == null) return null
-        val entityId = when (target) {
-            is ChosenTarget.Permanent -> target.entityId
-            else -> return null
-        }
-        if (entityId !in state.getBattlefield()) return null
-
-        val sourceCardTypes = state.getEntity(sourceId)
-            ?.get<CardComponent>()?.typeLine?.cardTypes ?: return null
-        val projected = state.projectedState
-        for (cardType in sourceCardTypes) {
-            if (projected.hasKeyword(entityId, "PROTECTION_FROM_CARDTYPE_${cardType.name}")) {
-                val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "target"
-                return "$cardName has protection from ${cardType.displayName.lowercase()}s"
-            }
-        }
-        return null
-    }
-
-    /**
-     * Check if a permanent target has hexproof or shroud.
-     * Hexproof prevents opponents from targeting; shroud prevents all targeting.
-     */
-    private fun checkHexproofAndShroud(
-        state: GameState,
-        target: ChosenTarget,
-        casterId: EntityId
-    ): String? {
-        val entityId = when (target) {
-            is ChosenTarget.Permanent -> target.entityId
-            else -> return null
-        }
-
-        if (entityId !in state.getBattlefield()) return null
-
-        val projected = state.projectedState
-        val entityController = projected.getController(entityId)
-            ?: state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
-
-        if (projected.hasKeyword(entityId, Keyword.SHROUD)) {
-            val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "target"
-            return "$cardName has shroud"
-        }
-        if (projected.hasKeyword(entityId, Keyword.HEXPROOF) && entityController != casterId &&
-            !HexproofSuppression.isSuppressedForCaster(state, projected, entityId, casterId, predicateEvaluator = predicateEvaluator)
-        ) {
-            val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "target"
-            return "$cardName has hexproof"
-        }
-        return null
-    }
-
-    /**
-     * [AbilityFlag.CANT_BE_TARGETED_BY_SPELLS]: the target can't be the target of *spells* (Lurker).
-     *
-     * Only spells are restricted, which is why [TargetingSourceType] has to reach this far —
-     * `Keyword.SHROUD` would also lock out abilities. An ANY-typed caller (a path that hasn't said
-     * what it is) is treated as not-a-spell, so the restriction is never applied on a guess.
-     *
-     * The *conditional* wording ("unless it attacked or blocked this turn") is not handled here:
-     * the card grants this flag through a `ConditionalStaticAbility`, so the projector has already
-     * decided whether the creature has it right now. Reading projected state keeps this check a
-     * single lookup with no registry and no condition evaluation.
-     */
-    private fun checkCantBeTargetedBySpells(
-        state: GameState,
-        target: ChosenTarget,
-        targetingSourceType: TargetingSourceType
-    ): String? {
-        if (targetingSourceType != TargetingSourceType.SPELL) return null
-        val entityId = (target as? ChosenTarget.Permanent)?.entityId ?: return null
-        if (entityId !in state.getBattlefield()) return null
-        if (!state.projectedState.hasKeyword(entityId, AbilityFlag.CANT_BE_TARGETED_BY_SPELLS)) return null
-        val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "That permanent"
-        return "$cardName can't be the target of spells"
-    }
-
-    /**
-     * Check if a target has "hexproof from [quality]" matching the source — a color ("hexproof
-     * from white"), monocolored/multicolored, a non-color ("nongreen", colorless sources included)
-     * or a card type ("hexproof from instants"). CR 702.11d: it only blocks *opponents*, and
-     * hexproof-suppressing effects turn it off for the caster. The quality match itself is the
-     * shared [HexproofFromRules]; the source's card types resolve as for protection-from-card-type.
-     */
-    private fun checkHexproofFrom(
-        state: GameState,
-        target: ChosenTarget,
-        casterId: EntityId,
-        sourceColors: Set<Color>,
-        sourceId: EntityId?
-    ): String? {
-        val entityId = (target as? ChosenTarget.Permanent)?.entityId ?: return null
-        if (entityId !in state.getBattlefield()) return null
-
-        val projected = state.projectedState
-        val entityController = projected.getController(entityId)
-            ?: state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
-        if (entityController == casterId) return null
-
-        if (HexproofSuppression.isSuppressedForCaster(state, projected, entityId, casterId, predicateEvaluator = predicateEvaluator)) return null
-
-        val quality = HexproofFromRules.blockingQuality(
-            projected,
-            entityId,
-            sourceColors = sourceColors.mapTo(mutableSetOf()) { it.name },
-            sourceCardTypes = sourceId?.let { SourceTypeTargeting.sourceCardTypes(state, it) }.orEmpty(),
-            sourceKnown = sourceId != null && state.getEntity(sourceId) != null
-        ) ?: return null
-        val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "target"
-        return "$cardName has hexproof from $quality"
-    }
-
-    /**
-     * Check if a target has protection from each of the controller's opponents (Rule 702.16e).
-     * Prevents being targeted by any spell or ability controlled by an opponent of the target's controller.
-     */
-    private fun checkProtectionFromEachOpponent(
-        state: GameState,
-        target: ChosenTarget,
-        casterId: EntityId
-    ): String? {
-        val entityId = when (target) {
-            is ChosenTarget.Permanent -> target.entityId
-            else -> return null
-        }
-        if (entityId !in state.getBattlefield()) return null
-
-        val projected = state.projectedState
-        if (!projected.hasKeyword(entityId, "PROTECTION_FROM_EACH_OPPONENT")) return null
-
-        val entityController = projected.getController(entityId)
-            ?: state.getEntity(entityId)?.get<ControllerComponent>()?.playerId
-        if (entityController == null || entityController == casterId) return null
-
-        val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "target"
-        return "$cardName has protection from each of your opponents"
-    }
-
-    /**
-     * Check if a target has protection from any of the source's colors or creature subtypes.
-     * Returns an error message if the target is protected, null otherwise.
-     */
-    private fun checkProtection(
-        state: GameState,
-        target: ChosenTarget,
-        sourceColors: Set<Color>,
-        sourceSubtypes: Set<String> = emptySet(),
-        sourceKnown: Boolean = false
-    ): String? {
-        // A known source with no colors is colorless (CR 105.2c) and still meets protection from colorless.
-        if (sourceColors.isEmpty() && sourceSubtypes.isEmpty() && !sourceKnown) return null
-
-        val entityId = when (target) {
-            is ChosenTarget.Permanent -> target.entityId
-            is ChosenTarget.Player -> return null  // Protection on players is handled separately
-            else -> return null
-        }
-
-        // Only check permanents on the battlefield
-        if (entityId !in state.getBattlefield()) return null
-
-        val projected = state.projectedState
-        if (sourceKnown || sourceColors.isNotEmpty()) {
-            ColorProtection.matchedQuality(projected, entityId, sourceColors.map { it.name })?.let { quality ->
-                val cardName = state.getEntity(entityId)?.get<CardComponent>()?.name ?: "target"
-                return "$cardName has protection from ${ColorProtection.describe(quality)}"
-            }
-        }
-        return null
+        return restrictions.error(state, target, requirement, casterId, sourceId, targetingSourceType, sourceColors, sourceSubtypes, xValue)
     }
 
     private fun validatePermanentTarget(
@@ -866,7 +573,7 @@ class TargetValidator(
     private fun validatePlayerTarget(
         state: GameState,
         target: ChosenTarget,
-        requirement: TargetPlayer,
+        requirement: TargetRequirement,
         casterId: EntityId,
         sourceId: EntityId?
     ): String? {
@@ -884,35 +591,7 @@ class TargetValidator(
         }
         // CR 608.2b: a target illegal at resolution is removed. Re-checking the restriction
         // here covers both cast-time validation and the resolution-time re-validation.
-        if (!PlayerTargetRestriction.isSatisfied(state, requirement.restriction, target.playerId, casterId, sourceId, predicateEvaluator = predicateEvaluator)) {
-            return "Target player does not match: ${requirement.description}"
-        }
-        return null
-    }
-
-    private fun validateOpponentTarget(
-        state: GameState,
-        target: ChosenTarget,
-        requirement: TargetOpponent,
-        casterId: EntityId,
-        sourceId: EntityId?
-    ): String? {
-        if (target !is ChosenTarget.Player) {
-            return "Target must be a player"
-        }
-        if (!state.hasEntity(target.playerId)) {
-            return "Target player not found"
-        }
-        if (target.playerId == casterId) {
-            return "Target must be an opponent"
-        }
-        if (playerHasShroud(state, target.playerId)) {
-            return "Target player has shroud"
-        }
-        if (playerHasHexproofAgainst(state, target.playerId, casterId)) {
-            return "Target player has hexproof"
-        }
-        if (!PlayerTargetRestriction.isSatisfied(state, requirement.restriction, target.playerId, casterId, sourceId, predicateEvaluator = predicateEvaluator)) {
+        if (!PlayerTargetRestriction.admits(state, requirement, target.playerId, casterId, sourceId, predicateEvaluator = predicateEvaluator)) {
             return "Target player does not match: ${requirement.description}"
         }
         return null
@@ -999,7 +678,7 @@ class TargetValidator(
         return when (target) {
             is ChosenTarget.Player -> {
                 if (!state.hasEntity(target.playerId)) "Target player not found"
-                else if (target.playerId == casterId) "Target must be an opponent"
+                else if (!state.isOpponentOf(target.playerId, casterId)) "Target must be an opponent"
                 else if (playerHasShroud(state, target.playerId)) "Target player has shroud"
                 else if (playerHasHexproofAgainst(state, target.playerId, casterId)) "Target player has hexproof"
                 else null
@@ -1094,6 +773,10 @@ class TargetValidator(
             return "Target must be another card"
         }
 
+        if (filter.excludeTriggeringEntity && target.cardId == targetContext?.triggeringEntityId) {
+            return "Target must be another card"
+        }
+
         // Use unified filter - OwnedByYou predicate handles "your graveyard" restriction; a
         // separately-chosen player target (Drafna's Restoration) flows in via targetPlayerId so
         // OwnedByTargetPlayer matches "cards in target player's graveyard".
@@ -1121,6 +804,9 @@ class TargetValidator(
         }
         if (target.spellEntityId !in state.stack) {
             return "Target spell not on the stack"
+        }
+        if (!state.isSpellOnStack(target.spellEntityId) && !StackObjectTargeting.permitsAbilities(filter.baseFilter)) {
+            return "Target must be a spell, not an ability"
         }
 
         // Use unified filter with projected state (face-down spells need projection to be seen as
@@ -1205,6 +891,7 @@ class TargetValidator(
                 if (target.spellEntityId !in state.stack) {
                     return "Target spell not on the stack"
                 }
+                if (!state.isSpellOnStack(target.spellEntityId)) return "Target must be a spell, not an ability"
                 val spellFilter = requirement.spellFilter
                 if (spellFilter != null) {
                     val projected = state.projectedState

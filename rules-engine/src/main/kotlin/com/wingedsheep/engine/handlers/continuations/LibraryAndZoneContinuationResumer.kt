@@ -8,10 +8,12 @@ import com.wingedsheep.engine.handlers.TargetFinder
 import com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.effects.permanent.attachments.AttachmentMover
+import com.wingedsheep.engine.handlers.effects.library.LibrarySearchCasts
 import com.wingedsheep.engine.handlers.effects.library.CascadeExecutor
 import com.wingedsheep.engine.handlers.effects.library.ChooseOnePerCategoryExecutor
 import com.wingedsheep.engine.handlers.effects.library.ChoosePileRouting
 import com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils
+import com.wingedsheep.engine.handlers.effects.library.MoveCollectionExecutor
 import com.wingedsheep.engine.handlers.effects.library.CastAnyNumberFromCollectionWithoutPayingCostExecutor
 import com.wingedsheep.engine.handlers.effects.library.CastFromCollectionWithoutPayingCostExecutor
 import com.wingedsheep.engine.state.GameState
@@ -33,15 +35,15 @@ import com.wingedsheep.sdk.scripting.effects.ZonePlacement
 class LibraryAndZoneContinuationResumer(
     private val services: com.wingedsheep.engine.core.EngineServices,
     private val targetFinder: TargetFinder
-) : ContinuationResumerModule {
+) : ContinuationResumerModule, AutoResumerModule {
 
     private val castSpellHandler: CastSpellHandler get() = services.castSpellHandler
-    private val effectRunner: com.wingedsheep.engine.handlers.effects.composite.EffectProgramInterpreter by lazy {
-        com.wingedsheep.engine.handlers.effects.composite.EffectProgramInterpreter(services.effectExecutorRegistry::execute)
-    }
+    private val effectRunner: com.wingedsheep.engine.handlers.effects.composite.EffectProgramInterpreter
+        get() = services.effectExecutorRegistry.programs
 
     override fun resumers(): List<ContinuationResumer<*>> = listOf(
         resumer(GraveyardOrderContinuation::class, ::resumeGraveyardOrder),
+        resumer(PlanarBottomOrderContinuation::class, ::resumePlanarBottomOrder),
         resumer(ReturnFromGraveyardContinuation::class, ::resumeReturnFromGraveyard),
         resumer(MoveCollectionOrderContinuation::class, ::resumeMoveCollectionOrder),
         resumer(PutOnBottomOfLibraryContinuation::class, ::resumePutOnBottomOfLibrary),
@@ -60,8 +62,33 @@ class LibraryAndZoneContinuationResumer(
         resumer(DiscoverMayCastContinuation::class, ::resumeDiscoverMayCast),
         resumer(CastFromCollectionTargetsContinuation::class, ::resumeCastFromCollectionTargets),
         resumer(com.wingedsheep.engine.core.CastFromCollectionAnnounceXContinuation::class, ::resumeCastFromCollectionAnnounceX),
+        resumer(CastFromCollectionHalfContinuation::class, ::resumeCastFromCollectionHalf),
+        resumer(CastWhileSearchingContinuation::class, ::resumeCastWhileSearching),
         resumer(CastAnyNumberFromCollectionContinuation::class, ::resumeCastAnyNumberFromCollection)
     )
+
+    override fun autoResumers(): List<AutoResumer<*>> = listOf(
+        autoResumer(FinishFreeCastContinuation::class) { state, frame, events, checkForMore ->
+            val cast = frame.cast
+            if (cast.cardId in state.stack) checkForMore(publishCast(state, cast), events)
+            else failCastFromCollection(state, cast) { next, more -> checkForMore(next, events + more) }
+        }
+    )
+
+    /** Hand the card just cast to the frame beneath, so an "if you do" (Kaervek) sees it was. */
+    private fun publishCast(state: GameState, cast: CastFromCollectionTargetsContinuation): GameState =
+        exposeCollectionsToNextFrame(state, cast.storeCastTo?.let { mapOf(it to listOf(cast.cardId)) }.orEmpty())
+
+    fun resumePlanarBottomOrder(state: GameState, continuation: PlanarBottomOrderContinuation,
+        response: DecisionResponse, checkForMore: CheckForMore): ExecutionResult {
+        if (response !is OrderedResponse || response.orderedObjects.size != continuation.cards.size ||
+            response.orderedObjects.toSet() != continuation.cards.keys)
+            return ExecutionResult.error(state, "Order each planar card exactly once")
+        val names = response.orderedObjects.map(continuation.cards::getValue)
+        return checkForMore(
+            com.wingedsheep.engine.mechanics.variants.VariantDeckService.orderBottom(state, names), emptyList()
+        )
+    }
 
     fun resumeGraveyardOrder(state: GameState, continuation: GraveyardOrderContinuation,
         response: DecisionResponse, checkForMore: CheckForMore): ExecutionResult {
@@ -122,8 +149,9 @@ class LibraryAndZoneContinuationResumer(
     /**
      * Resume after player ordered cards for a MoveCollection with ControllerChooses order.
      *
-     * The response contains the card IDs in the new order (first = new top of library).
-     * We remove the cards from their current zones and place them on top in the chosen order.
+     * The response contains the card IDs in the new order (first = new top of library). Cards that
+     * are all in that library already are only rearranged; any other is a zone change, made by the
+     * zone service like every other.
      */
     fun resumeMoveCollectionOrder(
         state: GameState,
@@ -136,51 +164,35 @@ class LibraryAndZoneContinuationResumer(
         }
 
         val orderedCards = response.orderedObjects
-        val destPlayerId = continuation.destinationPlayerId
-        val libraryZone = ZoneKey(destPlayerId, Zone.LIBRARY)
-
-        var newState = state
-        val events = mutableListOf<GameEvent>()
-        // Where each card came from, read before it is moved: it decides who keeps knowing it.
-        val origins = orderedCards.associateWith { state.logicalZone(it)?.zoneType }
-
-        // Source storage can be any owner's zone or the stack. A stolen permanent's
-        // battlefield bucket is not necessarily its owner's bucket.
-        for (cardId in orderedCards) {
-            val currentZone = newState.zones.entries.firstOrNull { cardId in it.value }?.key
-            if (currentZone != null) newState = newState.removeFromZone(currentZone, cardId)
-            if (cardId in newState.stack) newState = com.wingedsheep.engine.mechanics.CastCharacteristics.end(newState.removeFromStack(cardId), cardId)
+        val libraryZone = ZoneKey(continuation.destinationPlayerId, Zone.LIBRARY)
+        val reordered = LibraryReorderedEvent(
+            playerId = continuation.playerId,
+            cardCount = orderedCards.size,
+            source = continuation.sourceName
+        )
+        if (orderedCards.any { state.logicalZone(it) != libraryZone }) {
+            val moved = MoveCollectionExecutor(services.zones, cardRegistry = services.cardRegistry, targetFinder = services.targetFinder)
+                .moveInChosenOrder(state, continuation, orderedCards)
+            return checkForMore(moved.stateWithOutputsHandedOn(), moved.events + reordered)
         }
 
-        // Positional entry distinguishes real arrivals from same-library ordering.
+        var newState = orderedCards.fold(state) { current, cardId -> current.removeFromZone(libraryZone, cardId) }
         val insertionIndex = if (continuation.placement == ZonePlacement.Bottom)
             newState.getZone(libraryZone).size else 0
         for ((offset, cardId) in orderedCards.withIndex()) {
-            val oldObject = newState.objectRef(cardId)
-            val origin = newState.logicalZone(cardId)
             newState = newState.insertIntoZone(libraryZone, cardId, insertionIndex + offset)
-            if (origin != null && origin != libraryZone) {
-                events.add(ZoneChangeEvent(
-                    entityId = cardId,
-                    entityName = newState.getEntity(cardId)?.get<CardComponent>()?.name ?: "Unknown",
-                    fromZone = origin.zoneType,
-                    toZone = Zone.LIBRARY,
-                    ownerId = newState.getEntity(cardId)?.get<CardComponent>()?.ownerId ?: destPlayerId,
-                    oldObject = oldObject,
-                    newObject = newState.objectRef(cardId)
-                ))
-            }
         }
 
+        newState = newState.keepLibraryTopGrantsSince(state)
+
         // These cards bypass ZoneTransitionService, so this is where their library audience is
-        // *replaced* — the same placementAudience answer every other library entry gets. Without
-        // it a card known to the table in hand stays known on top of the library, and a hidden
-        // card loses even its mover's knowledge. The chooser saw every card and placed it.
+        // *replaced* — the same placementAudience answer every library entry gets. The chooser saw
+        // every card and placed it.
         for (cardId in orderedCards) {
             newState = LibraryRevealUtils.setPlacementKnowledge(
                 newState, listOf(cardId),
                 LibraryRevealUtils.placementAudience(
-                    fromZone = origins[cardId],
+                    fromZone = Zone.LIBRARY,
                     publiclyRevealed = continuation.revealed,
                     moverId = continuation.playerId,
                     allPlayers = newState.turnOrder,
@@ -189,21 +201,13 @@ class LibraryAndZoneContinuationResumer(
             )
         }
 
-        events.add(
-            LibraryReorderedEvent(
-                playerId = continuation.playerId,
-                cardCount = orderedCards.size,
-                source = continuation.sourceName
-            )
-        )
-
         // A tracked move ("put them on the bottom; if you did, …") publishes what it moved, the
         // same as the move that never paused for the order.
         continuation.storeMovedAs?.let {
             newState = exposeCollectionsToNextFrame(newState, mapOf(it to orderedCards))
         }
 
-        return checkForMore(newState, events)
+        return checkForMore(newState, listOf(reordered))
     }
 
     /**
@@ -313,7 +317,7 @@ class LibraryAndZoneContinuationResumer(
             targetFinder = services.targetFinder
         )
         val (newState, moveEvents) = executor.moveAuraToBattlefield(
-            state, auraId, targetId, destPlayerId, tapped = continuation.tapped
+            state, auraId, targetId, destPlayerId, tapped = continuation.tapped, entryGroup = continuation.entryGroup
         )
 
         // The next Aura (if any) is asked about by the same code that asked about this one: an
@@ -329,7 +333,8 @@ class LibraryAndZoneContinuationResumer(
             underOwnersControl = continuation.underOwnersControl,
             excludedHosts = continuation.excludedHosts,
             tapped = continuation.tapped,
-            objectReferences = continuation.objectReferences
+            objectReferences = continuation.objectReferences,
+            entryGroup = continuation.entryGroup
         )
         if (next.outcome is Outcome.Paused) return next.toExecutionResult()
         return checkForMore(next.state, next.events.toList())
@@ -391,13 +396,20 @@ class LibraryAndZoneContinuationResumer(
         }
         val hostId = response.selectedTargets[0]?.firstOrNull()
             ?: return checkForMore(state, emptyList())
-        if (!AttachmentMover.canAttach(
-                state, services.predicateEvaluator, services.cardRegistry, continuation.attachmentId, hostId
-            )
+        val attachments = continuation.attachmentIds.filter { it in state.getBattlefield() }
+        if (attachments.isEmpty() || attachments.any {
+                !AttachmentMover.canAttach(state, services.predicateEvaluator, services.cardRegistry, it, hostId)
+            }
         ) {
             return checkForMore(state, emptyList())
         }
-        val (newState, events) = AttachmentMover.attach(state, continuation.attachmentId, hostId, continuation.controllerId)
+        var newState = state
+        val events = mutableListOf<GameEvent>()
+        for (attachmentId in attachments) {
+            val (next, moved) = AttachmentMover.attach(newState, attachmentId, hostId, continuation.controllerId)
+            newState = next
+            events += moved
+        }
         return checkForMore(newState, events)
     }
 
@@ -474,15 +486,10 @@ class LibraryAndZoneContinuationResumer(
                 )
             var runningManaValue = 0
             var runningPower = 0
-            // A card's projected power (after continuous effects), or 0 if undefined. Used by
-            // TotalPowerAtMost — battlefield P/T must read projection (CLAUDE.md).
-            fun projectedPowerOf(cardId: EntityId): Int =
-                state.projectedState.getPower(cardId) ?: 0
-            // A card's fixed (printed) power, or null for cards with no fixed power.
-            fun fixedPowerOf(cardId: EntityId): Int? =
-                state.getEntity(cardId)
-                    ?.get<com.wingedsheep.engine.state.components.identity.CardComponent>()
-                    ?.baseStats?.basePower
+            fun powerOf(cardId: EntityId): Int? =
+                com.wingedsheep.engine.mechanics.targeting.NumericTargetEquality.value(
+                    state, cardId, com.wingedsheep.sdk.scripting.values.CardNumericProperty.POWER
+                )
             // Basic land subtypes a card has (Plains/Island/Swamp/Mountain/Forest), for OnePerBasicLandType.
             fun basicLandTypesOf(cardId: EntityId): Set<com.wingedsheep.sdk.core.Subtype> =
                 state.getEntity(cardId)
@@ -517,7 +524,7 @@ class LibraryAndZoneContinuationResumer(
                             runningManaValue + mv <= restriction.max
                         }
                         is SelectionRestriction.TotalPowerAtMost -> {
-                            runningPower + projectedPowerOf(cardId) <= restriction.max
+                            runningPower + (powerOf(cardId) ?: 0) <= restriction.max
                         }
                         is SelectionRestriction.OnePerBasicLandType -> {
                             val types = basicLandTypesOf(cardId)
@@ -525,14 +532,15 @@ class LibraryAndZoneContinuationResumer(
                             types.isNotEmpty() && types.none { it in claimedLandTypes }
                         }
                         is SelectionRestriction.OnePerPower -> {
-                            // A card with no fixed power can't be kept; otherwise its power must be free.
-                            val power = fixedPowerOf(cardId)
+                            val power = powerOf(cardId)
                             power != null && power !in claimedPowers
                         }
                         is SelectionRestriction.OnePerManaValue -> {
                             val mv = manaValueOf(cardId)
                             mv != null && mv !in claimedManaValues
                         }
+                        is SelectionRestriction.DistinctCardTypesAtLeast,
+                        is SelectionRestriction.TotalPowerAtLeast,
                         is SelectionRestriction.ReducedMinimumIfMatches -> true
                         is SelectionRestriction.MaxAffordablePayment ->
                             // A pure count cap, already folded into the decision's maxSelections
@@ -565,17 +573,19 @@ class LibraryAndZoneContinuationResumer(
                                     ?.manaValue ?: 0
                             }
                             is SelectionRestriction.TotalPowerAtMost -> {
-                                runningPower += projectedPowerOf(cardId)
+                                runningPower += powerOf(cardId) ?: 0
                             }
                             is SelectionRestriction.OnePerBasicLandType -> {
                                 claimedLandTypes += basicLandTypesOf(cardId)
                             }
                             is SelectionRestriction.OnePerPower -> {
-                                fixedPowerOf(cardId)?.let { claimedPowers += it }
+                                powerOf(cardId)?.let { claimedPowers += it }
                             }
                             is SelectionRestriction.OnePerManaValue -> {
                                 manaValueOf(cardId)?.let { claimedManaValues += it }
                             }
+                            is SelectionRestriction.DistinctCardTypesAtLeast,
+                            is SelectionRestriction.TotalPowerAtLeast,
                             is SelectionRestriction.ReducedMinimumIfMatches -> {
                                 // Response validation enforces the conditional minimum.
                             }
@@ -616,7 +626,7 @@ class LibraryAndZoneContinuationResumer(
         // A controlled search (Opposition Agent) found only what was picked.
         continuation.sourceCollection?.let { from ->
             updatedCollections += com.wingedsheep.engine.handlers.effects.library.LibrarySearchControl.narrowPool(
-                continuation.storedCollections, from, continuation.allCards, selected
+                continuation.storedCollections, from, continuation.allCards, selected, continuation.storeRemainder
             )
         }
 
@@ -709,6 +719,22 @@ class LibraryAndZoneContinuationResumer(
         response: DecisionResponse,
         checkForMore: CheckForMore
     ): ExecutionResult {
+        if (continuation.damageSources.isNotEmpty()) {
+            val source = when (response) {
+                is CardsSelectedResponse -> continuation.damageSources.singleOrNull {
+                    it.reference.entityId == response.selectedCards.singleOrNull()
+                }
+                is OptionChosenResponse -> continuation.damageSources.getOrNull(response.optionIndex)
+                else -> null
+            } ?: return ExecutionResult.error(state, "Expected a legal damage source choice")
+            val slot = continuation.storeAs
+            val generation = com.wingedsheep.engine.handlers.effects.combat.damageSourceGenerationKey(slot)
+            val next = exposeCollectionsToNextFrame(
+                state, continuation.storedCollections + (slot to listOf(source.reference.entityId)),
+                chosenValues = mapOf(generation to source.reference.generation.toString())
+            )
+            return checkForMore(next, emptyList())
+        }
         if (response !is TargetsResponse) {
             return ExecutionResult.error(state, "Expected targets response for SelectTargetPipeline")
         }
@@ -845,13 +871,15 @@ class LibraryAndZoneContinuationResumer(
 
         // A flashback / aftermath / jump-start spell is exiled instead (CR 702.34a). The executor
         // already skips the position prompt for one; this keeps the resumed move honest too.
-        com.wingedsheep.engine.mechanics.stack.StackExitRider.overrideZone(spellContainer)?.let { zone ->
+        val (asked, exitZone) = com.wingedsheep.engine.mechanics.stack.StackExitRider
+            .exitZone(state, spellId, spellContainer, Zone.LIBRARY)
+        if (exitZone != Zone.LIBRARY) {
             val (moved, event) = com.wingedsheep.engine.mechanics.stack.StackExitRider
-                .moveOffStack(state, spellId, ownerId, zone) ?: return checkForMore(state, emptyList())
+                .moveOffStack(asked, spellId, ownerId, exitZone) ?: return checkForMore(state, emptyList())
             return checkForMore(moved, listOf(event))
         }
 
-        var newState = com.wingedsheep.engine.mechanics.CastCharacteristics.end(state.removeFromStack(spellId), spellId)
+        var newState = com.wingedsheep.engine.mechanics.CastCharacteristics.end(asked.removeFromStack(spellId), spellId)
         newState = newState.updateEntity(spellId) { c ->
             c.without<com.wingedsheep.engine.state.components.stack.SpellOnStackComponent>()
                 .without<com.wingedsheep.engine.state.components.identity.TextReplacementComponent>()
@@ -938,6 +966,7 @@ class LibraryAndZoneContinuationResumer(
             exiledCards = continuation.exiledCards.filter { it != picked },
             cascadeCardId = continuation.cascadeCardId,
             riders = continuation.remainingRiders,
+            maxManaValue = continuation.maxManaValue,
         )
         if (rest.outcome is Outcome.Paused) return ExecutionResult.propagatePause(rest.state, events + rest.events)
         return checkForMore(rest.state, events + rest.events)
@@ -966,11 +995,11 @@ class LibraryAndZoneContinuationResumer(
         response: DecisionResponse,
         checkForMore: CheckForMore
     ): ExecutionResult {
-        if (response !is YesNoResponse) {
+        if (continuation.halves == null && response !is YesNoResponse) {
             return ExecutionResult.error(state, "Expected yes/no response for cascade may-cast")
         }
 
-        if (!response.choice) {
+        if (continuation.halves == null && response is YesNoResponse && !response.choice) {
             var newState = state
             val events = CascadeExecutor.bottomRandomize(
                 services.zones,
@@ -979,6 +1008,13 @@ class LibraryAndZoneContinuationResumer(
                 cards = continuation.exiledCards
             ) { newState = it }
             return checkForMore(newState, events)
+        }
+
+        val half = when (val pick = splitHalfToCast(
+            state, continuation.playerId, continuation.sourceId, continuation.cascadeCardId, continuation.halves, response, continuation.maxManaValue
+        ) { continuation.copy(halves = it) }) {
+            is SplitHalfPick.Answered -> return pick.result
+            is SplitHalfPick.Ready -> pick
         }
 
         // Yes — bottom the other exiled cards now, then attempt the free cast.
@@ -998,10 +1034,8 @@ class LibraryAndZoneContinuationResumer(
         // *before* granting so the bottomed card carries no lingering free-cast grant.
         // A cast prohibition (Drannith Magistrate) forbids the cast outright; it takes the same
         // can't-initiate branch, so the card is bottomed without a free-cast grant.
-        val targetPrep = if (castSpellHandler.resolutionCastProhibition(
-                afterBottom, CastSpell(continuation.playerId, continuation.cascadeCardId)
-            ) != null
-        ) {
+        val castAction = CastSpell(continuation.playerId, continuation.cascadeCardId, faceIndex = half.faceIndex, askCostLeg = true)
+        val targetPrep = if (!half.castable || castSpellHandler.resolutionCastProhibition(afterBottom, castAction) != null) {
             CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NoLegalTargets
         } else CastFromCollectionWithoutPayingCostExecutor.prepareTargetSelection(
             state = afterBottom,
@@ -1009,6 +1043,8 @@ class LibraryAndZoneContinuationResumer(
             casterId = continuation.playerId,
             cardRegistry = services.cardRegistry,
             targetFinder = targetFinder,
+            faceIndex = half.faceIndex,
+            castTransformed = half.transformed,
         )
         if (targetPrep is CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NoLegalTargets) {
             var finalState = afterBottom
@@ -1027,26 +1063,28 @@ class LibraryAndZoneContinuationResumer(
             cardId = continuation.cascadeCardId,
             controllerId = continuation.playerId,
             sourceId = continuation.sourceId,
+            faceIndex = half.faceIndex,
+            castTransformed = half.transformed,
         )
 
-        if (targetPrep is CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NeedsTargets) {
+        // An error here is an X nobody can pay: the cast fails like one the handler refuses.
+        val asked = if (targetPrep is CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NeedsTargets) {
             val targetsContinuation = targetPrep.continuation.copy(
                 grantedPermissionId = permId,
                 onCastFailure = FreeCastFallback.BOTTOM_OF_LIBRARY,
             )
-            return stateWithGrant.withPriority(continuation.playerId).suspendForDecision(
-                question = targetPrep.question,
-                answer = targetsContinuation,
-                events = bottomEvents,
+            CastFromCollectionWithoutPayingCostExecutor.askXThenTargets(
+                stateWithGrant, castAction, castSpellHandler, targetPrep.question, targetsContinuation,
+                castTransformed = half.transformed, events = bottomEvents,
             )
-        }
+        } else null
+        if (asked != null && asked.error == null) return asked
 
         // Hand priority to the cascade controller for the synthesized cast. The cast
         // happens *during* cascade resolution (CR 702.85a) rather than on a normal
         // priority window, so we override the priorityPlayerId for this single call.
         val stateForCast = stateWithGrant.copy(priorityPlayerId = continuation.playerId)
-        val castAction = CastSpell(continuation.playerId, continuation.cascadeCardId)
-        val castResult = castSpellHandler.execute(stateForCast, castAction)
+        val castResult = asked ?: castSpellHandler.execute(stateForCast, castAction)
 
         if (castResult.error != null) {
             // Cast couldn't initiate (no legal targets, etc.) — revoke the unused free-cast
@@ -1068,9 +1106,12 @@ class LibraryAndZoneContinuationResumer(
         if (castResult.pendingDecision != null) {
             // The cast paused (for target / X / mode selection). The leftover
             // bottoming is already done; let the cast's own continuations finish
-            // the cast on resume.
+            // the cast on resume, and bottom this card too if it isn't cast after all.
             return ExecutionResult.propagatePause(
-                castResult.state,
+                castResult.state.withFreeCastFinish(stateForCast, CastFromCollectionTargetsContinuation(
+                    cardId = continuation.cascadeCardId, casterId = continuation.playerId,
+                    grantedPermissionId = permId, onCastFailure = FreeCastFallback.BOTTOM_OF_LIBRARY,
+                )),
                 bottomEvents + castResult.events
             )
         }
@@ -1102,11 +1143,18 @@ class LibraryAndZoneContinuationResumer(
         response: DecisionResponse,
         checkForMore: CheckForMore
     ): ExecutionResult {
-        if (response !is YesNoResponse) {
+        if (continuation.halves == null && response !is YesNoResponse) {
             return ExecutionResult.error(state, "Expected yes/no response for discover may-cast")
         }
+        val declined = continuation.halves == null && response is YesNoResponse && !response.choice
 
         val discovered = continuation.discoveredCardId
+        val half = if (declined) SplitHalfPick.Ready(null) else when (val pick = splitHalfToCast(
+            state, continuation.playerId, continuation.sourceId, discovered, continuation.halves, response, continuation.maxManaValue
+        ) { continuation.copy(halves = it) }) {
+            is SplitHalfPick.Answered -> return pick.result
+            is SplitHalfPick.Ready -> pick
+        }
         val others = continuation.exiledCards.filter { it != discovered }
 
         // Bottom-randomize every other exiled card first (CR 701.57a).
@@ -1122,7 +1170,7 @@ class LibraryAndZoneContinuationResumer(
             ?.let { mapOf(it to listOf(discovered)) }
             ?: emptyMap()
 
-        if (!response.choice) {
+        if (declined) {
             // Put the discovered card into the controller's hand, then run the follow-up.
             val moveResult = ZoneMovementUtils.moveCardToZone(services.zones, afterBottom, discovered, Zone.HAND)
             var afterHand = afterBottom
@@ -1143,10 +1191,8 @@ class LibraryAndZoneContinuationResumer(
         // *before* granting so the card reaches hand without a lingering free-cast grant.
         // A cast prohibition (Drannith Magistrate) forbids the cast outright; it takes the same
         // can't-initiate branch, so the card is put into hand without a free-cast grant.
-        val targetPrep = if (castSpellHandler.resolutionCastProhibition(
-                afterBottom, CastSpell(continuation.playerId, discovered)
-            ) != null
-        ) {
+        val castAction = CastSpell(continuation.playerId, discovered, faceIndex = half.faceIndex, askCostLeg = true)
+        val targetPrep = if (!half.castable || castSpellHandler.resolutionCastProhibition(afterBottom, castAction) != null) {
             CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NoLegalTargets
         } else CastFromCollectionWithoutPayingCostExecutor.prepareTargetSelection(
             state = afterBottom,
@@ -1154,6 +1200,8 @@ class LibraryAndZoneContinuationResumer(
             casterId = continuation.playerId,
             cardRegistry = services.cardRegistry,
             targetFinder = targetFinder,
+            faceIndex = half.faceIndex,
+            castTransformed = half.transformed,
         )
         if (targetPrep is CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NoLegalTargets) {
             val moveResult = ZoneMovementUtils.moveCardToZone(services.zones, afterBottom, discovered, Zone.HAND)
@@ -1175,6 +1223,8 @@ class LibraryAndZoneContinuationResumer(
             cardId = discovered,
             controllerId = continuation.playerId,
             sourceId = continuation.sourceId,
+            faceIndex = half.faceIndex,
+            castTransformed = half.transformed,
         )
 
         // The follow-up [thenEffect] is queued as an EffectProgram so it resolves after the cast
@@ -1196,20 +1246,21 @@ class LibraryAndZoneContinuationResumer(
             )
         }
 
-        if (targetPrep is CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NeedsTargets) {
+        // An error here is an X nobody can pay: the cast fails like one the handler refuses.
+        val asked = if (targetPrep is CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NeedsTargets) {
             val targetsContinuation = targetPrep.continuation.copy(
                 grantedPermissionId = permId,
                 onCastFailure = FreeCastFallback.HAND,
             )
-            return stateForCast.withPriority(continuation.playerId).suspendForDecision(
-                question = targetPrep.question,
-                answer = targetsContinuation,
-                events = bottomEvents,
+            CastFromCollectionWithoutPayingCostExecutor.askXThenTargets(
+                stateForCast, castAction, castSpellHandler, targetPrep.question, targetsContinuation,
+                castTransformed = half.transformed, events = bottomEvents,
             )
-        }
+        } else null
+        if (asked != null && asked.error == null) return asked
 
         val stateReady = stateForCast.copy(priorityPlayerId = continuation.playerId)
-        val castResult = castSpellHandler.execute(stateReady, CastSpell(continuation.playerId, discovered))
+        val castResult = asked ?: castSpellHandler.execute(stateReady, castAction)
 
         if (castResult.error != null) {
             // The cast couldn't initiate — pop the pre-pushed follow-up, revoke the unused
@@ -1232,13 +1283,91 @@ class LibraryAndZoneContinuationResumer(
         }
 
         if (castResult.pendingDecision != null) {
-            // The cast paused (targets / X); the pre-pushed follow-up runs when it resumes.
-            return ExecutionResult.propagatePause(castResult.state, bottomEvents + castResult.events)
+            // The cast paused (targets / X); the pre-pushed follow-up runs when it resumes, after the
+            // card goes to hand if it isn't cast after all.
+            return ExecutionResult.propagatePause(
+                castResult.state.withFreeCastFinish(stateReady, CastFromCollectionTargetsContinuation(
+                    cardId = discovered, casterId = continuation.playerId,
+                    grantedPermissionId = permId, onCastFailure = FreeCastFallback.HAND,
+                )),
+                bottomEvents + castResult.events
+            )
         }
 
         // Cast succeeded synchronously; checkForMore drains the pre-pushed follow-up continuation
         // (the card's thenEffect plus the DiscoveredEvent emit tail).
         return checkForMore(castResult.state, bottomEvents + castResult.events)
+    }
+
+    private sealed interface SplitHalfPick {
+        /** The question was asked, or its answer was invalid. */
+        data class Answered(val result: ExecutionResult) : SplitHalfPick
+
+        /** [face] is a face key, or null for a card that is only one spell; not [castable] when no face can be cast. */
+        data class Ready(private val face: Int?, val castable: Boolean = true) : SplitHalfPick {
+            val faceIndex: Int? get() = face?.takeIf { it >= 0 }
+            val transformed: Boolean get() = face == -2
+        }
+    }
+
+    /**
+     * Which spell of [cardId] cascade or discover casts — a half of a split card, an Adventure, a modal back
+     * face: reads the answer when [offered] ones are pending, otherwise asks for one if several could be
+     * cast. [awaiting] builds the continuation that comes back here with what it offered.
+     */
+    private fun splitHalfToCast(
+        state: GameState,
+        playerId: EntityId,
+        sourceId: EntityId?,
+        cardId: EntityId,
+        offered: List<Int>?,
+        response: DecisionResponse,
+        maxManaValue: Int?,
+        awaiting: (List<Int>) -> AnswerContinuation,
+    ): SplitHalfPick {
+        if (offered != null) {
+            val half = (response as? OptionChosenResponse)?.let { offered.getOrNull(it.optionIndex) }
+                ?: return SplitHalfPick.Answered(ExecutionResult.error(state, "Expected a choice of which spell to cast"))
+            return SplitHalfPick.Ready(half)
+        }
+        val halves = CastFromCollectionWithoutPayingCostExecutor.castableFaces(
+            state, playerId, cardId, castSpellHandler, services.cardRegistry, targetFinder, maxManaValue
+        ) ?: return SplitHalfPick.Ready(null)
+        if (halves.size <= 1) return SplitHalfPick.Ready(halves.singleOrNull(), castable = halves.isNotEmpty())
+        val sourceName = sourceId?.let { state.getEntity(it) }
+            ?.get<com.wingedsheep.engine.state.components.identity.CardComponent>()?.name
+        return SplitHalfPick.Answered(state.suspendForDecision(
+            com.wingedsheep.engine.handlers.effects.library.SelectFromCollectionExecutor.spellFaceQuestion(
+                state, services.cardRegistry, playerId, sourceId, sourceName, cardId, halves
+            ),
+            awaiting(halves),
+        ))
+    }
+
+    /** Resume [CastFromCollectionHalfContinuation]: run the cast again as the chosen half. */
+    fun resumeCastFromCollectionHalf(
+        state: GameState,
+        continuation: CastFromCollectionHalfContinuation,
+        response: DecisionResponse,
+        checkForMore: CheckForMore
+    ): ExecutionResult {
+        val half = (response as? OptionChosenResponse)?.let { continuation.halves.getOrNull(it.optionIndex) }
+            ?: return ExecutionResult.error(state, "Expected a choice of which spell to cast")
+        val context = continuation.effectContext
+        val faceKey = PipelineState.spellFaceKey(continuation.effect.from)
+        // A program hands on only the keys it adds, and the free-cast loop seeds the one this cast is
+        // recorded under. Left in, the record would be lost and the spell counted as not cast.
+        val castKey = continuation.effect.storeCastTo
+        val pipeline = context.pipeline
+        val result = effectRunner.runBuilt(
+            state, listOf(continuation.effect),
+            context.copy(pipeline = pipeline.copy(
+                storedNumbers = pipeline.storedNumbers + (faceKey to half),
+                storedCollections = if (castKey == null) pipeline.storedCollections else pipeline.storedCollections - castKey,
+            ))
+        )
+        if (result.outcome is Outcome.Paused) return result.toExecutionResult()
+        return checkForMore(result.stateWithOutputsHandedOn(), result.events.toList())
     }
 
     /** Run a discover [DiscoverMayCastContinuation.thenEffect] (if any) with the discovered card published. */
@@ -1296,12 +1425,15 @@ class LibraryAndZoneContinuationResumer(
         // can't always recover it (two optional groups with overlapping filters).
         val groupCounts = response.selectedTargets.keys.maxOrNull()
             ?.let { last -> (0..last).map { response.selectedTargets[it]?.size ?: 0 } }
+        // Refused, not failed: the caster is still choosing and can pick again.
+        castSpellHandler.requiredTargetError(state, continuation.cast(chosenTargets, groupCounts))
+            ?.let { return ExecutionResult.error(state, it) }
         return castFromCollectionWithTargets(state, continuation, chosenTargets, groupCounts, checkForMore)
     }
 
     /**
-     * Resume after the caster announces X (CR 601.2b) for a madness or miracle cast whose targets
-     * come next (601.2c): the target question is built with that X — a count that reads it
+     * Resume after the caster announces X (CR 601.2b) for a synthesized cast whose targets come
+     * next (601.2c): the target question is built with that X — a count that reads it
      * (Avacyn's Judgment's madness cap) is only knowable now — and the cast carries it, so the cast
      * handler doesn't ask again. An X that leaves nothing to choose casts untargeted.
      */
@@ -1314,6 +1446,7 @@ class LibraryAndZoneContinuationResumer(
         val x = (response as? com.wingedsheep.engine.core.NumberChosenResponse)?.number?.coerceAtLeast(0)
             ?: return ExecutionResult.error(state, "Expected a number for X")
         val pending = continuation.pending.copy(xValue = x)
+        castSpellHandler.announcedXError(state, continuation.pending.cast(), x)?.let { return ExecutionResult.error(state, it) }
         val prep = CastFromCollectionWithoutPayingCostExecutor.prepareTargetSelection(
             state = state,
             cardId = pending.cardId,
@@ -1337,6 +1470,20 @@ class LibraryAndZoneContinuationResumer(
         }
     }
 
+    /** The cast this frame is choosing targets for, as announced so far. */
+    private fun CastFromCollectionTargetsContinuation.cast(
+        targets: List<com.wingedsheep.engine.state.components.stack.ChosenTarget> = emptyList(),
+        groupCounts: List<Int>? = null,
+    ) = CastSpell(
+        casterId, cardId, targets, faceIndex = faceIndex,
+        castFused = castFused,
+        useAlternativeCost = alternativeCostType != null,
+        alternativeCostType = alternativeCostType,
+        xValue = xValue,
+        targetGroupCounts = groupCounts,
+        askCostLeg = true,
+    )
+
     /** Cast [continuation]'s card with [chosenTargets], or fall it back to its owning flow's zone if the cast can't initiate. */
     private fun castFromCollectionWithTargets(
         state: GameState,
@@ -1345,33 +1492,21 @@ class LibraryAndZoneContinuationResumer(
         groupCounts: List<Int>?,
         checkForMore: CheckForMore
     ): ExecutionResult {
-        // Publish the cast card to the frame beneath *before* casting: a cast that pauses again
-        // (X, kicker, a mode) pushes its own frame on top, so it can't be published afterwards.
-        // A cast that fails to initiate falls back to `state`, which never saw the record.
-        val castCollections = continuation.storeCastTo?.let { mapOf(it to listOf(continuation.cardId)) }
-            ?: emptyMap()
-        val stateForCast = exposeCollectionsToNextFrame(state, castCollections)
-            .copy(priorityPlayerId = continuation.casterId)
+        val stateForCast = state.copy(priorityPlayerId = continuation.casterId)
         val castResult = castSpellHandler.execute(
             stateForCast,
-            CastSpell(
-                continuation.casterId, continuation.cardId, chosenTargets, faceIndex = continuation.faceIndex,
-                castFused = continuation.castFused,
-                useAlternativeCost = continuation.alternativeCostType != null,
-                alternativeCostType = continuation.alternativeCostType,
-                xValue = continuation.xValue,
-                targetGroupCounts = groupCounts,
-            ),
+            continuation.cast(chosenTargets, groupCounts),
         )
 
         if (castResult.error != null) return failCastFromCollection(state, continuation, checkForMore)
 
-        // The cast initiated, and the frame beneath already holds the cast card, so an enclosing
-        // Effects.IfYouDo (Kaervek's "If you do, you lose 2 life") sees a non-empty collection.
+        // A cast that pauses again (X, kicker, a mode) is published, or undone, once it is settled.
         if (castResult.pendingDecision != null) {
-            return ExecutionResult.propagatePause(castResult.state, castResult.events)
+            return ExecutionResult.propagatePause(
+                castResult.state.withFreeCastFinish(stateForCast, continuation), castResult.events
+            )
         }
-        return checkForMore(castResult.state, castResult.events)
+        return checkForMore(publishCast(castResult.state, continuation), castResult.events)
     }
 
     /**
@@ -1414,6 +1549,35 @@ class LibraryAndZoneContinuationResumer(
         return checkForMore(cleaned, fallbackEvents)
     }
 
+    /** Cast the picked card, with the search waiting beneath, or go on with the search. */
+    fun resumeCastWhileSearching(
+        state: GameState,
+        continuation: CastWhileSearchingContinuation,
+        response: DecisionResponse,
+        checkForMore: CheckForMore
+    ): ExecutionResult {
+        if (response !is CardsSelectedResponse) {
+            return ExecutionResult.error(state, "Expected a card to cast while searching")
+        }
+        val (gather, context, searcher, options, control) = continuation
+        val chosen = response.selectedCards.firstOrNull()
+        if (chosen == null || chosen !in options) {
+            val result = services.effectExecutorRegistry.execute(
+                LibrarySearchCasts.release(state, control), gather, LibrarySearchCasts.doneCasting(context, searcher)
+            )
+            if (result.outcome !is Outcome.Done) return result.toExecutionResult()
+            return checkForMore(result.stateWithOutputsHandedOn(), result.events)
+        }
+        val waiting = state.pushContinuation(
+            ResumeSearchAfterCastContinuation(gather, context, searcher, chosen, control)
+        )
+        val result = services.effectExecutorRegistry.execute(
+            waiting, LibrarySearchCasts.CAST_ONE, LibrarySearchCasts.castContext(context, searcher, chosen)
+        )
+        if (result.outcome !is Outcome.Done) return result.toExecutionResult()
+        return checkForMore(result.state, result.events)
+    }
+
     /**
      * Resume a [CastAnyNumberFromCollectionContinuation] — one iteration of the
      * "cast any number of them for free" loop.
@@ -1431,14 +1595,6 @@ class LibraryAndZoneContinuationResumer(
      *
      * The chosen card is keyed under a private collection name and the loop collection is
      * trimmed to the remainder, so each iteration's bookkeeping is self-contained.
-     *
-     * A capped loop ("cast up to N of them") carries its remaining budget on the continuation;
-     * the re-entered loop effect gets `maxCasts - 1` when the pick will actually be cast, and at
-     * 0 the executor ends the loop without offering another decision. A pick that can't be cast
-     * because a required target has no legal choice (CR 601.2c) leaves the budget alone — the
-     * card is still dropped from the pool, so the loop can't re-offer it forever. The residual
-     * case is a cast that initiates and then errors inside `CastSpellHandler`; that still spends
-     * a cast, because the outcome isn't knowable before the loop's tail effect is built.
      */
     fun resumeCastAnyNumberFromCollection(
         state: GameState,
@@ -1474,55 +1630,30 @@ class LibraryAndZoneContinuationResumer(
             )
         )
 
-        // "Up to N *spells*" is a cap on casts, not on picks: a chosen card whose required target
-        // has no legal choice can't be cast at all (CR 601.2c) and
-        // CastFromCollectionWithoutPayingCostExecutor no-ops on it, leaving it in exile. Ask the
-        // executor's own precondition the same question it will ask, so that pick doesn't burn a
-        // cast. Deterministic over the same state, so the two answers can't disagree.
-        // A land under "play lands and cast spells" is played, not cast: it goes through the
-        // land-play path and spends nothing from a spell budget.
-        val playsLand = continuation.playLands &&
-            CastAnyNumberFromCollectionWithoutPayingCostExecutor.isLand(state, chosenId)
-        val castWillInitiate = !playsLand && (
-            (continuation.maxCasts == null && continuation.maxTotalManaValue == null) ||
-            CastFromCollectionWithoutPayingCostExecutor.prepareTargetSelection(
-                state = state,
-                cardId = chosenId,
-                casterId = ctx.controllerId,
-                cardRegistry = services.cardRegistry,
-                targetFinder = targetFinder,
-            ) !is CastFromCollectionWithoutPayingCostExecutor.TargetPrep.NoLegalTargets
-            )
-
-        val effects = listOf(
-            if (playsLand) PlayFromCollectionWithoutPayingCostEffect(from = singleKey)
-            else CastFromCollectionWithoutPayingCostEffect(
-                from = singleKey,
-                payManaCost = continuation.payManaCost,
-                insteadOfGraveyard = continuation.insteadOfGraveyard,
-                // Published only if the cast initiates; the next iteration folds it into the record.
-                storeCastTo = continuation.storeCastTo
-                    ?.let(CastAnyNumberFromCollectionWithoutPayingCostExecutor::lastCastKey),
-            ),
-            CastAnyNumberFromCollectionWithoutPayingCostEffect(
-                from = continuation.from,
-                payManaCost = continuation.payManaCost,
-                // One cast of the "up to N" budget has just been spent — unless nothing will be
-                // cast, in which case the loop re-offers the rest with the budget intact (the
-                // uncastable card is out of the pool either way, so this can't spin). `null`
-                // stays uncapped; a budget that hits 0 makes the next iteration a no-op.
-                maxCasts = continuation.maxCasts?.let { if (castWillInitiate) it - 1 else it },
-                // "Total mana value N or less": the cast spends its mana value from the budget.
-                maxTotalManaValue = continuation.maxTotalManaValue?.let { budget ->
-                    if (castWillInitiate) {
-                        budget - CastAnyNumberFromCollectionWithoutPayingCostExecutor.manaValueOf(state, chosenId)
-                    } else budget
-                },
-                playLands = continuation.playLands,
-                insteadOfGraveyard = continuation.insteadOfGraveyard,
-                storeCastTo = continuation.storeCastTo,
-            ),
+        // Re-enter with the offered limits. Only the single-spell step knows if a cast started.
+        val next = CastAnyNumberFromCollectionWithoutPayingCostEffect(
+            from = continuation.from,
+            payManaCost = continuation.payManaCost,
+            maxCasts = continuation.maxCasts,
+            maxTotalManaValue = continuation.maxTotalManaValue,
+            playLands = continuation.playLands,
+            insteadOfGraveyard = continuation.insteadOfGraveyard,
+            storeCastTo = continuation.storeCastTo,
+            fromLibrary = continuation.fromLibrary,
         )
+        val playsLand = next.playLands &&
+            CastAnyNumberFromCollectionWithoutPayingCostExecutor.isLand(state, chosenId)
+        val play = if (playsLand) {
+            PlayFromCollectionWithoutPayingCostEffect(from = singleKey)
+        } else {
+            CastFromCollectionWithoutPayingCostEffect(
+                from = singleKey,
+                payManaCost = next.payManaCost,
+                insteadOfGraveyard = next.insteadOfGraveyard,
+                storeCastTo = CastAnyNumberFromCollectionWithoutPayingCostExecutor.lastCastKey(next),
+            )
+        }
+        val effects = listOf(play, next)
         val result = effectRunner.runBuilt(state, effects, loopContext)
         if (result.outcome is Outcome.Paused) return result.toExecutionResult()
         return checkForMore(result.stateWithOutputsHandedOn(), result.events.toList())

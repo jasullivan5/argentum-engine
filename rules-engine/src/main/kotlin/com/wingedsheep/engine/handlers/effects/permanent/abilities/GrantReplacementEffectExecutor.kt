@@ -2,6 +2,7 @@ package com.wingedsheep.engine.handlers.effects.permanent.abilities
 
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.event.GrantedReplacementEffect
+import com.wingedsheep.engine.event.concernsHolderAlone
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.registry.CardRegistry
@@ -33,6 +34,7 @@ import kotlin.reflect.KClass
  */
 class GrantReplacementEffectExecutor(
     private val cardRegistry: CardRegistry,
+    private val amounts: com.wingedsheep.engine.handlers.DynamicAmountEvaluator,
 ) : EffectExecutor<GrantReplacementEffectEffect> {
 
     override val effectType: KClass<GrantReplacementEffectEffect> =
@@ -49,8 +51,7 @@ class GrantReplacementEffectExecutor(
         // controllerId + filter alone, so a source that died in response (a new object, CR 400.7,
         // or a token that ceased to exist) still leaves the rider in force. Only a self-scoped grant
         // is an ability of the object itself and lapses with it.
-        val floatingFromSource = effect.target == EffectTarget.Self &&
-            (effect.replacement as? com.wingedsheep.sdk.scripting.RedirectZoneChange)?.selfOnly != true
+        val floatingFromSource = effect.target == EffectTarget.Self && !effect.replacement.concernsHolderAlone()
         val targetId = context.resolveTarget(effect.target)
             ?: context.sourceId?.takeIf { floatingFromSource }
             ?: return EffectResult.error(state, "No valid target for replacement effect grant")
@@ -70,11 +71,21 @@ class GrantReplacementEffectExecutor(
         // [SpellOnStackComponent.entryReplacementGrants]. Kept off GameState.grantedReplacementEffects,
         // whose entries are dropped when their holder changes zones (CR 400.7).
         val spellOnStack = targetContainer?.get<SpellOnStackComponent>()
-        if (spellOnStack != null && targetId in state.stack && targetId != context.sourceId &&
-            isSelfEntryReplacement(effect.replacement)
+        if (spellOnStack != null && targetId in state.stack && (targetId != context.sourceId ||
+                effect.target == EffectTarget.TriggeringEntity)
         ) {
+            // Snapshot a value produced by this resolution before the pipeline goes out of scope.
+            val grant = when (val entry = effect.replacement) {
+                is com.wingedsheep.sdk.scripting.EntersWithDynamicCounters -> EntersWithCounters(
+                    counterType = entry.counterType,
+                    count = amounts.evaluate(state, entry.count, context),
+                    selfOnly = true,
+                )
+                else -> if (isSelfEntryReplacement(entry)) entry else null
+            }
+            if (grant == null) return EffectResult.success(state)
             val newState = state.updateEntity(targetId) { c ->
-                c.with(spellOnStack.copy(entryReplacementGrants = spellOnStack.entryReplacementGrants + effect.replacement))
+                c.with(spellOnStack.copy(entryReplacementGrants = spellOnStack.entryReplacementGrants + grant))
             }
             return EffectResult.success(newState)
         }
@@ -92,7 +103,7 @@ class GrantReplacementEffectExecutor(
             return EffectResult.error(state, "Target is not on the battlefield")
         }
 
-        val controllerId = if (onBattlefield) {
+        val controllerId = if (onBattlefield && !effect.yours) {
             state.projectedState.getController(targetId)
                 ?: targetContainer?.get<ControllerComponent>()?.playerId ?: context.controllerId
         } else {
@@ -115,6 +126,7 @@ class GrantReplacementEffectExecutor(
             replacement = replacement,
             duration = effect.duration,
             referenceSnapshot = referenceSnapshot,
+            holderRef = state.objectRef(targetId),
         )
 
         val newState = state.copy(
@@ -129,5 +141,6 @@ class GrantReplacementEffectExecutor(
      * play. A non-self one granted while resolving is the floating global rider handled below.
      */
     private fun isSelfEntryReplacement(replacement: com.wingedsheep.sdk.scripting.ReplacementEffect): Boolean =
-        replacement is EntersWithCounters && replacement.selfOnly && !replacement.otherOnly
+        replacement is com.wingedsheep.sdk.scripting.EntersWithDevour ||
+            replacement is EntersWithCounters && replacement.selfOnly && !replacement.otherOnly
 }

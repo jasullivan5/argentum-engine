@@ -9,12 +9,11 @@ import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.OwnerComponent
 import com.wingedsheep.engine.state.components.identity.SelfZoneRedirectComponent
+import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.ReplacementEffect
-import com.wingedsheep.sdk.scripting.ReplacementPriorityGroup
 import java.util.*
-import kotlin.enums.enumEntries
 
 /**
  * Result returned by [ReplacementEffectProcessor.process].
@@ -60,7 +59,7 @@ sealed interface ProcessorResult {
  * including:
  *
  * - CR 614.5: Only applies each effect once per event chain
- * - CR 616.1: Player choice between competing same-group effects
+ * - CR 616.1: Player choice between competing same-group effects, optional ones included
  * - CR 616.1f: Repeated application until no more effects match
  *
  * The processor is domain-agnostic. Each [PendingGameEvent] subtype
@@ -132,52 +131,25 @@ class ReplacementEffectProcessor(
             return ProcessorResult.Pass
         }
 
-        // 3. Separate optional replacements — they need a yes/no prompt before
-        //    entering the standard CR 616.1 pipeline.
-        val (optional, mandatory) = fresh.partition {
-            it.effect.optional
-        }
-        if (optional.isNotEmpty()) {
-            // Present the optional prompt via the event's domain-specific handler.
-            // If the event doesn't support optional prompts, treat as mandatory.
-            //
-            // Known simplification: CR 616.1 puts optional and mandatory effects in one pool and
-            // orders the whole pool by priority group, so a mandatory 616.1a self-replacement
-            // should be applied before an optional 616.1e one. Prompting optionals first is only
-            // observable when both are applicable to the same event, which needs a card that
-            // classifies above ANY — nothing does yet.
+        // 3. Only the highest priority group present competes for this event (CR 616.1a-e).
+        val group = fresh.minOf { it.effect.priorityGroup }
+        val candidates = fresh.filter { it.effect.priorityGroup == group }
+
+        // 4. Nothing but "you may" effects: offer them one at a time, until one is accepted.
+        val optional = candidates.filter { it.effect.optional }
+        if (optional.size == candidates.size) {
             return presentOptionalReplacement(state, event, optional.first(), alreadyApplied, context)
         }
 
-        // 4. If only one mandatory match, apply it directly
-        if (mandatory.size == 1) {
-            return applySingle(state, mandatory[0], event, alreadyApplied, context?.programOrigin)
+        // 5. Several to choose from — a "you may" effect among them is applied by choosing it, and is
+        //    still on offer for the events a mandatory one chosen first leads to: Thought Reflection
+        //    first, then Abundance for each of its two draws. The affected player chooses, unless
+        //    they couldn't tell the orders apart.
+        val first = candidates.first()
+        if (candidates.size > 1 && (optional.isNotEmpty() || !isChoiceUnobservable(candidates, first, event, state))) {
+            return presentChoice(state, event, candidates, alreadyApplied, context)
         }
-
-        // 5. Multiple mandatory matches — group by priority order (CR 616.1a-e)
-        val byGroup = mandatory.groupBy { it.effect.priorityGroup }
-
-        for (group in enumEntries<ReplacementPriorityGroup>()) {
-            val groupEffects = byGroup[group] ?: continue
-            if (groupEffects.isEmpty()) continue
-
-            if (groupEffects.size > 1) {
-                // CR 616.1a–e: when multiple effects share the same priority group, the affected
-                // player chooses which to apply. Skip the prompt when the choice is unobservable.
-                val first = groupEffects.first()
-                if (isChoiceUnobservable(groupEffects, first, event, state)) {
-                    return applySingle(state, first, event, alreadyApplied, context?.programOrigin)
-                }
-                // The order is observable — the player must choose (CR 616.1).
-                return presentChoice(state, event, groupEffects, alreadyApplied, context)
-            }
-
-            // Single effect — auto-apply
-            return applySingle(state, groupEffects.first(), event, alreadyApplied, context?.programOrigin)
-        }
-
-        // Unreachable: mandatory was non-empty, so at least one group matched.
-        error("unreachable: mandatory effects exist but no priority group matched")
+        return applySingle(state, first, event, alreadyApplied, context?.programOrigin)
     }
 
     /**
@@ -249,6 +221,7 @@ class ReplacementEffectProcessor(
             else -> EffectContext(
                 controllerId = if (event is PendingGameEvent.LifeGainPending && gathered.effect is com.wingedsheep.sdk.scripting.ReplaceLifeGainWith)
                     gathered.sourceControllerId else event.affectedPlayerId,
+                effectControllerId = gathered.sourceControllerId,
                 triggeringPlayerId = event.affectedPlayerId,
                 triggeringEntityId = event.referencedEntityId,
                 sourceId = gathered.sourceEntityId(state),
@@ -414,7 +387,7 @@ class ReplacementEffectProcessor(
      * Gather all active replacement effects that match the given event.
      *
      * Scans four sources:
-     * 1. Battlefield permanents with [ReplacementEffectSourceComponent]
+     * 1. Battlefield permanents and emblems with [ReplacementEffectSourceComponent]
      * 2. Floating effects that carry replacement-effect modifications (Words cycle shields and any future floating replacement effects)
      * 3. [state.grantedReplacementEffects] — temporary grants like Malicious Eclipse
      * 4. Entities with [SelfZoneRedirectComponent] — "from anywhere" self-redirects
@@ -428,10 +401,11 @@ class ReplacementEffectProcessor(
         context: EffectContext? = null
     ): List<GatheredReplacement> {
         val results = mutableListOf<GatheredReplacement>()
-        val battlefieldSet = state.getBattlefield().toSet()
+        val battlefieldSet = state.abilitySources().toSet()
+        val holders = state.emblemReplacementHolders.let { if (it.isEmpty()) battlefieldSet else battlefieldSet + it }
 
-        // 1. Battlefield permanents with ReplacementEffectSourceComponent
-        for (entityId in battlefieldSet) {
+        // 1. Battlefield permanents and emblems with ReplacementEffectSourceComponent
+        for (entityId in holders) {
             val container = state.getEntity(entityId) ?: continue
             val replacementSource = state.activeReplacementSource(entityId) ?: continue
             // Projected, not base: control change is a layer-2 effect (see EffectApplicator's
@@ -441,10 +415,7 @@ class ReplacementEffectProcessor(
                 ?: container.get<ControllerComponent>()?.playerId
                 ?: continue
 
-            val text = if (event is PendingGameEvent.LifeGainPending)
-                com.wingedsheep.engine.state.components.identity.TextChanges.of(state, entityId) else null
-            for ((index, printedEffect) in replacementSource.replacementEffects.withIndex()) {
-                val effect = if (text == null) printedEffect else printedEffect.applyTextReplacement(text)
+            for ((index, effect) in replacementSource.replacementEffects.withIndex()) {
                 val evalContext = if (event is PendingGameEvent.LifeGainPending) EffectContext(controllerId = controllerId, sourceId = entityId) else context ?: EffectContext(
                     controllerId = controllerId,
                     sourceId = entityId
@@ -516,7 +487,9 @@ class ReplacementEffectProcessor(
                 ?: container.get<OwnerComponent>()?.playerId
                 ?: continue
 
-            for ((index, effect) in selfRedirect.redirects.withIndex()) {
+            val text = TextChanges.of(state, entityId)
+            for ((index, printed) in selfRedirect.redirects.withIndex()) {
+                val effect = text?.let(printed::applyTextReplacement) ?: printed
                 if (!matchesEvent(effect, event, controllerId, state, context, entityId)) continue
 
                 results.add(
@@ -622,6 +595,7 @@ class ReplacementEffectProcessor(
                 controllerId = if (event is PendingGameEvent.LifeGainPending &&
                     effect is com.wingedsheep.sdk.scripting.ReplaceLifeGainWith)
                     sourceControllerId else event.affectedPlayerId,
+                effectControllerId = sourceControllerId,
                 triggeringPlayerId = event.affectedPlayerId
             )
             return restrictions.all { condition ->

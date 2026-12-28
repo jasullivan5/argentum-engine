@@ -10,7 +10,6 @@ import com.wingedsheep.engine.mechanics.stack.StackResolver
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.CastSpellRecord
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.CastFromTopOfLibraryUsesThisTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.MayCastFromGraveyardUsedThisTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.MayCastFromLinkedExileUsedThisTurnComponent
@@ -21,15 +20,14 @@ import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.player.CardsDiscardedThisTurnComponent
 import com.wingedsheep.engine.state.components.player.SpellsCastThisGameComponent
 import com.wingedsheep.engine.state.components.stack.CastThisWayEntryRiderComponent
-import com.wingedsheep.engine.state.components.stack.EntryKeywordGrant
-import com.wingedsheep.engine.state.components.stack.SpellGrantedKeywordsComponent
 import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.CounterType
-import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.KeywordAbility
+import com.wingedsheep.sdk.scripting.effects.ManaSpellRider
 
 /**
  * The cast permissions that authorized this cast, captured while the card is still in its origin
@@ -44,14 +42,24 @@ internal class CastAuthorization(
     val graveyardCastRiderGrant: com.wingedsheep.sdk.scripting.MayCastFromGraveyard?,
     /** A `MayPlayCardsFromExile(oncePerTurn)` granter (Evelyn, the Covetous; The Holodeck) whose allowance this cast spends. */
     val oncePerTurnPlayGranter: EntityId?,
-    /** The Holodeck: a graveyard cast that went through a static may-play grant, so no graveyard grant pays for it. */
-    val throughStaticPlayGrant: Boolean = false,
+    /** The permission this graveyard cast actually uses, fixed before paying any costs. */
+    val graveyardRoute: CastSourceRoute?,
     /** Glimpse the Cosmos: the exile rider of the card's own `MayCastSelfFromZones` permission this cast went through. */
     val selfZoneExileRider: CastThisWayExile = CastThisWayExile.NONE,
     /** Kaldring, the Rimestaff: the `entersTapped` riders of the may-play permission this cast goes through. */
     val mayPlayEntersTapped: List<com.wingedsheep.sdk.scripting.GameObjectFilter> = emptyList(),
-    /** Thundermane Dragon: the keyword a top-of-library cast permission grants the spell cast this way. */
-    val topLibraryKeywordRider: EntryKeywordGrant? = null,
+    /** Thundermane Dragon, Mikey & Don: the riders of the top-of-library permissions covering this cast. */
+    val topLibraryRiders: List<TopLibraryCastRider> = emptyList(),
+)
+
+/**
+ * A top-of-library cast permission's "if you cast a … spell this way" [rider], with the
+ * [permissionFilter] the spell must match to have been cast through it and the permanent granting it.
+ */
+internal class TopLibraryCastRider(
+    val rider: ManaSpellRider,
+    val permissionFilter: GameObjectFilter,
+    val sourceId: EntityId,
 )
 
 /**
@@ -86,36 +94,25 @@ internal class CastRecords(
 ) {
 
     fun captureAuthorization(state: GameState, action: CastSpell, cardComponent: CardComponent): CastAuthorization {
-        val oncePerTurnPlayGranter = zoneResolver.findOncePerTurnPlayGranter(state, action, cardComponent)
-        // A graveyard cast through a static may-play grant (The Holodeck) takes no graveyard
-        // grant's rider: the player cast it through the other permission.
-        val throughStaticPlayGrant = oncePerTurnPlayGranter != null && action.cardId in state.getGraveyard(action.playerId)
-        return captureAuthorization(state, action, cardComponent, oncePerTurnPlayGranter, throughStaticPlayGrant)
+        val route = zoneResolver.graveyardCastRoute(state, action, cardComponent)
+        return CastAuthorization(
+            linkedExileGranter = zoneResolver.findLinkedExileGranterEntry(state, action.playerId, action.cardId),
+            limitedTopLibraryCastSource = if (action.cardId in state.getLibrary(action.playerId)) {
+                zoneResolver.findLimitedTopLibraryCastSourceToConsume(state, action.playerId, action.cardId)
+            } else null,
+            graveyardRoute = route,
+            graveyardCastRiderGrant = if (route == CastSourceRoute.GRAVEYARD_PERMISSION) {
+                zoneResolver.selectedGraveyardGrant(state, action, cardComponent)
+            } else null,
+            oncePerTurnPlayGranter = zoneResolver.findOncePerTurnPlayGranter(state, action, cardComponent),
+            selfZoneExileRider = if (route == null || route == CastSourceRoute.SELF_ZONE_PERMISSION) {
+                zoneResolver.findMayCastSelfFromZoneAbility(state, action.playerId, action.cardId, action)
+                    ?.exileCastThisWay ?: CastThisWayExile.NONE
+            } else CastThisWayExile.NONE,
+            mayPlayEntersTapped = zoneResolver.castEntersTappedRiders(state, action, cardComponent),
+            topLibraryRiders = zoneResolver.findTopLibraryCastRiders(state, action.playerId, action.cardId),
+        )
     }
-
-    private fun captureAuthorization(
-        state: GameState,
-        action: CastSpell,
-        cardComponent: CardComponent,
-        oncePerTurnPlayGranter: EntityId?,
-        throughStaticPlayGrant: Boolean,
-    ) = CastAuthorization(
-        linkedExileGranter = zoneResolver.findLinkedExileGranterEntry(state, action.playerId, action.cardId),
-        limitedTopLibraryCastSource = if (action.cardId in state.getLibrary(action.playerId)) {
-            zoneResolver.findLimitedTopLibraryCastSourceToConsume(state, action.playerId, action.cardId)
-        } else null,
-        graveyardCastRiderGrant = if (throughStaticPlayGrant) null else zoneResolver.findMayCastFromGraveyardGrant(
-            state, action.playerId, action.cardId, cardComponent, action.graveyardCastRider
-        ),
-        oncePerTurnPlayGranter = oncePerTurnPlayGranter,
-        throughStaticPlayGrant = throughStaticPlayGrant,
-        selfZoneExileRider = zoneResolver.findMayCastSelfFromZoneAbility(state, action.playerId, action.cardId, action)
-            ?.exileCastThisWay ?: CastThisWayExile.NONE,
-        mayPlayEntersTapped = zoneResolver.castEntersTappedRiders(state, action, cardComponent),
-        topLibraryKeywordRider = if (action.cardId in state.getLibrary(action.playerId)) {
-            zoneResolver.findTopLibraryCastKeywordRider(state, action.playerId, action.cardId)
-        } else null,
-    )
 
     /**
      * Reads which alternative cost was paid. The card's "discarded this turn" mark (which Mayhem
@@ -139,9 +136,14 @@ internal class CastRecords(
                 WarpGrants.effectiveWarp(state, action.cardId, cardDef!!, action.playerId, cardRegistry, predicateEvaluator) != null,
             // Dash (CR 702.109): printed-only for now — no granted-dash resolver exists yet.
             wasDashed = hasKeyword(AlternativeCostType.DASH) { it is KeywordAbility.Dash },
-            // Blitz (CR 702.152a): printed only — the graveyard route is a cast permission, not a grant.
-            wasBlitzed = hasKeyword(AlternativeCostType.BLITZ) { it is KeywordAbility.Blitz },
-            wasEvoked = hasKeyword(AlternativeCostType.EVOKE) { it is KeywordAbility.Evoke },
+            wasBlitzed = paidWith(AlternativeCostType.BLITZ) &&
+                (action.alternativeCostType == AlternativeCostType.BLITZ ||
+                    com.wingedsheep.engine.mechanics.mana.GrantedKeywordResolver(cardRegistry).blitz(
+                        state, action.playerId, cardDef!!, action.cardId
+                    ) != null),
+            wasEvoked = hasKeyword(AlternativeCostType.EVOKE) { it is KeywordAbility.Evoke } ||
+                (paidWith(AlternativeCostType.GRANTED) &&
+                    costCalculator.chosenAlternativeCastingCost(state, action, cardDef!!)?.asEvokeFromHand == true),
             wasImpending = hasKeyword(AlternativeCostType.IMPENDING) { it is KeywordAbility.Impending },
             // Cleave (CR 702.148): the spell resolves with its brackets-removed effect/target
             // variant instead of its printed one.
@@ -176,6 +178,7 @@ internal class CastRecords(
         )
 
         val record = CastSpellRecord(
+            turnIndex = stormCount.takeIf { it > 0 },
             // A transformed cast is on the stack back face up, so "a Spirit spell was cast" and
             // colour/type history read the back face (CR 712.8c / 712.8f). Mana value splits by
             // route: a disturb cast keeps the front face's (CR 712.8c), which is what
@@ -200,6 +203,7 @@ internal class CastRecords(
                 ?.mapNotNullTo(linkedSetOf()) { name -> com.wingedsheep.sdk.core.Color.entries.firstOrNull { it.name == name } }
                 ?: transformedFace?.colors ?: cardComponent.colors,
             isFaceDown = action.castFaceDown,
+            manaCost = if (action.castFaceDown) null else transformedFace?.manaCost ?: cardComponent.manaCost,
             spentManaSubtypes = payment.spentManaProvenance.spentSubtypes,
             // The cast card moves to the stack keeping its entity id, so this matches the resolving
             // spell's EffectContext.sourceId (used by SpellsCastThisTurn excludeSelf).
@@ -260,9 +264,9 @@ internal class CastRecords(
         action: CastSpell,
         cardComponent: CardComponent,
         authorization: CastAuthorization,
-        isForageCast: Boolean,
     ): GameState {
         var newState = state
+        val isForageCast = authorization.graveyardRoute == CastSourceRoute.FORAGE_FROM_GRAVEYARD
         val grant = authorization.graveyardCastRiderGrant
         val riderCounter: CounterType? = when {
             grant?.hasEntryRider == true -> grant.entersWithCounter
@@ -275,28 +279,30 @@ internal class CastRecords(
         val riderAbility = grant?.grantedAbilityOnEntry
         // Kaldring, the Rimestaff's "if you do, it enters tapped": a may-play permission's rider,
         // when the cast had to go through it rather than a rider-free graveyard or exile grant.
-        val riderTapped = authorization.mayPlayEntersTapped.takeIf {
+        val riderTapped = if (grant?.entersTapped == true) {
+            listOf(com.wingedsheep.sdk.scripting.GameObjectFilter.Any)
+        } else authorization.mayPlayEntersTapped.takeIf {
             grant == null && authorization.linkedExileGranter == null && !isForageCast
         } ?: emptyList()
-        if (riderCounter != null || riderSubtype != null || riderAbility != null || riderTapped.isNotEmpty()) {
+        if (riderCounter != null || riderSubtype != null || riderAbility != null || grant?.exileOnLeave == true || riderTapped.isNotEmpty()) {
             newState = newState.updateEntity(action.cardId) { c ->
                 c.with(CastThisWayEntryRiderComponent(
                     entersWithCounter = riderCounter, addedSubtype = riderSubtype, grantedAbility = riderAbility,
+                    exileOnLeave = grant?.exileOnLeave == true,
                     entersTapped = riderTapped,
                 ))
             }
         }
-        authorization.topLibraryKeywordRider?.let { rider ->
-            newState = newState.updateEntity(action.cardId) { c ->
-                val onStack = c.get<SpellOnStackComponent>() ?: return@updateEntity c
-                val granted = c.get<SpellGrantedKeywordsComponent>()?.keywords ?: emptySet()
-                c.with(SpellGrantedKeywordsComponent(granted + rider.keyword))
-                    .with(onStack.copy(entryKeywordGrants = onStack.entryKeywordGrants + rider))
-            }
-        }
         val exileRider = grant?.exileCastThisWay?.takeIf { it != CastThisWayExile.NONE }
             ?: authorization.selfZoneExileRider
-        if (exileRider != CastThisWayExile.NONE && cardComponent.typeLine.let { it.isInstant || it.isSorcery }) {
+        // Treating another graveyard as yours for casting does not change the spell's owner
+        // or its destination on leaving the stack (CR 609.4, 400.3). "Your" names the caster.
+        val replacesDestination = when (exileRider) {
+            CastThisWayExile.NONE -> false
+            CastThisWayExile.INSTEAD_OF_GRAVEYARD -> (cardComponent.ownerId ?: action.playerId) == action.playerId
+            CastThisWayExile.INSTEAD_OF_ANY_GRAVEYARD, CastThisWayExile.ON_ANY_STACK_EXIT -> true
+        }
+        if (replacesDestination && cardComponent.typeLine.let { it.isInstant || it.isSorcery }) {
             newState = newState.updateEntity(action.cardId) { c ->
                 c.with(AfterResolveDestinationComponent(
                     onlyIfResolved = false,
@@ -312,7 +318,7 @@ internal class CastRecords(
      * is resolved against [originState] (the state before the cast), since the card has already left
      * the zone the permission was found through.
      *
-     * - Muldrotha: one permanent type per turn, recorded when [castingFromGraveyardViaMuldrotha].
+     * - Muldrotha: only the chosen permanent type, when using a per-type permission.
      * - A once-per-turn linked-exile permission (Maralen, Fae Ascendant) marks its granter, and so
  *   does a once-per-turn filter-defined play grant (Evelyn, the Covetous; The Holodeck).
      * - A limited top-of-library permission belongs to its granting permanent, not to the player: the
@@ -331,17 +337,22 @@ internal class CastRecords(
         cardDef: CardDefinition?,
         cardComponent: CardComponent,
         authorization: CastAuthorization,
-        castingFromGraveyardViaMuldrotha: Boolean,
     ): GameState {
         var newState = state
-        if (castingFromGraveyardViaMuldrotha) {
-            val typeName = zoneResolver.choosePermanentTypeForGraveyardPermission(newState, action.playerId, cardComponent)
+        if (authorization.graveyardRoute == CastSourceRoute.PERMANENT_FROM_GRAVEYARD) {
+            val typeName = action.graveyardCastRider?.permanentType?.name
+                ?: zoneResolver.choosePermanentTypeForGraveyardPermission(originState, action.playerId, cardComponent)
             if (typeName != null) {
                 newState = zoneResolver.recordGraveyardPlayPermissionUsage(newState, action.playerId, typeName)
             }
         }
 
         val linkedExileGranter = authorization.linkedExileGranter
+        if (linkedExileGranter != null) {
+            newState = com.wingedsheep.engine.handlers.effects.linkedexile.LinkedExilePlayUtils.afterPlay(
+                newState, linkedExileGranter.granterId, action.playerId, linkedExileGranter.ability, action.cardId
+            )
+        }
         if (linkedExileGranter?.ability?.oncePerTurn == true) {
             newState = newState.updateEntity(linkedExileGranter.granterId) { c -> c.with(MayCastFromLinkedExileUsedThisTurnComponent) }
         }
@@ -352,18 +363,24 @@ internal class CastRecords(
         authorization.limitedTopLibraryCastSource?.let { source ->
             newState = newState.updateEntity(source) { c ->
                 val tracker = c.get<CastFromTopOfLibraryUsesThisTurnComponent>()
-                c.with(CastFromTopOfLibraryUsesThisTurnComponent(uses = (tracker?.uses ?: 0) + 1))
+                c.with(CastFromTopOfLibraryUsesThisTurnComponent(uses = (tracker?.uses ?: 0) + 1, lastPlayed = action.cardId))
             }
         }
 
         val castFromZone = castCostTotaller.castSourceZone(originState, action.cardId)
+        if (action.useAlternativeCost && action.altAllows(AlternativeCostType.GRANTED) && cardDef != null) {
+            val grant = costCalculator.chosenAlternativeCastingCost(originState, action, cardDef)
+            grant?.takeIf { it.oncePerTurn }?.sourceId?.let { source ->
+                newState = newState.updateEntity(source) { it.with(MayCastWithoutPayingCostUsedThisTurnComponent) }
+            }
+        }
         if (action.useWithoutPayingManaCost) {
             costCalculator.oncePerTurnFreeCastSourceToConsume(newState, action.playerId, cardDef, castFromZone)?.let { source ->
                 newState = newState.updateEntity(source) { c -> c.with(MayCastWithoutPayingCostUsedThisTurnComponent) }
             }
         }
 
-        if (castFromZone == Zone.GRAVEYARD && !authorization.throughStaticPlayGrant) {
+        if (authorization.graveyardRoute == CastSourceRoute.GRAVEYARD_PERMISSION) {
             when (val spent = zoneResolver.graveyardCastAllowanceToSpend(
                 originState, action.playerId, action.cardId, authorization.graveyardCastRiderGrant
             )) {
@@ -381,9 +398,4 @@ internal class CastRecords(
         }
         return newState
     }
-
-    /** Casting from a graveyard through Muldrotha's MayPlayPermanentsFromGraveyard. */
-    fun isCastViaMuldrotha(state: GameState, action: CastSpell, cardComponent: CardComponent): Boolean =
-        action.cardId in state.getZone(ZoneKey(action.playerId, Zone.GRAVEYARD)) &&
-            zoneResolver.hasMayPlayPermanentFromGraveyardPermission(state, action.playerId, action.cardId, cardComponent)
 }

@@ -326,10 +326,11 @@ sealed interface CardValidationError {
 
     /**
      * A `TargetChooser` target requirement in a context that doesn't route the selection to the
-     * named player. `Opponent` is honored by the activated- and triggered-ability announcement
-     * paths (both pin the deciding opponent before raising the decision), and so is `Random` (both
-     * draw the target); `TriggeringPlayer` and `ControllerOfTriggeringEntity` by triggered ones only. Anywhere else (a spell, a kicker
-     * target, a saga chapter) the controller would silently pick the target instead. Fail at card
+     * named player. `Opponent` and `ControllingOpponent` are honored on activated and triggered
+     * abilities and on a non-modal spell's printed targets (each pins the deciding opponent before
+     * raising the decision), `Random` on abilities only (the engine draws the target),
+     * `TriggeringPlayer` and `ControllerOfTriggeringEntity` on triggered ones only. Anywhere else (a
+     * mode, a kicker target, a saga chapter) the controller would silently pick the target instead. Fail at card
      * load rather than mis-resolve.
      */
     data class UnsupportedOpponentChooser(
@@ -350,10 +351,19 @@ sealed interface CardValidationError {
     /**
      * An `EntityMatches` condition naming an entity role the `ConditionEvaluator` doesn't
      * dispatch (anything outside Self / EnchantedPermanent / EnchantedCreature / EquippedCreature /
-     * ContextTarget / TriggeringEntity). The evaluator answers `false` for such a role, so the
+     * ContextTarget / TriggeringEntity / SacrificedAsCost / …). The evaluator answers `false` for such a role, so the
      * condition would be a silent constant — fail at card load instead.
      */
     data class UnsupportedEntityMatchesRole(
+        override val cardName: String,
+        override val message: String
+    ) : CardValidationError
+
+    /**
+     * An `EntityMatches` over a sacrificed permanent (`SacrificedAsCost`) whose filter uses a predicate
+     * the record kept of that permanent can't answer. The evaluator would read it as "no".
+     */
+    data class UnansweredByLastKnownInformation(
         override val cardName: String,
         override val message: String
     ) : CardValidationError
@@ -370,10 +380,36 @@ sealed interface CardValidationError {
     ) : CardValidationError
 
     /**
+     * A trigger about the enchanted/equipped permanent whose effect names that permanent as the
+     * attachment's *current* host. The Aura or Equipment can move before the trigger resolves, and
+     * the effect then lands on a permanent the trigger never saw.
+     */
+    data class AttachedTriggerRereadsHost(
+        override val cardName: String,
+        override val message: String
+    ) : CardValidationError
+
+    /**
      * A face that lists `Keyword.PROWESS` without the noncreature-cast trigger that makes it do
      * anything — the keyword alone is display-only; the `prowess()` builder adds both.
      */
     data class ProwessWithoutTrigger(
+        override val cardName: String,
+        override val message: String
+    ) : CardValidationError
+
+    /**
+     * A `GrantActivatedAbility` or `GrantTriggeredAbility` that is a direct part of a
+     * `CompositeStaticAbility`. No reader looks for one there, so the ability is never offered or
+     * never triggers.
+     */
+    data class UnreadAbilityGrantInComposite(
+        override val cardName: String,
+        override val message: String
+    ) : CardValidationError
+
+    /** A face that lists `Keyword.CASCADE` without the "when you cast this spell" trigger that cascades. */
+    data class CascadeWithoutTrigger(
         override val cardName: String,
         override val message: String
     ) : CardValidationError

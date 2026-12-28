@@ -50,13 +50,20 @@ internal class SpellRedirectChoice(
         val targets = state.getEntity(redirect.spellEntityId)?.get<TargetsComponent>()?.targets ?: return null
         val polarities = targetPolarities(state, redirect.spellEntityId, targets.size) ?: return null
         return if (redirect.fixedNewTarget == null) {
-            // A chosen new target exists only for an object with exactly one target.
-            val polarity = polarities.singleOrNull()?.takeIf { it.isOneSided() } ?: return null
+            // One target, or several that all move to the same new object (Torchling on a spell
+            // that names it three times): read when every slot agrees on the side.
+            val polarity = polarities.distinct().singleOrNull()?.takeIf { it.isOneSided() } ?: return null
             listOf(newTarget(state, decision.options, playerId, polarity))
         } else {
             targetToChange(state, decision.options, playerId, polarities, targets.map { it.entityId() })
                 ?.let { listOf(it) }
         }
+    }
+
+    /** What the object on the stack at [stackId] does to its target number [slot]; null when unread. */
+    fun polarityOf(state: GameState, stackId: EntityId, slot: Int): TargetPolarity? {
+        val count = state.getEntity(stackId)?.get<TargetsComponent>()?.targets?.size ?: return null
+        return targetPolarities(state, stackId, count)?.getOrNull(slot)
     }
 
     /**

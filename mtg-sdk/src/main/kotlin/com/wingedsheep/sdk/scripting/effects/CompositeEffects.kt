@@ -1,8 +1,10 @@
 package com.wingedsheep.sdk.scripting.effects
 
+import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Step
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.scripting.GiftKind
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.AdditionalCost
 import com.wingedsheep.sdk.scripting.TriggerSpec
@@ -13,7 +15,9 @@ import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -60,10 +64,10 @@ data class CompositeEffect(
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
-        var changed = false
-        val newEffects = effects.map { val n = it.applyTextReplacement(replacer); if (n !== it) changed = true; n }
-        val newAmounts = descriptionAmounts.map { val n = it.applyTextReplacement(replacer); if (n !== it) changed = true; n }
-        return if (changed) copy(effects = newEffects, descriptionAmounts = newAmounts) else this
+        val newEffects = effects.applyTextReplacement(replacer)
+        val newAmounts = descriptionAmounts.applyTextReplacement(replacer)
+        return if (newEffects === effects && newAmounts === descriptionAmounts) this
+        else copy(effects = newEffects, descriptionAmounts = newAmounts)
     }
 }
 
@@ -96,8 +100,19 @@ data class Mode(
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.ALWAYS)
     val description: String = effect.description,
     val additionalManaCost: String? = null,
-    val additionalCosts: List<AdditionalCost>? = null
-) {
+    val additionalCosts: List<AdditionalCost>? = null,
+    /** Choosing this branch commits the caster to choosing a gift recipient before payment. */
+    val giftKind: GiftKind? = null
+) : TextReplaceable<Mode> {
+    override fun applyTextReplacement(replacer: TextReplacer): Mode {
+        val newEffect = effect.applyTextReplacement(replacer)
+        val newTargets = targetRequirements.applyTextReplacement(replacer)
+        val newAdditionalCosts = additionalCosts?.applyTextReplacement(replacer)
+        return if (newEffect === effect && newTargets === targetRequirements &&
+            newAdditionalCosts === additionalCosts) this
+        else copy(effect = newEffect, targetRequirements = newTargets, additionalCosts = newAdditionalCosts)
+    }
+
     companion object {
         /**
          * Create a mode with no targeting.
@@ -272,16 +287,23 @@ data class ModalEffect(
      * *triggered* ability announces its modes (`TriggerProcessor`), like [mayChooseNone]; every
      * printed card with this wording is a triggered ability. Use [chooseOneAtRandom].
      */
-    val chooseAtRandom: Boolean = false
+    val chooseAtRandom: Boolean = false,
+    /** For "An opponent chooses one", the caster picks that opponent before announcing targets. */
+    val modeChooser: Player = Player.You,
 ) : Effect {
     init {
+        require(modeChooser == Player.You || (modeChooser == Player.ChosenOpponent && !chooseAtRandom))
         require(!chooseAtRandom || (chooseCount == 1 && minChooseCount == 1 && dynamicChooseCount == null)) {
             "chooseAtRandom draws exactly one mode: chooseCount and minChooseCount must be 1, with no dynamicChooseCount"
         }
     }
 
     override val description: String = buildString {
-        append(if (mayChooseNone) "You may choose " else "Choose ")
+        append(when {
+            modeChooser == Player.ChosenOpponent -> "An opponent chooses "
+            mayChooseNone -> "You may choose "
+            else -> "Choose "
+        })
         when {
             chooseAtRandom -> append("one at random")
             excludeModesChosenThisTurn -> append("one that hasn't been chosen this turn")
@@ -323,17 +345,16 @@ data class ModalEffect(
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
-        var anyChanged = false
-        val newModes = modes.map { mode ->
-            val newEffect = mode.effect.applyTextReplacement(replacer)
-            var modeChanged = newEffect !== mode.effect
-            val newTargetReqs = mode.targetRequirements.map { tr ->
-                val n = tr.applyTextReplacement(replacer); if (n !== tr) modeChanged = true; n
-            }
-            if (modeChanged) anyChanged = true
-            if (modeChanged) mode.copy(effect = newEffect, targetRequirements = newTargetReqs) else mode
-        }
-        return if (anyChanged) copy(modes = newModes) else this
+        val newModes = modes.applyTextReplacement(replacer)
+        val newDynamicChooseCount = dynamicChooseCount?.applyTextReplacement(replacer)
+        val newDynamicMinChooseCount = dynamicMinChooseCount?.applyTextReplacement(replacer)
+        val newAdditionalCostPerExtraMode = additionalCostPerExtraMode?.applyTextReplacement(replacer)
+        return if (newModes === modes && newDynamicChooseCount === dynamicChooseCount &&
+            newDynamicMinChooseCount === dynamicMinChooseCount &&
+            newAdditionalCostPerExtraMode === additionalCostPerExtraMode) this
+        else copy(modes = newModes, dynamicChooseCount = newDynamicChooseCount,
+            dynamicMinChooseCount = newDynamicMinChooseCount,
+            additionalCostPerExtraMode = newAdditionalCostPerExtraMode)
     }
 
     companion object {
@@ -605,6 +626,16 @@ sealed interface SuccessCriterion {
     @SerialName("SuccessCriterion.Transformed")
     @Serializable
     data object Transformed : SuccessCriterion
+
+    /** Check the action's emitted events, including events accumulated across resolution prompts. */
+    @SerialName("SuccessCriterion.Performed")
+    @Serializable
+    data class Performed(val action: Action) : SuccessCriterion
+
+    @Serializable
+    enum class Action {
+        DREW_CARD, COUNTERED_ABILITY, FOUGHT, DESTROYED, EXILED, RETURNED_TO_HAND, MOVED_TO_LIBRARY
+    }
 }
 
 /**
@@ -704,9 +735,29 @@ data class ReflexiveTriggerEffect(
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newAction = action.applyTextReplacement(replacer)
         val newReflexiveEffect = reflexiveEffect.applyTextReplacement(replacer)
-        return if (newAction !== action || newReflexiveEffect !== reflexiveEffect)
-            copy(action = newAction, reflexiveEffect = newReflexiveEffect) else this
+        val newReflexiveTargetRequirements = reflexiveTargetRequirements.applyTextReplacement(replacer)
+        return if (newAction !== action || newReflexiveEffect !== reflexiveEffect ||
+            newReflexiveTargetRequirements !== reflexiveTargetRequirements)
+            copy(action = newAction, reflexiveEffect = newReflexiveEffect,
+                reflexiveTargetRequirements = newReflexiveTargetRequirements) else this
     }
+}
+
+/**
+ * Announce that the cost of the source permanent's [keyword] was paid — "when this creature's echo
+ * cost is paid" (Shah of Naar Isle). Emits `KeywordCostPaidEvent`, the event
+ * [com.wingedsheep.sdk.scripting.EventPattern.KeywordCostPaidEvent] watches; changes nothing else.
+ *
+ * Composed by the engine as the paid tail of a [PayOrSufferEffect] whose [PayOrSufferEffect.keyword]
+ * is set (the [com.wingedsheep.sdk.dsl.echo] builder's upkeep payment), and by the
+ * [com.wingedsheep.sdk.dsl.cumulativeUpkeep] builders as the paid branch of theirs. Card authors should not use
+ * it directly.
+ */
+@SerialName("EmitKeywordCostPaidEvent")
+@Serializable
+data class EmitKeywordCostPaidEventEffect(val keyword: Keyword) : Effect {
+    // Intentionally blank: this is an internal keyword-ability tail with no player-facing text.
+    override val description: String = ""
 }
 
 /**
@@ -720,6 +771,14 @@ data class ReflexiveTriggerEffect(
  *
  * @property cost The cost that can be paid to avoid the consequence
  * @property suffer The consequence if the cost is not paid
+ * @property onPaid What happens once the cost *is* paid, in the same resolution, under the ability's
+ *   controller. Null (the default) when paying only avoids [suffer]. For "you may [cost]. If you
+ *   do, …", with nothing suffered, use `Effects.MayPay`.
+ * @property keyword The keyword whose cost this is — Echo's upkeep payment ([com.wingedsheep.sdk.dsl.echo]).
+ *   Null (the default) for a plain "unless". A keyword cost is identifiable to the rest of the game:
+ *   paying it announces `KeywordCostPaidEvent` ("when this creature's echo cost is paid", Shah of
+ *   Naar Isle), and a [com.wingedsheep.sdk.scripting.FreeKeywordCosts] grant the payer controls
+ *   offers {0} beside it (Thick-Skinned Goblin).
  * @property player Who must make the choice (defaults to controller)
  * @property consequenceDescription The prompt's words for what happens if the cost isn't paid
  */
@@ -745,15 +804,21 @@ data class PayOrSufferEffect(
      * Write this out whenever [player] is not the controller, and whenever the generated text would
      * name a placeholder the player can't resolve.
      */
-    val consequenceDescription: String? = null
+    val consequenceDescription: String? = null,
+    val onPaid: Effect? = null,
+    val keyword: Keyword? = null
 ) : Effect {
-    override val description: String = "${suffer.description} unless you ${cost.description}"
+    override val description: String = buildString {
+        append("${suffer.description} unless you ${cost.description}")
+        onPaid?.description?.takeIf { it.isNotBlank() }?.let { append(". If you do, $it") }
+    }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newCost = cost.applyTextReplacement(replacer)
         val newSuffer = suffer.applyTextReplacement(replacer)
-        return if (newCost !== cost || newSuffer !== suffer)
-            copy(cost = newCost, suffer = newSuffer) else this
+        val newIfPaid = onPaid?.applyTextReplacement(replacer)
+        return if (newCost !== cost || newSuffer !== suffer || newIfPaid !== onPaid)
+            copy(cost = newCost, suffer = newSuffer, onPaid = newIfPaid) else this
     }
 }
 
@@ -978,11 +1043,22 @@ data class CreateDelayedTriggerEffect(
      * any time the payer has priority while the trigger is still waiting, and removes it. Null
      * (the default): nobody can stop it. See [DelayedTriggerStopCost].
      */
-    val stopCost: DelayedTriggerStopCost? = null
+    val stopCost: DelayedTriggerStopCost? = null,
+    /**
+     * For step-based delayed triggers: the intervening "if" clause (CR 603.4) — "at the beginning of
+     * the next end step, *if you haven't cast it*, …" (Planeswalker's Mischief). Checked when the step
+     * arrives, where a false clause uses the trigger up without putting it on the stack, and again as
+     * it resolves. Both checks see [carryCollections] reduced to the objects still in the zone they
+     * were captured in, so `Conditions.CollectionContainsMatch(carried)` asks whether any remain.
+     */
+    val interveningIf: Condition? = null
 ) : Effect {
     init {
         require(stepScope != DelayedTriggerStepScope.ANY_MAIN_PHASE || step?.isMainPhase == true) {
             "DelayedTriggerStepScope.ANY_MAIN_PHASE needs a main-phase step, got $step"
+        }
+        require(interveningIf == null || (step != null && trigger == null)) {
+            "interveningIf is only checked for a step-based delayed trigger"
         }
     }
 
@@ -995,7 +1071,14 @@ data class CreateDelayedTriggerEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newEffect = effect.applyTextReplacement(replacer)
-        return if (newEffect !== effect) copy(effect = newEffect) else this
+        val newTrigger = trigger?.applyTextReplacement(replacer)
+        val newTargetRequirement = targetRequirement?.applyTextReplacement(replacer)
+        val newAdditionalTargetRequirements = additionalTargetRequirements.applyTextReplacement(replacer)
+        val newIf = interveningIf?.applyTextReplacement(replacer)
+        return if (newEffect !== effect || newTrigger !== trigger || newTargetRequirement !== targetRequirement ||
+            newAdditionalTargetRequirements !== additionalTargetRequirements || newIf !== interveningIf)
+            copy(effect = newEffect, trigger = newTrigger, targetRequirement = newTargetRequirement,
+                additionalTargetRequirements = newAdditionalTargetRequirements, interveningIf = newIf) else this
     }
 }
 
@@ -1021,6 +1104,11 @@ data class DelayedTriggerStopCost(
  */
 @Serializable
 sealed interface DelayedTriggerExpiry {
+    /** Expires the first time the creating permanent untaps or leaves, even if tapped again. */
+    @SerialName("DelayedTriggerExpiry.WhileSourceTapped")
+    @Serializable
+    data object WhileSourceTapped : DelayedTriggerExpiry
+
     /** Remove the delayed trigger at the end of the current turn. */
     @SerialName("DelayedTriggerExpiry.EndOfTurn")
     @Serializable
@@ -1138,14 +1226,27 @@ data class AnyPlayerMayPayEffect(
     val eligiblePlayers: Player = Player.Each,
     val prompt: String? = null,
     val storePayerAs: String? = null,
+    /** Read this spell's own mana cost, with its announced X, in place of a fixed cost. */
+    val manaCostOfSpell: EffectTarget? = null,
+    /** A player excluded from the offer, e.g. the player whose cast triggered the ability. */
+    val except: Player? = null,
+    /**
+     * What happens if nobody pays, in the words of the player asked for mana ("Pay {2} or …"). Null
+     * uses [consequenceIfNonePaid]'s own text, which speaks from the controller's side.
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val consequenceDescription: String? = null,
 ) : Effect {
     init {
-        require(cost != null || prompt != null) { "A free-choice AnyPlayerMayPay (null cost) needs a prompt" }
+        require(manaCostOfSpell == null || cost == null)
+        require(cost != null || manaCostOfSpell != null || prompt != null) { "A free-choice AnyPlayerMayPay (null cost) needs a prompt" }
     }
 
     override val description: String = buildString {
-        val who = if (eligiblePlayers == Player.EachOpponent) "opponent" else "player"
-        val offer = cost?.description ?: "accept"
+        val who = (if (except != null) "other " else "") +
+            if (eligiblePlayers == Player.EachOpponent) "opponent" else "player"
+        val offer = if (manaCostOfSpell != null) "pay that spell's mana cost" else cost?.description ?: "accept"
         when {
             consequenceIfNonePaid != null && consequence == null ->
                 append("${consequenceIfNonePaid.description} unless any $who ${if (cost == null) "accepts" else offer}")
@@ -1173,24 +1274,32 @@ data class AnyPlayerMayPayEffect(
  * Flip a coin. Execute one effect if you win, another if you lose.
  * "Flip a coin. If you win the flip, [wonEffect]. If you lose the flip, [lostEffect]."
  *
- * Used for cards like Skittish Valesk, Goblin Bomb, Mana Clash, etc.
+ * Used for cards like Skittish Valesk, Goblin Bomb, etc.
  *
  * @property wonEffect The effect that happens if the player wins the flip (null = nothing)
  * @property lostEffect The effect that happens if the player loses the flip (null = nothing)
+ * @property hasWinner False when the text cares only about heads or tails ("if the coin comes up
+ *   heads"): nobody wins or loses such a flip (CR 705.2), [wonEffect] is the heads branch and
+ *   [lostEffect] the tails branch.
  */
 @SerialName("FlipCoin")
 @Serializable
 data class FlipCoinEffect(
     val wonEffect: Effect? = null,
-    val lostEffect: Effect? = null
+    val lostEffect: Effect? = null,
+    /** Who flips, and so wins or loses. In a loop over players "you" is [Player.ControllerOfSource]. */
+    val flipper: EffectTarget = EffectTarget.Controller,
+    val hasWinner: Boolean = true
 ) : Effect {
     override val description: String = buildString {
         append("Flip a coin.")
         if (wonEffect != null) {
-            append(" If you win the flip, ${wonEffect.description.replaceFirstChar { it.lowercase() }}.")
+            append(if (hasWinner) " If you win the flip, " else " If the coin comes up heads, ")
+            append("${wonEffect.description.replaceFirstChar { it.lowercase() }}.")
         }
         if (lostEffect != null) {
-            append(" If you lose the flip, ${lostEffect.description.replaceFirstChar { it.lowercase() }}.")
+            append(if (hasWinner) " If you lose the flip, " else " If the coin comes up tails, ")
+            append("${lostEffect.description.replaceFirstChar { it.lowercase() }}.")
         }
     }
 
@@ -1206,7 +1315,8 @@ data class FlipCoinEffect(
  * Flip two coins. Execute different effects based on the combined outcome.
  * "Flip two coins. If both are heads, [bothHeadsEffect]. If both are tails, [bothTailsEffect]."
  *
- * Used for cards like Two-Headed Giant where two coins determine the outcome.
+ * Used for cards like Two-Headed Giant where two coins determine the outcome. Only the sides
+ * matter, so nobody wins or loses these flips (CR 705.2).
  *
  * @property bothHeadsEffect Effect if both coins are heads (null = nothing)
  * @property bothTailsEffect Effect if both coins are tails (null = nothing)
@@ -1245,7 +1355,7 @@ data class FlipTwoCoinsEffect(
  *
  * The general "flip N coins and count the heads" primitive (CR 705). Unlike [FlipCoinEffect]
  * (one coin, branch on win/lose) and [FlipTwoCoinsEffect] (two coins, branch on the combined
- * outcome), this neither branches nor wins/loses — it just tallies heads — so it composes with
+ * outcome), this neither branches nor has a winner (CR 705.2) — it just tallies heads — so it composes with
  * any count-consuming effect. Each flip emits its own coin-flip event.
  *
  * Used by Ral Zarek, Guest Lecturer's ultimate ("Flip five coins. Target opponent skips their
@@ -1259,9 +1369,21 @@ data class FlipTwoCoinsEffect(
 @Serializable
 data class FlipCoinsEffect(
     val count: Int,
-    val storeHeadsAs: String = "heads"
+    val storeHeadsAs: String = "heads",
+    /** True when the player wins or loses each flip, rather than counting sides. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val hasWinner: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val dynamicCount: DynamicAmount? = null,
 ) : Effect {
-    override val description: String = "Flip $count coins"
+    override val description: String = "Flip ${dynamicCount?.description ?: count} coins"
+
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val rewritten = dynamicCount?.applyTextReplacement(replacer)
+        return if (rewritten === dynamicCount) this else copy(dynamicCount = rewritten)
+    }
 }
 
 /**
@@ -1298,11 +1420,21 @@ data class FlipCoinsEffect(
 @Serializable
 data class FlipCoinsUntilLossEffect(
     val storeWinsAs: String = "wins",
-    val mayStop: Boolean = true
+    val mayStop: Boolean = true,
+    /** Limit evaluated before the first flip. Zero publishes no wins without flipping. */
+    val maxFlips: DynamicAmount? = null
 ) : Effect {
-    override val description: String =
-        if (mayStop) "Flip a coin until you lose a flip or choose to stop flipping"
-        else "Flip a coin until you lose a flip"
+    override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val limit = maxFlips?.applyTextReplacement(replacer)
+        return if (limit !== maxFlips) copy(maxFlips = limit) else this
+    }
+
+    override val description: String = buildString {
+        append("Flip a coin ")
+        if (maxFlips != null) append("${maxFlips.description} times or ")
+        append("until you lose a flip")
+        if (mayStop) append(" or choose to stop flipping")
+    }
 }
 
 // =============================================================================
@@ -1325,8 +1457,8 @@ data class BudgetMode(
     val cost: Int,
     val effect: Effect,
     val description: String = effect.description
-) {
-    fun applyTextReplacement(replacer: TextReplacer): BudgetMode {
+) : TextReplaceable<BudgetMode> {
+    override fun applyTextReplacement(replacer: TextReplacer): BudgetMode {
         val newEffect = effect.applyTextReplacement(replacer)
         return if (newEffect !== effect) copy(effect = newEffect) else this
     }
@@ -1369,13 +1501,8 @@ data class BudgetModalEffect(
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
-        var anyChanged = false
-        val newModes = modes.map { mode ->
-            val newMode = mode.applyTextReplacement(replacer)
-            if (newMode !== mode) anyChanged = true
-            newMode
-        }
-        return if (anyChanged) copy(modes = newModes) else this
+        val newModes = modes.applyTextReplacement(replacer)
+        return if (newModes === modes) this else copy(modes = newModes)
     }
 }
 
@@ -1391,7 +1518,7 @@ data class BudgetModalEffect(
  * - [WhileCondition]: Synchronous — checks a game-state [Condition].
  */
 @Serializable
-sealed interface RepeatCondition {
+sealed interface RepeatCondition : TextReplaceable<RepeatCondition> {
 
     /**
      * A player decides each iteration whether to repeat.
@@ -1413,7 +1540,12 @@ sealed interface RepeatCondition {
         val yesText: String = "Repeat",
         val noText: String = "Stop",
         val onlyIf: Condition? = null
-    ) : RepeatCondition
+    ) : RepeatCondition {
+        override fun applyTextReplacement(replacer: TextReplacer): RepeatCondition {
+            val newOnlyIf = onlyIf?.applyTextReplacement(replacer)
+            return if (newOnlyIf !== onlyIf) copy(onlyIf = newOnlyIf) else this
+        }
+    }
 
     /**
      * Repeat while a game-state condition is true (checked after each body execution).
@@ -1424,7 +1556,12 @@ sealed interface RepeatCondition {
     @Serializable
     data class WhileCondition(
         val condition: Condition
-    ) : RepeatCondition
+    ) : RepeatCondition {
+        override fun applyTextReplacement(replacer: TextReplacer): RepeatCondition {
+            val newCondition = condition.applyTextReplacement(replacer)
+            return if (newCondition !== condition) copy(condition = newCondition) else this
+        }
+    }
 }
 
 /**
@@ -1452,14 +1589,17 @@ sealed interface RepeatCondition {
  * Each iteration's body starts from the pristine pre-loop context, so nothing a pass stores
  * survives into the next pass — except through [collectCollections], the loop's twin of
  * [ForEachEffect.collectCollections]: "repeat this process until …; then return the cards
- * exiled this way" (Struggle for Sanity) needs every pass's picks after the loop ends.
+ * exiled this way" (Struggle for Sanity) needs every pass's picks after the loop ends. The same
+ * aggregates are what a later pass may read: "repeat this process except that opponent can't choose
+ * a card already chosen" (Shrouded Lore) excludes the cards earlier passes recorded.
  *
  * @property body The effect to execute each iteration
  * @property repeatCondition Determines whether to repeat after each body execution
  * @property collectCollections Per-iteration collection outputs to append across passes. The key
  *   is the collection written by [body]; the value is the aggregate published to the effects
- *   after the loop once it stops (an aggregate no pass wrote to is published empty). The repeat
- *   condition still reads only the pass just run, never the aggregate.
+ *   after the loop once it stops (an aggregate no pass wrote to is published empty). [body] can
+ *   read the aggregate too, as the union of the passes before the current one (empty in the first).
+ *   The repeat condition still reads only the pass just run, never the aggregate.
  */
 @SerialName("RepeatWhile")
 @Serializable
@@ -1482,7 +1622,14 @@ data class RepeatWhileEffect(
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
         val newBody = body.applyTextReplacement(replacer)
-        return if (newBody !== body) copy(body = newBody) else this
+        val newRepeatCondition = repeatCondition.applyTextReplacement(replacer)
+        return if (newBody !== body || newRepeatCondition !== repeatCondition)
+            copy(body = newBody, repeatCondition = newRepeatCondition) else this
+    }
+
+    companion object {
+        /** A distinct output so a loop can pass a number forward without overwriting its input. */
+        fun nextValueKey(input: String): String = "nextIteration:$input"
     }
 }
 
@@ -1520,8 +1667,9 @@ data class RepeatDynamicTimesEffect(
     override val description: String = "Repeat ${body.description} a number of times"
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
+        val newAmount = amount.applyTextReplacement(replacer)
         val newBody = body.applyTextReplacement(replacer)
-        return if (newBody !== body) copy(body = newBody) else this
+        return if (newAmount === amount && newBody === body) this else copy(amount = newAmount, body = newBody)
     }
 }
 
@@ -1536,7 +1684,7 @@ data class RepeatDynamicTimesEffect(
  * For example, "sacrifice a nonland permanent" is infeasible if the player controls none.
  */
 @Serializable
-sealed interface FeasibilityCheck {
+sealed interface FeasibilityCheck : TextReplaceable<FeasibilityCheck> {
 
     /**
      * The player controls at least [count] permanents matching [filter] — or, when [dynamicCount]
@@ -1554,7 +1702,14 @@ sealed interface FeasibilityCheck {
         val filter: GameObjectFilter,
         val count: Int = 1,
         val dynamicCount: DynamicAmount? = null
-    ) : FeasibilityCheck
+    ) : FeasibilityCheck {
+        override fun applyTextReplacement(replacer: TextReplacer): FeasibilityCheck {
+            val newFilter = filter.applyTextReplacement(replacer)
+            val newDynamicCount = dynamicCount?.applyTextReplacement(replacer)
+            return if (newFilter !== filter || newDynamicCount !== dynamicCount)
+                copy(filter = newFilter, dynamicCount = newDynamicCount) else this
+        }
+    }
 
     /**
      * The player has at least [count] cards in [zone] matching [filter].
@@ -1565,7 +1720,12 @@ sealed interface FeasibilityCheck {
         val zone: Zone,
         val filter: GameObjectFilter = GameObjectFilter.Any,
         val count: Int = 1
-    ) : FeasibilityCheck
+    ) : FeasibilityCheck {
+        override fun applyTextReplacement(replacer: TextReplacer): FeasibilityCheck {
+            val newFilter = filter.applyTextReplacement(replacer)
+            return if (newFilter !== filter) copy(filter = newFilter) else this
+        }
+    }
 
     /**
      * The player can pay [cost] right now — from floating mana or untapped mana sources. Hides a
@@ -1592,10 +1752,12 @@ data class EffectChoice(
     val label: String,
     val effect: Effect,
     val feasibilityCheck: FeasibilityCheck? = null
-) {
-    fun applyTextReplacement(replacer: TextReplacer): EffectChoice {
+) : TextReplaceable<EffectChoice> {
+    override fun applyTextReplacement(replacer: TextReplacer): EffectChoice {
         val newEffect = effect.applyTextReplacement(replacer)
-        return if (newEffect !== effect) copy(effect = newEffect) else this
+        val newFeasibilityCheck = feasibilityCheck?.applyTextReplacement(replacer)
+        return if (newEffect !== effect || newFeasibilityCheck !== feasibilityCheck)
+            copy(effect = newEffect, feasibilityCheck = newFeasibilityCheck) else this
     }
 }
 
@@ -1624,12 +1786,19 @@ data class EffectChoice(
  *
  * @property choices The labeled options to present
  * @property player Who makes the choice (defaults to controller)
+ * @property villainous Whether [player] faces a villainous choice (CR 701.55): either option may be chosen,
+ *   even one that can't be carried out, and The Valeyard makes opponents face it again.
+ * @property repeated Set by the engine on each time such a choice is faced, so it isn't multiplied again.
  */
 @SerialName("ChooseAction")
 @Serializable
 data class ChooseActionEffect(
     val choices: List<EffectChoice>,
-    val player: EffectTarget = EffectTarget.Controller
+    val player: EffectTarget = EffectTarget.Controller,
+    val villainous: Boolean = false,
+    val repeated: Boolean = false,
+    /** The question the player reads; "Choose one for <the source>" when null. */
+    val prompt: String? = null,
 ) : Effect {
     override val description: String = buildString {
         append("Choose one —\n")
@@ -1641,12 +1810,7 @@ data class ChooseActionEffect(
     }
 
     override fun applyTextReplacement(replacer: TextReplacer): Effect {
-        var anyChanged = false
-        val newChoices = choices.map { choice ->
-            val newChoice = choice.applyTextReplacement(replacer)
-            if (newChoice !== choice) anyChanged = true
-            newChoice
-        }
-        return if (anyChanged) copy(choices = newChoices) else this
+        val newChoices = choices.applyTextReplacement(replacer)
+        return if (newChoices === choices) this else copy(choices = newChoices)
     }
 }

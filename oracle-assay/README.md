@@ -629,26 +629,18 @@ the prefix probe, over the whole corpus). It delivered **22 hand-written cards r
 7,186)** and took the family off the implemented tail entirely (34 cards → 0); the gap to the probe is
 the unimplemented half of the corpus plus lines whose *other* sentences still decline.
 
-### One sentence, two abilities
+### One sentence, one ability
 
-"When ~ enters, exile target creature an opponent controls until ~ leaves the battlefield." is, in
-42 of 46 goldens, **two** triggered abilities: `Effects.ExileUntilLeaves(target)` on the printed
-trigger, and a `Triggers.self.leaves()` ability running `Effects.ReturnLinkedExileUnderOwnersControl()`.
-The exile half is one more row family beside "exile {q}target {filter}" — singular quantifiers only,
-because the effect takes one target and no card spells a plural one through `ForEachTargetEffect`.
-The return half is a *lowering* of the first, the same shape as amplify and equip: a step rule can
-only return an effect, so `Grammar.triggerLine` and `activatedLine` append the return whenever the
-line's script exiles until the source leaves, and refuse to print one that lacks it — an exile whose
-card never comes back is not what the sentence says.
+"When ~ enters, exile target creature an opponent controls until ~ leaves the battlefield." is one
+triggered ability running `Effects.MoveUntilSourceLeaves(target, Zone.EXILE)`, whose return is part of
+the effect rather than a trigger (CR 610.3). It is one more row family beside "exile
+{q}target {filter}" — singular quantifiers only, because the effect takes one target.
 
-### What the differential found
-
-Differential **6,789 compared / 53 divergent → 6,810 / 55**. Both new divergences are one **standing
-SDK finding**: Memory Trap and Ossification spell the sentence as
-`Effects.MoveUntilSourceLeaves(target, Zone.EXILE)`, the one-shot "until" whose return is not a
-triggered ability — the reading the Comprehensive Rules give "until" durations on one-shot effects.
-Two spellings of one concept; the grammar prints the majority (42 goldens), so the two cards stay
-divergent until the corpus converges on one of them.
+The band first read it as two abilities, an `Effects.ExileUntilLeaves` plus a leaves trigger, which is
+how 42 of 46 goldens spelled it. The differential named Memory Trap and Ossification as divergent from
+that majority, and they were the ones that were right: a leaves trigger is lost when its controller
+leaves the game, so the exiled card never came back. The corpus and the grammar have since converged on
+the duration. The two-ability shape stays for cards that print both abilities (Journey to Nowhere).
 
 ## The "if it was kicked" band
 
@@ -1082,7 +1074,7 @@ corpus are Shadows over Innistrad and Eldritch Moon commons nobody has authored 
 ### One shape, two aggregations
 
 The condition is threshold's graveyard count with the tally swapped: `AggregateZone(You, GRAVEYARD,
-DISTINCT_TYPES)` rather than `Count`. `Conditions.Delirium` and its permanent-only sibling
+DISTINCT_TYPES)` instead of the default `COUNT`. `Conditions.Delirium` and its permanent-only sibling
 `DistinctPermanentTypesInGraveyard` (Matzalantli's gate) already name both compositions, so the
 grammar is one private shape with the noun as its row — "card types" or "permanent types" — and the
 threshold as its slot. `match` rebuilds through the facade and compares the whole `Compare`, so a
@@ -1177,8 +1169,8 @@ more in the verdict ledger (10,267 → 10,289).
 ### One sentence, two replacement effects
 
 The goldens spell the counters as `EntersWithCounters(selfOnly = true, condition = WasKicked)` and
-the keyword as a *second* replacement, `EntersWithKeywords` gated on the same condition — the shape
-`EntersWithKeywords`' own KDoc names with Kavu Titan. So the family yields a list, and the
+the keyword as a *second* replacement, `EntersWithAbilities` gated on the same condition — the shape
+`EntersWithAbilities`' own KDoc names with Kavu Titan. So the family yields a list, and the
 replacement line now slots `Replacements.replacements`, a one-effect lift beside the kicker rows,
 rather than one effect. The condition is a word, not a `Conditions` slot: its subject is the source
 ("~ was kicked"), which the condition vocabulary spells "it was kicked" from the trigger position.
@@ -2681,11 +2673,11 @@ does — one layer owning one field, never a combinator that can also print the 
 | Layer | Reads | Model |
 |---|---|---|
 | battlefield tally | "the number of Swamps you control" | `AggregateBattlefield(player, filter)` |
-| zone tally | "the number of creature cards in your graveyard" | `Count(player, zone, filter)` |
-| unfiltered zone tally | "the number of cards in your hand" | `Count(player, zone)` |
+| zone tally | "the number of creature cards in your graveyard" | `AggregateZone(player, zone, filter)` |
+| unfiltered zone tally | "the number of cards in your hand" | `AggregateZone(player, zone)` |
 | aggregation | "the greatest mana value among artifacts you control" | the same aggregate, `aggregation` + `property` |
 | counters on the source | "the number of +1/+1 counters on ~" | `EntityProperty(Source, CounterCount)` |
-| player value | "your life total" | `YourLifeTotal` |
+| player value | "your life total" | `LifeTotal(Player.You)` |
 | multiplier | "twice …" | `Multiply(inner, 2)` |
 
 ### A `*` is half in the box and half in the text
@@ -2753,10 +2745,9 @@ in the same change:
 - **Torrent of Fire** left the noun out of its aggregate, passing the default `Any` filter where the
   line prints "permanents". A no-op on the battlefield and still not what the card says.
 
-The last two are the shape this module keeps producing: **two SDK spellings of one value**, recorded
-as findings in `Amounts`' own KDoc rather than papered over. `Count(player, BATTLEFIELD, filter)`
-restates `AggregateBattlefield`; `AggregateZone` with its default aggregation restates `Count`
-(17 goldens against 236). The grammar emits one of each pair and says which.
+The SDK now gives each tally one representation. `DynamicAmounts.count` and the query builders
+both produce `AggregateBattlefield` for permanents and `AggregateZone` elsewhere. Assay reads and
+prints those same trees.
 
 ### What is left in the family
 

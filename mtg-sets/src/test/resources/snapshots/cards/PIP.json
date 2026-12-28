@@ -1346,7 +1346,7 @@
                 "type": "PreventDamageByRemovingCounter",
                 "removalAmount": "EqualToDamage",
                 "requiresCounter": true,
-                "onRemoved": {
+                "andThen": {
                     "type": "ForEach",
                     "space": {
                         "type": "IterationSpace.Players",
@@ -2140,9 +2140,8 @@
                                 "effect": {
                                     "type": "DealDamage",
                                     "amount": {
-                                        "type": "Count",
+                                        "type": "AggregateBattlefield",
                                         "player": "You",
-                                        "zone": "Battlefield",
                                         "filter": "creature token"
                                     },
                                     "target": {
@@ -6410,8 +6409,12 @@
                                 "type": "RemoveCounters",
                                 "counterType": "PLUS_ONE_PLUS_ONE",
                                 "count": {
-                                    "type": "IfPositive",
-                                    "amount": {
+                                    "type": "Max",
+                                    "left": {
+                                        "type": "Fixed",
+                                        "amount": 0
+                                    },
+                                    "right": {
                                         "type": "Subtract",
                                         "left": {
                                             "type": "VariableReference",
@@ -6428,8 +6431,12 @@
                             {
                                 "type": "GainLife",
                                 "amount": {
-                                    "type": "IfPositive",
-                                    "amount": {
+                                    "type": "Max",
+                                    "left": {
+                                        "type": "Fixed",
+                                        "amount": 0
+                                    },
+                                    "right": {
                                         "type": "Subtract",
                                         "left": {
                                             "type": "VariableReference",
@@ -7553,7 +7560,7 @@
                     "interveningIf": {
                         "type": "Compare",
                         "left": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Hand"
                         },
@@ -9754,7 +9761,7 @@
         "power": {
             "type": "Dynamic",
             "source": {
-                "type": "Count",
+                "type": "AggregateZone",
                 "player": "You",
                 "zone": "Hand"
             }
@@ -10495,7 +10502,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "permanent token Synth ctrl:you"
+                                "group": {
+                                    "baseFilter": "permanent token Synth ctrl:you"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -11795,55 +11804,25 @@
                 "id": "The Master, Transcendent:2",
                 "cost": "CostTap",
                 "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "MoveToZone",
-                            "target": {
-                                "type": "BoundVariable",
-                                "name": "t1"
-                            },
-                            "destination": "Battlefield",
-                            "controllerOverride": "Controller",
-                            "fromZone": "Graveyard"
-                        },
-                        {
-                            "type": "ChangeColor",
-                            "target": {
-                                "type": "BoundVariable",
-                                "name": "t1"
-                            },
-                            "colors": [
-                                "GREEN"
-                            ],
-                            "duration": "Permanent"
-                        },
-                        {
-                            "type": "SetCreatureSubtypes",
-                            "subtypes": [
-                                "Mutant"
-                            ],
-                            "target": {
-                                "type": "BoundVariable",
-                                "name": "t1"
-                            }
-                        },
-                        {
-                            "type": "SetBaseStats",
-                            "target": {
-                                "type": "BoundVariable",
-                                "name": "t1"
-                            },
-                            "power": {
-                                "type": "Fixed",
-                                "amount": 3
-                            },
-                            "toughness": {
-                                "type": "Fixed",
-                                "amount": 3
-                            }
-                        }
-                    ]
+                    "type": "MoveToZone",
+                    "target": {
+                        "type": "BoundVariable",
+                        "name": "t1"
+                    },
+                    "destination": "Battlefield",
+                    "controllerOverride": "Controller",
+                    "fromZone": "Graveyard",
+                    "entersWith": {
+                        "addedSubtypes": [
+                            "Mutant"
+                        ],
+                        "power": 3,
+                        "toughness": 3,
+                        "creatureSubtypes": [],
+                        "overrideColors": [
+                            "GREEN"
+                        ]
+                    }
                 },
                 "targetRequirements": [
                     {
@@ -12050,7 +12029,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -12982,7 +12963,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -13030,7 +13013,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature"
+                                "group": {
+                                    "baseFilter": "creature"
+                                }
                             },
                             "storeAs": "gathered0"
                         },
@@ -13191,34 +13176,6 @@
     "typeLine": "Enchantment — Saga",
     "oracleText": "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — For each player, exile up to one other target enchantment or creature that player controls until this Saga leaves the battlefield.\nII — You gain 2 life and scry 2.\nIII — Return two cards exiled with this Saga to the battlefield under their owners' control and put the rest on the bottom of their owners' libraries.",
     "script": {
-        "triggeredAbilities": [
-            {
-                "id": "Vault 13: Dweller's Journey:1",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
-                }
-            }
-        ],
         "sagaChapters": [
             {
                 "chapter": 1,
@@ -13226,11 +13183,12 @@
                     "type": "ForEach",
                     "space": "IterationSpace.Targets",
                     "body": {
-                        "type": "ExileUntilLeaves",
+                        "type": "MoveUntilSourceLeaves",
                         "target": {
                             "type": "ContextTarget",
                             "index": 0
-                        }
+                        },
+                        "destination": "Exile"
                     }
                 },
                 "targetRequirement": {
@@ -13560,7 +13518,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature pow>=4"
+                                "group": {
+                                    "baseFilter": "creature pow>=4"
+                                }
                             },
                             "storeAs": "gathered0"
                         },

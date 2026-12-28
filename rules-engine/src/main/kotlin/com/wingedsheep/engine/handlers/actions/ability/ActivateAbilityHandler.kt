@@ -1,20 +1,33 @@
 package com.wingedsheep.engine.handlers.actions.ability
 
-import com.wingedsheep.engine.mechanics.mana.withSpendingColors
-import com.wingedsheep.engine.core.suspendForDecision
-import com.wingedsheep.engine.handlers.TargetFinder
+import com.wingedsheep.engine.handlers.PipelineState
+import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.effects.AnnouncedDivision
 import com.wingedsheep.engine.core.ActivateAbility
+import com.wingedsheep.engine.core.ActivateAbilityChooseManaXContinuation
+import com.wingedsheep.engine.core.ChooseOptionDecision
+import com.wingedsheep.engine.core.DecisionContext
+import com.wingedsheep.engine.core.DecisionPhase
 import com.wingedsheep.engine.core.EngineServices
 import com.wingedsheep.engine.core.ExecutionResult
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.Outcome
 import com.wingedsheep.engine.core.SelectManaSourcesDecision
 import com.wingedsheep.engine.core.TurnManager
+import com.wingedsheep.engine.core.suspendForDecision
+import com.wingedsheep.engine.event.PendingTrigger
+import com.wingedsheep.engine.event.TriggerContext
+import com.wingedsheep.sdk.scripting.AbilityId
+import com.wingedsheep.sdk.scripting.EventPattern
+import com.wingedsheep.sdk.scripting.TriggeredAbility
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.CostHandler
 import com.wingedsheep.engine.handlers.CostPaymentChoices
 import com.wingedsheep.engine.handlers.ObjectReferenceEnvironment
+import com.wingedsheep.engine.handlers.TargetFinder
+import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.handlers.actions.ActionHandler
+import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.effects.EffectExecutorRegistry
 import com.wingedsheep.engine.legalactions.utils.CastPermissionUtils
 import com.wingedsheep.engine.legality.LegalityKernel
@@ -25,6 +38,7 @@ import com.wingedsheep.engine.mechanics.mana.ManaPool
 import com.wingedsheep.engine.mechanics.mana.ManaSolver
 import com.wingedsheep.engine.mechanics.mana.SpellPaymentContext
 import com.wingedsheep.engine.mechanics.mana.buildAbilityPaymentContext
+import com.wingedsheep.engine.mechanics.mana.withSpendingColors
 import com.wingedsheep.engine.mechanics.stack.StackResolver
 import com.wingedsheep.engine.mechanics.targeting.TargetValidator
 import com.wingedsheep.engine.registry.CardRegistry
@@ -32,25 +46,27 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.AbilityActivatedEverComponent
 import com.wingedsheep.engine.state.components.battlefield.AbilityActivatedThisTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.BattlefieldEntryTimestampComponent
+import com.wingedsheep.engine.state.components.identity.PlayerComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.DoubleFacedComponent
-import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.engine.state.components.player.EquipActivationsThisTurnComponent
 import com.wingedsheep.engine.state.components.player.ExhaustAbilitiesActivatedThisTurnComponent
 import com.wingedsheep.engine.state.components.player.LoyaltyAbilitiesActivatedThisTurnComponent
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
+import com.wingedsheep.engine.state.components.player.PermanentAbilitiesActivatedThisTurnComponent
 import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent
 import com.wingedsheep.engine.state.components.stack.captureEntitySnapshots
 import com.wingedsheep.engine.state.nameVisibleToAll
+import com.wingedsheep.sdk.core.AbilityFlag
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityCost
 import com.wingedsheep.sdk.scripting.ActivatedAbility
 import com.wingedsheep.sdk.scripting.ActivationRestriction
 import com.wingedsheep.sdk.scripting.effects.Effect
-import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.targets.TargetChooser
+import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.sdk.scripting.targets.withCount
-import com.wingedsheep.engine.handlers.TargetingSourceType
 import kotlin.reflect.KClass
 
 /**
@@ -88,6 +104,7 @@ class ActivateAbilityHandler(
     private val castPermissionUtils: CastPermissionUtils,
     private val legality: LegalityKernel,
     private val manaAbilitySideEffectExecutor: ManaAbilitySideEffectExecutor,
+    private val zones: ZoneTransitionService,
     private val targetFinder: TargetFinder
 ) : ActionHandler<ActivateAbility> {
     override val actionType: KClass<ActivateAbility> = ActivateAbility::class
@@ -117,10 +134,25 @@ class ActivateAbilityHandler(
     private val manaAbilityResolver =
         ActivatedManaAbilityResolver(cardRegistry, conditionEvaluator, effectExecutorRegistry, predicateEvaluator = conditionEvaluator.predicates)
 
-    override fun validate(state: GameState, action: ActivateAbility): String? =
-        validator.validate(state, action)
+    override fun validate(state: GameState, action: ActivateAbility): String? {
+        if (action.abilityId != ActivateAbility.DISCARD_FROM_HAND) return validator.validate(state, action)
+        if (!state.hasPriority(action.playerId) || state.isPaused()) return "You need priority to discard"
+        if (action != ActivateAbility(action.playerId, action.sourceId, ActivateAbility.DISCARD_FROM_HAND)) {
+            return "Discarding a card takes no further choices"
+        }
+        if (action.sourceId !in state.getZone(action.playerId, Zone.HAND)) return "Card is not in your hand"
+        val card = state.getEntity(action.sourceId)?.get<CardComponent>() ?: return "Card not found"
+        if (AbilityFlag.MAY_DISCARD_SELF !in cardRegistry.getCard(card.name)?.flags.orEmpty()) {
+            return "This card cannot be discarded at will"
+        }
+        return null
+    }
 
     override fun execute(state: GameState, action: ActivateAbility): ExecutionResult {
+        if (action.abilityId == ActivateAbility.DISCARD_FROM_HAND) {
+            val discarded = zones.discardCard(state, action.playerId, action.sourceId)
+            return ExecutionResult.success(discarded.state.withPriority(action.playerId), discarded.events)
+        }
         val window = ManaPaymentWindow.openFor(state, action.playerId)
             ?: return executeActivation(state, action)
         return executeInManaPaymentWindow(state, action, window)
@@ -160,15 +192,54 @@ class ActivateAbilityHandler(
         return ManaPaymentWindow.resumeIfPending(restored, result.events, manaSolver)
             ?: ExecutionResult.success(restored, result.events)
     }
-    internal fun executeWithLockedCost(state: GameState, action: ActivateAbility, cost: AbilityCost, x: Int?): ExecutionResult =
-        executeActivation(state, action, cost, x)
+    internal fun executeWithLockedCost(state: GameState, action: ActivateAbility, cost: AbilityCost, x: Int?,
+        selfGrantsAsTargeted: Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>? = null): ExecutionResult =
+        executeActivation(state, action, cost, x, selfGrantsAsTargeted)
 
-    private fun executeActivation(state: GameState, action: ActivateAbility, lockedCost: AbilityCost? = null, lockedX: Int? = null): ExecutionResult {
+    private fun chooseEntityForX(state: GameState, activation: Activation): ExecutionResult? {
+        val action = activation.action
+        val card = activation.ability.xExiledCardChoices != null
+        val candidates = if (card) {
+            // With no exiled card X is zero and the resolving effect has nothing to copy.
+            castPermissionUtils.cardsDefiningX(state, activation.ability, action.playerId).ifEmpty { return null }
+        } else castPermissionUtils.playersDefiningX(state, activation.ability, action.playerId)
+        fun choosing(id: EntityId) = if (card) action.copy(xCardId = id) else action.copy(xPlayerId = id)
+        // Offer only choices payable at their own price, before any cost is paid.
+        val eligible = candidates.filter { validator.validate(state, choosing(it)) == null }
+        if (eligible.isEmpty()) return ExecutionResult.error(state, "No choice gives a payable X")
+        if (eligible.size == 1) return executeActivation(state, choosing(eligible.single()))
+        return state.suspendForDecision(
+            question = { id ->
+                ChooseOptionDecision(
+                    id, action.playerId, if (card) "Choose an exiled card to determine X" else "Choose a player to determine X",
+                    DecisionContext(action.sourceId, activation.sourceName, DecisionPhase.CASTING),
+                    options = eligible.map { choice ->
+                        val name = if (card) state.getEntity(choice)?.get<CardComponent>()?.name ?: "Card"
+                            else state.getEntity(choice)?.get<PlayerComponent>()?.name ?: "Player"
+                        val x = castPermissionUtils.definedXValue(
+                            state, activation.ability, action.sourceId, action.playerId, choice
+                        )
+                        "$name (X = $x)"
+                    },
+                    canCancel = true
+                )
+            },
+            answer = ActivateAbilityChooseManaXContinuation(action, eligible, card)
+        )
+    }
+
+    private fun executeActivation(state: GameState, action: ActivateAbility, lockedCost: AbilityCost? = null, lockedX: Int? = null,
+        selfGrantsWhenTargeted: Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>? = null): ExecutionResult {
         // 1. Announce (CR 602.2a–b): the ability, X, and the total cost.
         val activation = when (val announced = announce(state, action)) {
             is Announcement.Announced -> if (lockedCost == null) announced.activation else announced.activation.copy(effectiveCost = lockedCost, effectiveXValue = lockedX)
             is Announcement.Rejected -> return ExecutionResult.error(state, announced.reason)
         }.let { choicePauses.withForcedSacrifices(state, it) }
+
+        if (action.xChoiceId == null &&
+            (activation.ability.xPlayerChoices != null || activation.ability.xExiledCardChoices != null)) {
+            chooseEntityForX(state, activation)?.let { return it }
+        }
 
         val modal = (activation.ability.effect as? com.wingedsheep.sdk.scripting.effects.ModalEffect)
         if (modal != null && action.chosenModes == null) {
@@ -193,11 +264,15 @@ class ActivateAbilityHandler(
         drawRandomTarget(state, activation, lockedCost, lockedX)?.let { return it }
         choicePauses.firstPendingChoice(state, activation)?.let { return it }
 
+        // Targets are chosen by now (CR 602.2b, 601.2c); every payment and any mana made for one comes later.
+        val selfGrantsAsTargeted = selfGrantsWhenTargeted ?: if (action.targets.isEmpty()) null
+            else com.wingedsheep.engine.event.ConditionalSelfGrants.asTargetsWereChosen(state, null, cardRegistry, conditionEvaluator)
+
         // 3. Pay the total cost (CR 601.2g–h): mana abilities first, then every cost atom.
         val paymentContext =
-            buildAbilityPaymentContext(activation.cardComponent, state.projectedState, action.sourceId, activation.ability)
+            buildAbilityPaymentContext(activation.cardComponent, state.projectedState, action.sourceId, activation.ability, action.playerId)
         if (lockedCost == null && action.paymentStrategy is com.wingedsheep.engine.core.PaymentStrategy.AutoPay &&
-            com.wingedsheep.engine.mechanics.mana.ManaPaymentWindow.hasManualOnlyMana(state, action.playerId, cardRegistry)) {
+            com.wingedsheep.engine.mechanics.mana.ManaPaymentWindow.hasManualOnlyMana(state, action.playerId, cardRegistry, manaSolver)) {
             var previewMana = activation.effectiveCost.extractManaCost()
             val alternative = action.alternativePayment
             if (previewMana != null && alternative != null && !alternative.isEmpty) {
@@ -225,7 +300,8 @@ class ActivateAbilityHandler(
                         ) },
                         answer = com.wingedsheep.engine.core.ManaActionPaymentContinuation(action, mana,
                             lockedAbilityCost = activation.effectiveCost, lockedAbilityX = activation.effectiveXValue,
-                            excludedSources = excluded, paymentContext = paymentContext),
+                            excludedSources = excluded, paymentContext = paymentContext,
+                            selfGrantsAsTargeted = selfGrantsAsTargeted),
                     )
                 }
             }
@@ -240,8 +316,29 @@ class ActivateAbilityHandler(
 
         // 4. Activation is complete: record it for the activation limits.
         val recordedActivation = com.wingedsheep.engine.core.recordPermanentActivation(
-            recordActivation(rawPayment.state, activation), action.playerId, sourceSnapshot
-        )
+            recordActivation(rawPayment.state, activation), action.playerId, sourceSnapshot,
+            onceOnlyKind = activation.ability.onceOnlyKind,
+            tappedForMana = activation.ability.isManaAbility && activation.effectiveCost.hasTapCost()
+        ).let { recorded ->
+            if (action.targets.isEmpty()) return@let recorded
+            val targets = action.targets.mapNotNull { target ->
+                val permanent = target as? com.wingedsheep.engine.state.components.stack.ChosenTarget.Permanent
+                    ?: return@mapNotNull null
+                com.wingedsheep.engine.core.activationSourceSnapshot(state, permanent.entityId)
+            }
+            if (targets.isEmpty()) recorded else recorded.updateEntity(action.playerId) { player ->
+                val previous = player.get<PermanentAbilitiesActivatedThisTurnComponent>()
+                    ?: PermanentAbilitiesActivatedThisTurnComponent()
+                player.with(previous.copy(targetedPermanents = (previous.targetedPermanents + targets).distinct()))
+            }
+        }.let { recorded ->
+            if (activation.ability.activateFromZone != com.wingedsheep.sdk.core.Zone.GRAVEYARD) recorded
+            else recorded.updateEntity(action.playerId) { player ->
+                val previous = player.get<PermanentAbilitiesActivatedThisTurnComponent>()
+                    ?: PermanentAbilitiesActivatedThisTurnComponent()
+                player.with(previous.copy(graveyardActivations = previous.graveyardActivations + 1))
+            }
+        }
         // Choosing the modes of a modal ability is facing a dilemma.
         val (recorded, dilemmaEvents) = if (modal != null) {
             com.wingedsheep.engine.mechanics.modal.Dilemmas.face(
@@ -251,12 +348,9 @@ class ActivateAbilityHandler(
         } else recordedActivation to emptyList()
         val payment = if (dilemmaEvents.isEmpty()) rawPayment else rawPayment.copy(events = rawPayment.events + dilemmaEvents)
 
-        // Apply text replacement if the source has a TextReplacementComponent
         val effect = if (modal != null && action.chosenModes?.isEmpty() == true) {
             com.wingedsheep.sdk.scripting.effects.CompositeEffect(emptyList())
-        } else activation.textReplacement
-            ?.let { activation.ability.effect.applyTextReplacement(it) }
-            ?: activation.ability.effect
+        } else activation.ability.effect
 
         // 5. Mana abilities don't use the stack (CR 605.3); everything else goes on it.
         if (activation.ability.isManaAbility) {
@@ -265,12 +359,25 @@ class ActivateAbilityHandler(
                 state = recorded,
                 activation = activation,
                 effect = effect,
-                events = payment.events,
-                sacrificedSnapshots = payment.snapshots.sacrificed,
-                manaSpent = payment.manaSpent,
+                payment = payment,
             )
         }
-        return putOnStack(state, recorded, activation, effect, payment, paymentContext)
+        // A roll paid during activation happens even if the ability is later countered.
+        val die = activation.ability.rollForX
+        if (die != null) {
+            val roll = com.wingedsheep.engine.handlers.effects.composite.RollDiceExecutor(
+                conditionEvaluator.amounts, cardRegistry
+            ).execute(
+                recorded,
+                com.wingedsheep.sdk.scripting.effects.RollDiceEffect(sides = die, storeTotalAs = "costRoll"),
+                com.wingedsheep.engine.handlers.EffectContext(sourceId = action.sourceId, controllerId = action.playerId)
+            )
+            return putOnStack(
+                state, roll.state, activation.copy(effectiveXValue = roll.updatedStoredNumbers.getValue("costRoll")),
+                effect, payment.copy(state = roll.state, events = payment.events + roll.events), paymentContext, selfGrantsAsTargeted
+            )
+        }
+        return putOnStack(state, recorded, activation, effect, payment, paymentContext, selfGrantsAsTargeted)
     }
 
     private sealed interface Announcement {
@@ -323,9 +430,8 @@ class ActivateAbilityHandler(
 
         // Resolve a *defined* {X} (CR 107.3c) before the reductions, matching validate() and the
         // enumerator so all three paths charge the same number.
-        val textReplacement = TextChanges.of(state, action.sourceId)
-        val definedXValue = castPermissionUtils.definedXValue(state, ability, action.sourceId, action.playerId)
-        val effectiveCost = costTotaller.total(state, action, ability, textReplacement)
+        val definedXValue = castPermissionUtils.definedXValue(state, ability, action.sourceId, action.playerId, action.xChoiceId)
+        val effectiveCost = costTotaller.total(state, action, ability)
             ?: return Announcement.Rejected(ActivationValidator.PAY_ONLY_WITH_MANA_OF_UNPAYABLE)
 
         // Variable-count "exile/sacrifice one or more permanents you control" cost: X is defined by
@@ -342,9 +448,7 @@ class ActivateAbilityHandler(
         val effectiveXValue: Int? = definedXValue
             ?: if (variablePermanentsCost != null && chosenForCost != null)
                 variableCostX(state, variablePermanentsCost, chosenForCost)
-            else action.xValue ?: com.wingedsheep.engine.mechanics.cost.CostDefinedX.announcedByDiscard(
-                state, effectiveCost.extractDiscardXCost(), action.costPayment?.discardedCards
-            )
+            else action.xValue ?: effectiveCost.xAnnouncedByHandPick(state, action)
 
         return Announcement.Announced(
             Activation(
@@ -358,7 +462,6 @@ class ActivateAbilityHandler(
                 cardComponent = cardComponent,
                 sourceName = sourceName,
                 abilityLookup = abilityLookup,
-                textReplacement = textReplacement,
                 effectiveCost = effectiveCost,
                 effectiveXValue = effectiveXValue,
             )
@@ -488,7 +591,11 @@ class ActivateAbilityHandler(
         if (legalTargets.isEmpty()) return ExecutionResult.error(state, "${activation.sourceName} has no legal target to choose at random")
         val (pick, drawn) = state.nextRandom { nextInt(legalTargets.size) }
         val target = com.wingedsheep.engine.handlers.continuations.entityIdToChosenTarget(drawn, legalTargets[pick])
-        return executeActivation(drawn, action.copy(targets = listOf(target), opponentTargetsChosen = true), lockedCost, lockedX)
+        val activated = executeActivation(drawn, action.copy(targets = listOf(target), opponentTargetsChosen = true), lockedCost, lockedX)
+        if (activated.outcome is com.wingedsheep.engine.core.Outcome.Rejected) return activated
+        return activated.copy(events = listOf(com.wingedsheep.engine.core.PlayerActionTakenEvent(
+            action.playerId, "Selected a target at random", randomChoice = true
+        )) + activated.events)
     }
 
     /**
@@ -533,6 +640,7 @@ class ActivateAbilityHandler(
         effect: Effect,
         payment: ActivationPayment,
         paymentContext: SpellPaymentContext?,
+        selfGrantsAsTargeted: Map<EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>?,
     ): ExecutionResult {
         val action = activation.action
         val ability = activation.ability
@@ -557,7 +665,24 @@ class ActivateAbilityHandler(
                 explicitCounts = action.modeTargetGroupCountsOrdered.getOrNull(ordinal))
             requirements.mapIndexed { i, req -> req.withCount(binding.counts[i]) }
         }
+        // The target requirements for resolution-time re-validation, each narrowed to the targets the
+        // activation bound to it (CR 601.2c via 602.2b).
+        val effectiveTargetReqs = if (modal != null) {
+            val outerCount = action.targets.size - action.modeTargetsOrdered.sumOf { it.size }
+            val outer = activation.targetRequirements.take(activation.ability.targetRequirements.size)
+            val binding = targetValidator.bindTargetGroups(stateBeforeActivation, action.targets.take(outerCount), outer,
+                action.playerId, sourceColors = modalChoices.sourceColors(stateBeforeActivation, action), sourceId = action.sourceId,
+                sourceSubtypes = modalChoices.sourceSubtypes(stateBeforeActivation, action),
+                xValue = activation.effectiveXValue, targetingSourceType = TargetingSourceType.ACTIVATED_ABILITY,
+                explicitCounts = action.targetGroupCounts.takeIf { it?.size == outer.size })
+            outer.mapIndexed { i, req -> req.withCount(binding.counts[i]) } + orderedModeRequirements.flatten()
+        } else boundTargetRequirements(stateBeforeActivation, activation)
+
         val abilityOnStack = ActivatedAbilityOnStackComponent(
+            lifePaid = payment.lifePaid,
+            revealedHand = if (effectiveCost.extractRevealFromHandCost()?.entireHand == true) {
+                stateBeforeActivation.getHand(action.playerId).mapNotNull(stateBeforeActivation::objectRef)
+            } else emptyList(),
             chosenModes = action.chosenModes.orEmpty(),
             modeTargetsOrdered = action.modeTargetsOrdered,
             modeTargetRequirements = modeRequirements,
@@ -588,13 +713,18 @@ class ActivateAbilityHandler(
             // "The discarded card" (Hisoka, Minamo Sensei) — the activation counterpart of a
             // spell's additional discard cost, read at resolution as EffectTarget.DiscardedAsCost.
             discardedAsCostCards = payment.discardedCards,
+            milledAsCostManaCosts = payment.milledManaCosts,
+            putIntoGraveyardAsCostSnapshots = payment.putIntoGraveyardAsCostSnapshots,
             // "The number of aim counters removed this way" (Hankyu) — read as
             // DynamicAmount.CountersRemovedAsCost once the cost has already taken them off.
             countersRemovedAsCost = payment.countersRemovedAsCost,
             lastKnownSourceCounters = snapshots.lastKnownSourceCounters,
             lastKnownSourceSnapshot = snapshots.lastKnownSourceSnapshot,
+            activatedFrom = activationZone(stateBeforeActivation, action.sourceId) ?: Zone.BATTLEFIELD,
             lastKnownSourceAttachments = snapshots.lastKnownSourceAttachments,
             revealedNotedCreatureType = snapshots.revealedNotedCreatureType,
+            xCardId = action.xCardId,
+            revealedOpponent = snapshots.revealedOpponent,
             descriptionOverride = ability.descriptionOverride,
             abilityIdentity = activation.abilityLookup.definitionIdentity,
             activatedAbility = ability,
@@ -614,20 +744,8 @@ class ActivateAbilityHandler(
             // Lock in the activation-time damage division (CR 601.2d) so removal in response
             // can't hand the controller a fresh division at resolution.
             damageDistribution = action.damageDistribution
+                ?: soleShare(stateBeforeActivation, activation, effect, effectiveTargetReqs)
         )
-
-        // Apply text-changing effects to the target requirements for resolution-time re-validation,
-        // each narrowed to the targets the activation bound to it (CR 601.2c via 602.2b).
-        val effectiveTargetReqs = if (modal != null) {
-            val outerCount = action.targets.size - action.modeTargetsOrdered.sumOf { it.size }
-            val outer = activation.ability.targetRequirements.map { req -> activation.textReplacement?.let { req.applyTextReplacement(it) } ?: req }
-            val binding = targetValidator.bindTargetGroups(stateBeforeActivation, action.targets.take(outerCount), outer,
-                action.playerId, sourceColors = modalChoices.sourceColors(stateBeforeActivation, action), sourceId = action.sourceId,
-                sourceSubtypes = modalChoices.sourceSubtypes(stateBeforeActivation, action),
-                xValue = activation.effectiveXValue, targetingSourceType = TargetingSourceType.ACTIVATED_ABILITY,
-                explicitCounts = action.targetGroupCounts.takeIf { it?.size == outer.size })
-            outer.mapIndexed { i, req -> req.withCount(binding.counts[i]) } + orderedModeRequirements.flatten()
-        } else boundTargetRequirements(stateBeforeActivation, activation)
 
         val activatedFrom = activationZone(stateBeforeActivation, action.sourceId)
         val stackResult = stackResolver.putActivatedAbility(
@@ -650,9 +768,32 @@ class ActivateAbilityHandler(
                 snapshots.lastKnownSourceSnapshot
             },
             sourceZone = activatedFrom,
+            selfGrantsAsTargeted = selfGrantsAsTargeted,
         )
         var currentState = stackResult.newState
         events.addAll(stackResult.events)
+
+        // Spent-mana triggers refer to the stack object, not the permanent that activated.
+        // A mana ability resolves immediately and never reaches this path.
+        if (payment.manaTriggers.isNotEmpty()) {
+            val activated = currentState.stack.last()
+            val ref = currentState.objectRef(activated)
+            val triggers = payment.manaTriggers.map { rider ->
+                PendingTrigger(
+                    ability = TriggeredAbility(
+                        id = AbilityId("activation_when_spent"),
+                        trigger = EventPattern.AbilityActivatedEvent(),
+                        effect = rider.effect,
+                    ),
+                    sourceId = action.sourceId,
+                    sourceName = abilityOnStack.sourceName,
+                    controllerId = action.playerId,
+                    objectReferences = ObjectReferenceEnvironment(captured = true, triggering = ref),
+                    triggerContext = TriggerContext(triggeringEntityId = activated, triggeringPlayerId = action.playerId),
+                )
+            }
+            currentState = currentState.copy(pendingTriggers = currentState.pendingTriggers + triggers)
+        }
 
         // Handle repeated activations (repeatCount > 1)
         if (action.repeatCount > 1) {
@@ -687,6 +828,10 @@ class ActivateAbilityHandler(
         val manaCost = payment.manaCost
         var currentState = state
         for (i in 2..action.repeatCount) {
+            val stateBeforeRepeat = currentState
+            // Each repeat chooses its targets anew, before its own cost is paid.
+            val selfGrantsAsTargeted = if (action.targets.isEmpty()) null
+                else com.wingedsheep.engine.event.ConditionalSelfGrants.asTargetsWereChosen(currentState, null, cardRegistry, conditionEvaluator)
             // Re-read mana pool from current state
             val repeatPoolComponent = currentState.getEntity(action.playerId)?.get<ManaPoolComponent>()
                 ?: ManaPoolComponent()
@@ -764,6 +909,7 @@ class ActivateAbilityHandler(
 
             // Put another ability on the stack
             val repeatAbilityOnStack = ActivatedAbilityOnStackComponent(
+                lifePaid = repeatCostResult.events.lifePaidBy(action.playerId),
                 sourceId = action.sourceId,
                 objectReferences = activation.activationReferences.authorize(activationCostEvents),
                 sourceName = activation.sourceName,
@@ -777,12 +923,14 @@ class ActivateAbilityHandler(
                 descriptionOverride = ability.descriptionOverride,
                 abilityIdentity = activation.abilityLookup.definitionIdentity,
                 activatedAbility = ability,
-                granterId = activation.staticGranterId
+                granterId = activation.staticGranterId,
+                damageDistribution = soleShare(stateBeforeRepeat, activation, effect, effectiveTargetReqs)
             )
             val repeatStackResult = stackResolver.putActivatedAbility(
                 currentState, repeatAbilityOnStack, action.targets,
                 targetRequirements = effectiveTargetReqs,
                 onceOnlyKind = ability.onceOnlyKind,
+                selfGrantsAsTargeted = selfGrantsAsTargeted,
             )
             currentState = repeatStackResult.newState
             events.addAll(repeatStackResult.events)
@@ -790,16 +938,23 @@ class ActivateAbilityHandler(
         return currentState
     }
 
-    internal fun pauseForOpponentChosenTargetsForDecider(
-        state: GameState,
-        action: ActivateAbility,
-        sourceName: String,
-        fullTargetReqs: List<TargetRequirement>,
-        opponentReqs: List<TargetRequirement>,
-        deciderId: EntityId
-    ): ExecutionResult = choicePauses.pauseForOpponentChosenTargetsForDecider(
-        state, action, sourceName, fullTargetReqs, opponentReqs, deciderId
-    )
+    /** What a lone target of the ability's division was assigned as it was activated, before costs (CR 601.2d). */
+    private fun soleShare(
+        state: GameState, activation: Activation, effect: Effect, requirements: List<TargetRequirement>
+    ): Map<EntityId, Int>? {
+        val action = activation.action
+        if (action.targets.isEmpty()) return null
+        val division = AnnouncedDivision.ofActivation(effect) ?: return null
+        val context = EffectContext(
+            sourceId = action.sourceId, controllerId = action.playerId, targets = action.targets,
+            pipeline = PipelineState(namedTargets = EffectContext.buildNamedTargets(requirements, action.targets))
+        )
+        return AnnouncedDivision.soleShare(division, AnnouncedDivision.recipients(division, context)) {
+            castPermissionUtils.divisionTotalAtActivation(
+                state, division, activation.ability, action.sourceId, action.playerId, chosenX = activation.effectiveXValue
+            )
+        }
+    }
 
     companion object {
         fun create(services: EngineServices): ActivateAbilityHandler {
@@ -816,6 +971,7 @@ class ActivateAbilityHandler(
                 services.castPermissionUtils,
                 services.legalityKernel,
                 services.manaAbilitySideEffectExecutor,
+                services.zones,
                 services.targetFinder
             )
         }

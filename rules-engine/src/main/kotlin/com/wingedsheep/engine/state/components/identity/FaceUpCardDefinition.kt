@@ -5,6 +5,7 @@ import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.StaticAbility
 
 /**
  * The card definition whose text this permanent has, or null when it has none to read.
@@ -25,6 +26,28 @@ fun ComponentContainer.faceUpCardDefinition(cardRegistry: CardRegistry): CardDef
     return cardRegistry.getCard(card.cardDefinitionId)
 }
 
+/**
+ * The printed static abilities the battlefield permanent [entityId] has right now: its card's, those
+ * of the Class levels it reached and of its unlocked Room doors — none while it is face down
+ * (CR 708.2) or an effect says it loses all abilities. They read as its text does now. What effects gave it is
+ * [com.wingedsheep.engine.mechanics.layers.ProjectedState.liveStaticGrantsOn].
+ */
+fun GameState.functioningPrintedStatics(entityId: EntityId, cardRegistry: CardRegistry): List<StaticAbility> {
+    if (projectedState.hasLostAllAbilities(entityId)) return emptyList()
+    val container = getEntity(entityId) ?: return emptyList()
+    val definition = container.faceUpCardDefinition(cardRegistry) ?: return emptyList()
+    return RoomFaceStatics.activeStaticAbilities(this, entityId, container, definition)
+}
+
 /** [ComponentContainer.faceUpCardDefinition] for the entity [entityId]. */
 fun GameState.faceUpCardDefinition(entityId: EntityId, cardRegistry: CardRegistry): CardDefinition? =
     getEntity(entityId)?.faceUpCardDefinition(cardRegistry)
+
+/**
+ * The card whose static abilities the battlefield permanent [entityId] has right now: null when it is
+ * face down (CR 708.2) or has lost all abilities. For a scan that looks for a static ability; one that
+ * looks for a mana ability asks [com.wingedsheep.engine.mechanics.layers.ProjectedState] whether that
+ * was spared.
+ */
+fun GameState.functioningCardDefinition(entityId: EntityId, cardRegistry: CardRegistry): CardDefinition? =
+    if (projectedState.hasNoPrintedAbilities(entityId)) null else faceUpCardDefinition(entityId, cardRegistry)

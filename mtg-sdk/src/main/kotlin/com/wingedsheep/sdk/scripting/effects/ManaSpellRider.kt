@@ -4,6 +4,10 @@ import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
+import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.replaceKeywordText
+import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -16,10 +20,25 @@ import kotlinx.serialization.Serializable
  *
  * The set of riders consumed during payment is collected by the cast pipeline and
  * applied to the spell as it goes on the stack.
+ *
+ * Mana isn't the only thing that can attach one: [GrantNextSpellRiderEffect] hands it to the next
+ * matching spell, and a top-of-library cast permission to the spells cast through it
+ * ([com.wingedsheep.sdk.scripting.PlayLandsAndCastFilteredFromTopOfLibrary.castThisWayRider]).
  */
 @Serializable
-sealed interface ManaSpellRider {
+sealed interface ManaSpellRider : TextReplaceable<ManaSpellRider> {
     val description: String
+
+    /** Which spells the rider does anything for. */
+    val spellFilter: GameObjectFilter
+
+    /** What the rider does, without what attached it: "it gains haste until end of turn". */
+    val outcome: String
+
+    /** The rider worded for a cast permission: "If you cast a creature spell this way, …". */
+    val castThisWayDescription: String
+        get() = "If you cast ${if (spellFilter == GameObjectFilter.Any) "a" else article(spellFilter.description)} " +
+            "spell this way, $outcome"
 
     /**
      * "That spell can't be countered." (Cavern of Souls, with the default [spellFilter].)
@@ -27,7 +46,7 @@ sealed interface ManaSpellRider {
      * (Boseiju, Who Shelters All, with `spellFilter = GameObjectFilter.InstantOrSorcery`.)
      *
      * On consumption the cast pipeline matches the spell against [spellFilter] using its cast
-     * characteristics and, on a match, stamps `CantBeCounteredComponent` on it. A non-matching
+     * characteristics and, on a match, marks that spell uncounterable while it is on the stack. A non-matching
      * spell (Boseiju's {C} spent on a creature spell) is left counterable — the rider is a no-op.
      *
      * @property spellFilter Which cast spells the rider makes uncounterable. [GameObjectFilter.Any]
@@ -36,11 +55,18 @@ sealed interface ManaSpellRider {
     @SerialName("MakesSpellUncounterable")
     @Serializable
     data class MakesSpellUncounterable(
-        val spellFilter: GameObjectFilter = GameObjectFilter.Any
+        override val spellFilter: GameObjectFilter = GameObjectFilter.Any
     ) : ManaSpellRider {
+        override val outcome: String get() = "that spell can't be countered"
+
         override val description: String =
-            if (spellFilter == GameObjectFilter.Any) "That spell can't be countered"
-            else "If that mana is spent on ${article(spellFilter.description)} spell, that spell can't be countered"
+            if (spellFilter == GameObjectFilter.Any) outcome.replaceFirstChar { it.uppercase() }
+            else "If that mana is spent on ${article(spellFilter.description)} spell, $outcome"
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaSpellRider {
+            val newSpellFilter = spellFilter.applyTextReplacement(replacer)
+            return if (newSpellFilter !== spellFilter) copy(spellFilter = newSpellFilter) else this
+        }
     }
 
     /**
@@ -61,6 +87,11 @@ sealed interface ManaSpellRider {
     @SerialName("ScryOnSharedTypeWithCommander")
     @Serializable
     data class ScryOnSharedTypeWithCommander(val amount: Int = 1) : ManaSpellRider {
+        override val spellFilter: GameObjectFilter get() = GameObjectFilter.Creature
+
+        override val outcome: String
+            get() = "if it shares a creature type with your commander, scry $amount"
+
         override val description: String =
             "When that mana is spent to cast a creature spell that shares a creature type with your commander, scry $amount"
     }
@@ -92,12 +123,22 @@ sealed interface ManaSpellRider {
     @SerialName("TriggersWhenSpent")
     @Serializable
     data class TriggersWhenSpent(
-        val spellFilter: GameObjectFilter,
+        override val spellFilter: GameObjectFilter,
         val effect: Effect,
+        val alsoOnActivation: Boolean = false,
     ) : ManaSpellRider {
+        override val outcome: String get() = effect.description.replaceFirstChar { it.lowercase() }
+
         override val description: String =
-            "When you spend this mana to cast ${article(spellFilter.description)} spell, " +
-                effect.description.replaceFirstChar { it.lowercase() }
+            if (alsoOnActivation) "When you spend this mana to cast a spell or activate an ability, $outcome"
+            else "When you spend this mana to cast ${article(spellFilter.description)} spell, $outcome"
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaSpellRider {
+            val newSpellFilter = spellFilter.applyTextReplacement(replacer)
+            val newEffect = effect.applyTextReplacement(replacer)
+            return if (newSpellFilter !== spellFilter || newEffect !== effect)
+                copy(spellFilter = newSpellFilter, effect = newEffect) else this
+        }
     }
 
     /**
@@ -130,7 +171,7 @@ sealed interface ManaSpellRider {
     @Serializable
     data class GrantsKeywordWhenSpent(
         val keyword: String,
-        val spellFilter: GameObjectFilter,
+        override val spellFilter: GameObjectFilter,
         val duration: Duration = Duration.EndOfTurn,
     ) : ManaSpellRider {
         init {
@@ -142,10 +183,19 @@ sealed interface ManaSpellRider {
         constructor(keyword: Keyword, spellFilter: GameObjectFilter, duration: Duration = Duration.EndOfTurn) :
             this(keyword.name, spellFilter, duration)
 
-        override val description: String =
-            "If that mana is spent on ${article(spellFilter.description)} spell, it gains " +
-                keyword.lowercase().replace('_', ' ') +
+        override val outcome: String
+            get() = "it gains " + keyword.lowercase().replace('_', ' ') +
                 (if (duration == Duration.Permanent) "" else " until end of turn")
+
+        override val description: String =
+            "If that mana is spent on ${article(spellFilter.description)} spell, $outcome"
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaSpellRider {
+            val newKeyword = replaceKeywordText(keyword, replacer)
+            val newSpellFilter = spellFilter.applyTextReplacement(replacer)
+            return if (newKeyword != keyword || newSpellFilter !== spellFilter)
+                copy(keyword = newKeyword, spellFilter = newSpellFilter) else this
+        }
     }
 
     /**
@@ -167,23 +217,39 @@ sealed interface ManaSpellRider {
      *
      * @property spellFilter Which cast spells the rider adds counters to.
      * @property counterType The kind of counter the permanent enters with.
-     * @property count How many additional counters each rider-carrying mana owes.
+     * @property count How many additional counters each rider-carrying mana owes, read as the spell is
+     *   cast with the spell itself as the source (Opal Palace: the times it was cast from the command zone).
      */
     @SerialName("EntersWithCountersWhenSpent")
     @Serializable
     data class EntersWithCountersWhenSpent(
-        val spellFilter: GameObjectFilter,
+        override val spellFilter: GameObjectFilter,
         val counterType: CounterType = CounterType.PLUS_ONE_PLUS_ONE,
-        val count: Int = 1,
+        val count: DynamicAmount = DynamicAmount.Fixed(1),
     ) : ManaSpellRider {
         init {
-            require(count > 0) { "EntersWithCountersWhenSpent needs a positive count, got $count" }
+            require(count !is DynamicAmount.Fixed || count.amount > 0) { "EntersWithCountersWhenSpent needs a positive count, got $count" }
         }
 
+        val counterText: String
+            get() = when (count) {
+                DynamicAmount.Fixed(1) -> "an additional ${counterType.printed} counter on it"
+                is DynamicAmount.Fixed -> "${count.amount} additional ${counterType.printed} counters on it"
+                else -> "a number of additional ${counterType.printed} counters on it equal to ${count.description}"
+            }
+
+        override val outcome: String
+            get() = "that creature enters with $counterText"
+
         override val description: String =
-            "If that mana is spent on ${article(spellFilter.description)} spell, that creature enters with " +
-                (if (count == 1) "an additional ${counterType.printed} counter" else "$count additional ${counterType.printed} counters") +
-                " on it"
+            "If that mana is spent on ${article(spellFilter.description)} spell, $outcome"
+
+        override fun applyTextReplacement(replacer: TextReplacer): ManaSpellRider {
+            val newSpellFilter = spellFilter.applyTextReplacement(replacer)
+            val newCount = count.applyTextReplacement(replacer)
+            return if (newSpellFilter !== spellFilter || newCount !== count)
+                copy(spellFilter = newSpellFilter, count = newCount) else this
+        }
     }
 }
 

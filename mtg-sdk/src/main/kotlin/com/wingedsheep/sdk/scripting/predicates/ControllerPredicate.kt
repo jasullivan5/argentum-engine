@@ -51,6 +51,16 @@ sealed interface ControllerPredicate {
         override val description: String = "the active player controls"
     }
 
+    /** Unlike [ControlledByActivePlayer] or [ControlledByDefendingPlayer], the title can change
+     * mid-step and can have no holder. */
+    @SerialName("ControlledByDesignationHolder")
+    @Serializable
+    data class ControlledByDesignationHolder(
+        val designation: com.wingedsheep.sdk.core.PlayerDesignation,
+    ) : ControllerPredicate {
+        override val description: String = "${designation.noun} controls"
+    }
+
     /** Any defending player during combat, relative to the active player and attack mode. */
     @SerialName("ControlledByDefendingPlayer")
     @Serializable
@@ -106,8 +116,14 @@ sealed interface ControllerPredicate {
      */
     @SerialName("ControlledByReferencedPlayer")
     @Serializable
-    data class ControlledByReferencedPlayer(val target: EffectTarget) : ControllerPredicate {
-        override val description: String = "${target.description} controls"
+    data class ControlledByReferencedPlayer(
+        val target: EffectTarget,
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+        val opponentOf: Boolean = false,
+    ) : ControllerPredicate {
+        override val description: String = if (opponentOf) "an opponent of ${target.description} controls"
+            else "${target.description} controls"
     }
 
     // =============================================================================
@@ -199,7 +215,12 @@ sealed interface ControllerPredicate {
     @SerialName("ControllerNot")
     @Serializable
     data class Not(val predicate: ControllerPredicate) : ControllerPredicate {
-        override val description: String = "not ${predicate.description}"
+        override val description: String = when (predicate) {
+            ControlledByYou -> "you don't control"
+            ControlledByOpponent -> "your team controls"
+            OwnedByYou -> "you don't own"
+            else -> "not ${predicate.description}"
+        }
     }
 }
 

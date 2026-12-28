@@ -6,6 +6,7 @@ import com.wingedsheep.gameserver.auth.MagicLinkService
 import com.wingedsheep.gameserver.friends.FriendPresenceBroadcaster
 import org.springframework.beans.factory.ObjectProvider
 import com.wingedsheep.gameserver.lobby.LobbyState
+import com.wingedsheep.gameserver.lobby.mayExile
 import com.wingedsheep.gameserver.protocol.ClientMessage
 import com.wingedsheep.gameserver.protocol.ErrorCode
 import com.wingedsheep.gameserver.protocol.GameOverReason
@@ -16,6 +17,7 @@ import com.wingedsheep.engine.limited.BoosterGenerator
 import com.wingedsheep.gameserver.session.PlayerIdentity
 import com.wingedsheep.gameserver.session.PlayerSession
 import com.wingedsheep.gameserver.session.SessionRegistry
+import com.wingedsheep.sdk.model.DraftAbility
 import com.wingedsheep.sdk.model.EntityId
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
@@ -295,9 +297,7 @@ class ConnectionHandler(
                         when {
                             // Player needs to choose cards to put on bottom
                             gameSession.isAwaitingBottomCards(identity.playerId) -> {
-                                val hand = gameSession.getHand(identity.playerId)
-                                val cardsToBottom = gameSession.getCardsToBottom(identity.playerId)
-                                sender.send(session, ServerMessage.ChooseBottomCards(hand, cardsToBottom))
+                                gameSession.getChooseBottomCardsMessage(identity.playerId)?.let { sender.send(session, it) }
                             }
                             // Player hasn't made mulligan decision yet
                             gameSession.isMulliganPhase && !gameSession.hasMulliganComplete(identity.playerId) -> {
@@ -455,7 +455,9 @@ class ConnectionHandler(
             if (lobby != null) {
                 when (lobby.state) {
                     LobbyState.WAITING_FOR_PLAYERS, LobbyState.DRAFTING, LobbyState.DECK_BUILDING -> {
-                        lobby.removePlayer(identity.playerId)
+                        if (vacateDraftSeatCallback?.invoke(lobby, identity.playerId) != true) {
+                            lobby.removePlayer(identity.playerId)
+                        }
                         // `removePlayer` only really removes while WAITING_FOR_PLAYERS; during a draft
                         // or deck building it keeps the seat so the player can rejoin. A bracket can
                         // already exist by then (it is created early, for matchups), so when the seat
@@ -683,6 +685,7 @@ class ConnectionHandler(
 
     private fun broadcastLobbyUpdate(lobby: com.wingedsheep.gameserver.lobby.TournamentLobby) {
         lobby.players.forEach { (playerId, playerState) ->
+            if (lobby.isSeatVacant(playerId)) return@forEach
             val ws = playerState.identity.webSocketSession
             if (ws != null && ws.isOpen) {
                 sender.send(ws, lobby.buildLobbyUpdate(playerId))
@@ -695,6 +698,8 @@ class ConnectionHandler(
     var broadcastStateUpdateCallback: ((com.wingedsheep.gameserver.session.GameSession, List<com.wingedsheep.engine.core.GameEvent>) -> Unit)? = null
     var sendActiveMatchesToPlayerCallback: ((PlayerIdentity, WebSocketSession) -> Unit)? = null
     var handleAbandonCallback: ((String, EntityId) -> Unit)? = null
+    /** Returns false when the lobby has no draft seat to keep, so the player is removed the usual way. */
+    var vacateDraftSeatCallback: ((com.wingedsheep.gameserver.lobby.TournamentLobby, EntityId) -> Boolean)? = null
     var restoreSpectatingCallback: ((PlayerIdentity, PlayerSession, WebSocketSession, String) -> Unit)? = null
     var lobbyReconnectCallback: ((WebSocketSession, PlayerIdentity, PlayerSession, String) -> Unit)? = null
     var quickGameLobbyReconnectCallback: ((WebSocketSession, EntityId, String) -> Unit)? = null
@@ -709,27 +714,13 @@ class ConnectionHandler(
         /** Minimum seconds a player must be disconnected before they can be kicked */
         const val KICK_MINIMUM_DISCONNECT_SECONDS = 120
 
-        /**
-         * Mana cost string for the sealed/draft deckbuilder. A split card (Rooms, fused split
-         * cards) has no single printed cost — its top-level [CardDefinition.manaCost] is empty —
-         * so we join each face's cost with " // " (e.g. "{U} // {4}{U}"). The client renders that
-         * with a slash separator, and its mana-curve / land-suggestion logic sums the pips across
-         * both halves (a split card's mana value while not on the stack is the combined mana value
-         * of its halves). Null when the card has no printed cost at all (e.g. lands).
-         */
-        private fun sealedManaCost(card: com.wingedsheep.sdk.model.CardDefinition): String? {
-            if (card.layout == com.wingedsheep.sdk.model.CardLayout.SPLIT && card.cardFaces.isNotEmpty()) {
-                return card.cardFaces.joinToString(" // ") { it.manaCost.toString() }
-                    .takeIf { it.isNotBlank() }
-            }
-            return if (card.manaCost.symbols.isEmpty()) null else card.manaCost.toString()
-        }
-
         fun cardToSealedCardInfo(card: com.wingedsheep.sdk.model.CardDefinition): ServerMessage.SealedCardInfo {
             val backFace = card.backFace
             return ServerMessage.SealedCardInfo(
                 name = card.name,
-                manaCost = sealedManaCost(card),
+                // A split card's halves side by side, as printed; the client renders the slash. Null
+                // when the card has no cost.
+                manaCost = card.printedManaCost.ifBlank { null },
                 typeLine = card.typeLine.toString(),
                 rarity = card.metadata.rarity.name,
                 imageUri = card.metadata.imageUri,
@@ -751,6 +742,10 @@ class ConnectionHandler(
                 keywords = card.keywords.map { it.name }.sorted(),
                 canBeCommander = com.wingedsheep.sdk.model.CommanderEligibility.isLegalCommander(card),
                 partnerAbilities = com.wingedsheep.sdk.model.CommanderEligibility.partnerKinds(card).map { it.description },
+                commanderIdentityException = com.wingedsheep.sdk.model.CommanderEligibility.identityException(card),
+                conspiracy = card.script.conspiracy,
+                draftAbility = card.script.draftAbility,
+                pregameExile = DraftAbility.entries.filter { it.mayExile(card) }.map { it.name },
             )
         }
     }

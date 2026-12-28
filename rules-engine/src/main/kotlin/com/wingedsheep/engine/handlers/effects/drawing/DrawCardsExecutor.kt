@@ -5,7 +5,6 @@ import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.handlers.DynamicAmountEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
-import com.wingedsheep.engine.handlers.actions.ability.CycleCardHandler
 import com.wingedsheep.engine.handlers.continuations.CoreAutoResumerModule
 import com.wingedsheep.engine.handlers.effects.EffectExecutor
 import com.wingedsheep.engine.registry.CardRegistry
@@ -43,16 +42,15 @@ class DrawCardsExecutor(
         context: EffectContext
     ): EffectResult {
         val playerIds = context.resolvePlayerTargets(effect.target, state)
-        if (playerIds.isEmpty()) {
-            return EffectResult.error(state, "No valid player for draw")
-        }
+        // A chosen player can leave before resolution. Skip the draw and continue the spell.
+        if (playerIds.isEmpty()) return EffectResult.success(state)
 
         val count = amountEvaluator.evaluate(state, effect.count, context)
 
         var currentState = state
         val allEvents = mutableListOf<GameEvent>()
         for (playerId in playerIds) {
-            val result = executeDraws(currentState, playerId, count, context = context)
+            val result = executeDraws(currentState, playerId, count, context = context, cycledCardId = context.cycledCardId)
             currentState = result.state
             allEvents.addAll(result.events)
             if (result.pendingDecision != null) {
@@ -68,8 +66,7 @@ class DrawCardsExecutor(
      * This is a public API used by several call sites beyond this executor:
      *  - [DrawPhaseManager] when performing the draw-step draw,
      *  - [CoreAutoResumerModule] when auto-resuming `DrawReplacementRemainingDrawsContinuation`
-     *    and `CycleDrawContinuation`,
-     *  - [CycleCardHandler] for the draw that follows cycling.
+     *    and `CycleDrawContinuation`.
      *
      * @param isDrawStep `true` when this is the active player's draw-step
      *     draw (sets `isDrawStep` on the shield consumer and static replacement

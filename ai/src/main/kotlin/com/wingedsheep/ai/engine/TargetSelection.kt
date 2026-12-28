@@ -1,23 +1,34 @@
 package com.wingedsheep.ai.engine
 
+import com.wingedsheep.ai.engine.knowledge.EffectWalker
+import com.wingedsheep.sdk.scripting.effects.ChangeWordInTextEffect
+import com.wingedsheep.engine.handlers.effects.permanent.types.ChangeWordInTextExecutor
+import com.wingedsheep.sdk.scripting.effects.DividedDamageEffect
+import com.wingedsheep.sdk.scripting.effects.PreventDamageEffect
+import com.wingedsheep.engine.handlers.effects.AnnouncedDivision
+import com.wingedsheep.sdk.scripting.effects.Effect
+import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.ai.engine.evaluation.BoardPresence
+import com.wingedsheep.ai.engine.knowledge.CardIntentAnalyzer
+import com.wingedsheep.ai.engine.knowledge.HostAnimation
 import com.wingedsheep.ai.engine.knowledge.IntentCatalog
 import com.wingedsheep.ai.engine.knowledge.IntentTag
 import com.wingedsheep.ai.engine.knowledge.TargetPolarity
+import com.wingedsheep.engine.mechanics.AbsorbInstances
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
+import com.wingedsheep.engine.state.components.battlefield.DamageComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.core.ActivateAbility
 import com.wingedsheep.engine.core.ActivationModalTargetContinuation
 import com.wingedsheep.engine.core.AlternativeCostType
 import com.wingedsheep.engine.core.CastSpell
+import com.wingedsheep.engine.core.AttachToChosenHostContinuation
 import com.wingedsheep.engine.core.ChooseTargetsDecision
 import com.wingedsheep.engine.core.StormCopyTargetContinuation
 import com.wingedsheep.engine.core.Suspension
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent
 import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent
-import com.wingedsheep.engine.core.CopyTriggeredAbilityTargetContinuation
-import com.wingedsheep.engine.core.CopyActivatedAbilityTargetContinuation
 import com.wingedsheep.engine.core.CopyAbilityTargetContinuation
 import com.wingedsheep.engine.state.components.stack.TargetsComponent
 import com.wingedsheep.engine.core.TriggerModalTargetSelectionContinuation
@@ -37,6 +48,7 @@ import com.wingedsheep.engine.state.components.identity.PlayerComponent
 import com.wingedsheep.engine.state.components.player.PlayerLostComponent
 import com.wingedsheep.engine.state.components.stack.ChosenTarget
 import com.wingedsheep.sdk.core.Format
+import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AdditionalCostPayment
@@ -97,8 +109,16 @@ object TargetSelection {
             // spell's target — has no board presence to read, and [BoardPresence.permanentValue]
             // priced a creature card there below a land. It is worth what it would be once it
             // lands: [BoardPresence.spellValue]'s printed-stats reading, a land a flat little. It is
-            // nobody's permanent, so it keeps the sign of one of ours.
-            -(BoardPresence.spellValue(state, projected, card, playerId, intents) ?: if (card.isLand) OFF_BATTLEFIELD_LAND else 0.0)
+            // nobody's permanent, so it keeps the sign of one of ours. An instant or sorcery never
+            // lands; in a graveyard it is worth a little more than a land, the dearest most — the
+            // best to cast again for free. On the stack it stays unranked.
+            -(BoardPresence.spellValue(state, projected, card, playerId, intents)
+                ?: when {
+                    card.isLand -> OFF_BATTLEFIELD_LAND
+                    inAGraveyardOrExile(state, entityId) ->
+                        OFF_BATTLEFIELD_SPELL + card.manaValue * OFF_BATTLEFIELD_SPELL_PER_MANA
+                    else -> 0.0
+                })
         } else if (card != null && intents.isEnabled) {
             // Phase 6. This branch used to be a flat `0.0`, which meant an opponent's Oblivion
             // Ring ranked exactly as high as an untapped Forest and *equally* as high as nothing —
@@ -130,6 +150,9 @@ object TargetSelection {
          */
         polarityFromEffect: Boolean = false,
     ): (EntityId) -> Double {
+        val activation = action.action as? ActivateAbility
+        val name = activation?.let { state.getEntity(it.sourceId)?.get<CardComponent>()?.name }
+        val ability = if (name != null) intents.activatedAbility(name, activation.abilityId) else null
         if (polarityFromEffect) {
             // An Aura that helps one kind of host and hurts the rest (Sea Legs): each candidate is
             // ranked on its own side — our Pirates as gifts, their non-Pirates as curses — and
@@ -137,19 +160,38 @@ object TargetSelection {
             hostSplitPolarity(state, action, intents)?.let { polarityOf ->
                 return { entityId -> sidedRank(state, entityId, playerId, intents, polarityOf(entityId)) }
             }
+            // Changing a word does nothing to a target without one: those go last on either side.
+            changeableWords(state, action, ability?.effect, intents)?.let { words ->
+                return { entityId ->
+                    val inert = ChangeWordInTextExecutor.relevantWords(state, entityId).none(words::contains)
+                    rank(state, entityId, playerId, intents) - if (inert) NO_CHANGEABLE_WORD else 0.0
+                }
+            }
             // One polarity per action: a multi-slot action whose slots disagree ("target creature
             // you control fights target creature you don't") reads UNKNOWN here and keeps the
             // removal ranking; [slotRanker] then gives a slot read as beneficial its own order.
             val polarity = polarities(state, action, intents).distinct().singleOrNull()
             if (polarity == TargetPolarity.BENEFICIAL) {
+                // An Aura that raises a body on its host (Animate Artifact) is wasted on a permanent it
+                // does nothing for: behind every host of ours that gets one, ahead of theirs.
+                hostAnimation(state, action, intents)?.let { animation ->
+                    return { entityId ->
+                        val manaValue = state.getEntity(entityId)?.get<CardComponent>()?.manaValue ?: 0
+                        if (animation.raisesBody(state.projectedState, entityId, manaValue) || isTheirs(state, entityId, playerId)) {
+                            -rank(state, entityId, playerId, intents)
+                        } else 0.0
+                    }
+                }
                 // Our best permanent first, theirs last; ourselves ahead of an opponent.
                 return { entityId -> -rank(state, entityId, playerId, intents) }
             }
-            if (polarity == TargetPolarity.HARMFUL) return { entityId -> harmfulRank(state, entityId, playerId, intents) }
+            if (polarity == TargetPolarity.HARMFUL) {
+                val hit = activation?.sourceId?.takeIf {
+                    ability != null && CardIntentAnalyzer.exiledCardHitsSource(ability.effect, ability.targetRequirements)
+                }
+                return { entityId -> harmfulRank(state, entityId, playerId, intents, hit) }
+            }
         }
-        val activation = action.action as? ActivateAbility
-        val name = activation?.let { state.getEntity(it.sourceId)?.get<CardComponent>()?.name }
-        val ability = if (name != null) intents.activatedAbility(name, activation.abilityId) else null
         val effect = ability?.effect as? ModifyStatsEffect
         val requirement = ability?.targetRequirements?.singleOrNull()
         val targetsRequirement = when (val target = effect?.target) {
@@ -168,6 +210,30 @@ object TargetSelection {
     }
 
     /**
+     * The words [action] can replace in its target's text ([ChangeWordInTextEffect]: Alter Reality,
+     * Glamerdye, Crystal Spray), or null when it changes none. "Target spell or permanent" is nearly
+     * the whole table, and the usual ranking put our creatures and every spell behind the lands, so
+     * the few targets the simulation tries left out the Terror to turn off and the protection to turn.
+     */
+    private fun changeableWords(
+        state: GameState,
+        action: LegalAction,
+        activated: Effect?,
+        intents: IntentCatalog,
+    ): List<String>? {
+        val effect = activated ?: (action.action as? CastSpell)
+            ?.takeIf { !it.castFaceDown && it.faceIndex == null && !it.castFused }
+            ?.let { state.getEntity(it.cardId)?.get<CardComponent>()?.name }
+            ?.let(intents::definition)?.script?.spellEffect
+            ?: return null
+        val change = EffectWalker.leaves(effect).filterIsInstance<ChangeWordInTextEffect>().firstOrNull() ?: return null
+        return ChangeWordInTextExecutor.wordsFor(change.categories)
+    }
+
+    /** Puts a target with no word to change behind every target with one, on its own side of the table. */
+    private const val NO_CHANGEABLE_WORD = 1000.0
+
+    /**
      * The polarity of each candidate for [action]'s enchant slot, when it casts an Aura whose effect
      * turns on the host's creature or card type ([HostSplit]) — read off the candidate's projected
      * types, so a changeling or a granted type counts. Null for any other action.
@@ -180,6 +246,13 @@ object TargetSelection {
         val split = intents.spellHostSplit(name) ?: return null
         val projected = state.projectedState
         return { entityId -> split.polarityFor(split.trait.of(projected, entityId)) }
+    }
+
+    private fun hostAnimation(state: GameState, action: LegalAction, intents: IntentCatalog): HostAnimation? {
+        val cast = action.action as? CastSpell ?: return null
+        if (cast.castFaceDown || cast.faceIndex != null || cast.castFused) return null
+        val name = state.getEntity(cast.cardId)?.get<CardComponent>()?.name ?: return null
+        return intents.spellHostAnimation(name)
     }
 
     /** [rank] read for a candidate of one-sided [polarity], [RIGHT_SIDE] ahead when it sits on that side. */
@@ -204,11 +277,26 @@ object TargetSelection {
      * ("exile target card from a graveyard", Scavenging Ooze; Junktroller's tuck) wants the
      * opponent's best card. An opponent's graveyard card ranks by its value, ahead of all of ours.
      */
-    private fun harmfulRank(state: GameState, entityId: EntityId, playerId: EntityId, intents: IntentCatalog): Double {
+    private fun harmfulRank(
+        state: GameState, entityId: EntityId, playerId: EntityId, intents: IntentCatalog, hit: EntityId?,
+    ): Double {
         val value = rank(state, entityId, playerId, intents)
         val owner = state.getEntity(entityId)?.get<OwnerComponent>()?.playerId ?: return value
         if (entityId !in state.getZone(owner, Zone.GRAVEYARD) || !state.isOpponentTo(owner, playerId)) return value
-        return -value + OPPONENT_GRAVEYARD_CARD
+        // Keep a safe enemy target first even when the search can simulate only one candidate.
+        val safe = hit != null && !exiledCardKills(state, entityId, hit, intents)
+        return -value + OPPONENT_GRAVEYARD_CARD + if (safe) RIGHT_SIDE else 0.0
+    }
+
+    private fun exiledCardKills(state: GameState, card: EntityId, source: EntityId, intents: IntentCatalog): Boolean {
+        val projected = state.projectedState
+        if (projected.hasKeyword(source, Keyword.INDESTRUCTIBLE)) return false
+        val power = intents.predicates?.amounts?.offBattlefieldStat(state, card, true, projected) ?: return false
+        val damage = power - AbsorbInstances.total(state, projected, source)
+        if (damage <= 0) return false
+        if (state.getEntity(card)?.get<CardComponent>()?.baseKeywords?.contains(Keyword.DEATHTOUCH) == true) return true
+        val marked = state.getEntity(source)?.get<DamageComponent>()?.amount ?: 0
+        return damage + marked >= (projected.getToughness(source) ?: return false)
     }
 
     /** Puts an opponent's graveyard card ahead of ours in [harmfulRank], as [rank]'s +10 does for permanents. */
@@ -250,16 +338,17 @@ object TargetSelection {
      * a slot whose own reading is [TargetPolarity.BENEFICIAL] beside a harmful one ("target creature
      * you control deals damage equal to its power to target creature you don't control") would
      * keep the removal ranking, which orders our own creatures worst first. That slot ranks our
-     * best first instead; every other slot keeps [actionRanker].
+     * best first instead; every other slot, and an action's only slot, keeps [actionRanker].
      */
     fun slotRanker(
         state: GameState,
         playerId: EntityId,
         intents: IntentCatalog,
         actionRanker: (EntityId) -> Double,
-        slotPolarity: TargetPolarity?,
+        slotPolarities: List<TargetPolarity>,
+        index: Int,
     ): (EntityId) -> Double =
-        if (slotPolarity == TargetPolarity.BENEFICIAL) { entityId -> -rank(state, entityId, playerId, intents) }
+        if (slotPolarities.size > 1 && slotPolarities.getOrNull(index) == TargetPolarity.BENEFICIAL) { entityId -> -rank(state, entityId, playerId, intents) }
         else actionRanker
 
     /**
@@ -441,14 +530,43 @@ object TargetSelection {
                 copySlots(intents.effectTargetPolarities(it, answer.spellTargetRequirements, answer.spellName),
                     answer.spellTargetRequirements, decision.targetRequirements.size)
             } ?: emptyList()
+            // "Attach this Aura to another instant card in a graveyard" (Spellweaver Volute): the new
+            // host is picked for what the Aura does with it, as the one it was cast on was. An Aura
+            // moved between permanents keeps the open reading its simulation settles.
+            is AttachToChosenHostContinuation -> graveyardAuraName(state, answer, intents)
+                ?.let(intents::spellTargetPolarities).orEmpty()
             is CopyAbilityTargetContinuation -> abilityCopySlots(state, answer.abilityEntityId, answer.targetRequirements, decision, intents)
-            is CopyActivatedAbilityTargetContinuation -> abilityCopySlots(state, answer.abilityEntityId, answer.targetRequirements, decision, intents)
-            is CopyTriggeredAbilityTargetContinuation -> abilityCopySlots(state, answer.abilityEntityId, answer.targetRequirements, decision, intents)
             else -> emptyList()
         }
         return decision.targetRequirements.mapNotNull { req ->
             read.getOrNull(req.index)?.let { req.index to it }
         }.toMap()
+    }
+
+    /**
+     * The size of the prevention shield a triggered ability divides among the targets [decision]
+     * asks for (Angel of Salvation), or null when it divides none.
+     */
+    fun dividedPreventionPool(state: GameState, decision: ChooseTargetsDecision, intents: IntentCatalog): Int? =
+        dividedPool<PreventDamageEffect>(state, decision, intents)
+
+    /** The damage a triggered ability divides among the targets [decision] asks for (Magmatic Core), or null. */
+    fun dividedDamagePool(state: GameState, decision: ChooseTargetsDecision, intents: IntentCatalog): Int? =
+        dividedPool<DividedDamageEffect>(state, decision, intents)
+
+    /** The amount the engine will divide, should the trigger [decision] is for announce a division of kind [E]. */
+    private inline fun <reified E : Effect> dividedPool(
+        state: GameState,
+        decision: ChooseTargetsDecision,
+        intents: IntentCatalog,
+    ): Int? {
+        val suspension = state.peekContinuation() as? Suspension ?: return null
+        if (suspension.question.id != decision.id) return null
+        val trigger = suspension.answer as? TriggeredAbilityContinuation ?: return null
+        val division = AnnouncedDivision.of(trigger.effect) as? E ?: return null
+        val amounts = intents.predicates?.amounts ?: return null
+        val context = EffectContext.forTriggeredAbility(trigger.onStack(), emptyList(), emptyList()).forAbilityResolution(state)
+        return AnnouncedDivision.total(state, division, context, amounts)
     }
 
     private fun abilityCopySlots(
@@ -549,11 +667,11 @@ object TargetSelection {
      * covers the battlefield only, so the stack falls back to [ControllerComponent]). A teammate
      * is ours (CR 810).
      *
-     * [taken]: the slot's effect puts its graveyard card under our control whoever owns it
-     * ([takenSlots]), so a card in any graveyard is ours to take.
+     * [taken]: the slot's effect puts its graveyard or exiled card under our control whoever owns it
+     * ([takenSlots]), so a card in any graveyard or in exile is ours to take.
      */
     private fun sideOf(state: GameState, entityId: EntityId, playerId: EntityId, taken: Boolean = false): Side {
-        if (taken && inAGraveyard(state, entityId)) return Side.OURS
+        if (taken && inAGraveyardOrExile(state, entityId)) return Side.OURS
         val controller = when {
             state.getEntity(entityId)?.get<PlayerComponent>() != null -> entityId
             else -> state.projectedState.getController(entityId)
@@ -566,9 +684,9 @@ object TargetSelection {
         }
     }
 
-    private fun inAGraveyard(state: GameState, entityId: EntityId): Boolean {
+    private fun inAGraveyardOrExile(state: GameState, entityId: EntityId): Boolean {
         val owner = state.getEntity(entityId)?.get<OwnerComponent>()?.playerId ?: return false
-        return entityId in state.getZone(owner, Zone.GRAVEYARD)
+        return entityId in state.getZone(owner, Zone.GRAVEYARD) || entityId in state.getZone(owner, Zone.EXILE)
     }
 
     /**
@@ -608,10 +726,18 @@ object TargetSelection {
             is TriggerModalTargetSelectionContinuation ->
                 answer.chosenModeIndices.getOrNull(answer.currentOrdinal)?.let(answer.modes::getOrNull)
                     ?.let { intents.effectTakenSlots(it.effect, it.targetRequirements) }.orEmpty()
+            is AttachToChosenHostContinuation -> graveyardAuraName(state, answer, intents)
+                ?.let(intents::spellTakenSlots).orEmpty()
             // A copy's slots are re-aligned by [copySlots]; a copied reanimation keeps the owner-sided reading.
             else -> emptySet()
         }
     }
+
+    /** The single Aura being attached anew, when its enchant slot takes a graveyard card; else null. */
+    private fun graveyardAuraName(state: GameState, move: AttachToChosenHostContinuation, intents: IntentCatalog): String? =
+        move.attachmentIds.singleOrNull()
+            ?.let { state.getEntity(it)?.get<CardComponent>()?.name }
+            ?.takeIf { intents.spellTakenSlots(it).isNotEmpty() }
 
     /**
      * For spells/abilities that require target selection, fill in heuristic
@@ -680,7 +806,17 @@ object TargetSelection {
                 counts += 0
                 continue
             }
-            val picks = pick(state, info, worth, slotRanker(state, playerId, intents, rankTarget, slotPolarities.getOrNull(index)))
+            // A required target in an earlier slot satisfies the whole announcement. An
+            // optional slot may be skipped if it would force a target we don't want.
+            val required = info.requiredTargets
+            val slot = if (required != null && targetInfos.any { it.requiredTargets?.any(chosenIds::contains) == true })
+                info.copy(requiredTargets = null) else info
+            if (slot.requiredTargets != null && slot.minTargets == 0 &&
+                slot.requiredTargets.orEmpty().any(available::contains) && slot.requiredTargets.orEmpty().none(worth::contains)) {
+                counts += 0
+                continue
+            }
+            val picks = pick(state, slot, worth, slotRanker(state, playerId, intents, rankTarget, slotPolarities, index))
             if (picks.isEmpty()) {
                 return if (targetInfos.drop(index).all { it.minTargets == 0 }) {
                     finish()
@@ -824,7 +960,14 @@ object TargetSelection {
                 if (info.minTargets == 0) extend(index + 1, chosen, chosenIds)
                 return
             }
-            val tried = if (perSide) simulationCandidates(state, ranked, 1, playerId, polarity) else ranked.take(1)
+            // Include a required choice in modal simulations even when it is not the best
+            // target in isolation. Other modes may already have covered the requirement.
+            val required = info.requiredTargets?.let { matches -> ranked.firstOrNull { it in matches } }
+            val tried = when {
+                required == null -> if (perSide) simulationCandidates(state, ranked, 1, playerId, polarity) else ranked.take(1)
+                perSide -> (listOf(required) + simulationCandidates(state, ranked, 1, playerId, polarity)).distinct()
+                else -> listOf(required)
+            }
             for (target in tried) {
                 extend(index + 1, chosen + toChosenTarget(state, info, target, playerId), chosenIds + target)
             }
@@ -857,6 +1000,12 @@ object TargetSelection {
 
     /** A land card off the battlefield, for [rank]: worth having back, less than any spell. */
     private const val OFF_BATTLEFIELD_LAND = 0.5
+
+    /** An instant or sorcery card in a graveyard: a spell to use again beats a land. */
+    private const val OFF_BATTLEFIELD_SPELL = 0.6
+
+    /** Added to [OFF_BATTLEFIELD_SPELL] per point of mana value: a tie-break, no more. */
+    private const val OFF_BATTLEFIELD_SPELL_PER_MANA = 0.01
 
     /**
      * Pay a non-mana escalate cost (CR 702.120a) for the modes just chosen — one cost per mode
@@ -924,7 +1073,7 @@ object TargetSelection {
      * The heuristic picks for one requirement: the best-ranked candidate, or — when the requirement
      * demands several ("two target creatures") — the best [TargetInfo.minTargets] of them, each
      * from a controller not already used when [TargetInfo.differentControllers] is set. Returns
-     * fewer than required when [available] can't supply them; empty when it is empty.
+     * fewer than required when [available] can't supply them; empty when it is empty or an X of 0 takes none.
      */
     fun pick(
         state: GameState,
@@ -932,6 +1081,17 @@ object TargetSelection {
         available: List<EntityId>,
         rankTarget: (EntityId) -> Double,
     ): List<EntityId> {
+        // "X target lands" at X = 0 takes none. A cap of 0 that isn't X itself is only unread yet:
+        // "up to twice X target cards" (Erebos's Intervention) is offered as 0 before X is known.
+        if (info.maxTargets == 0 && info.xConstrainsCount) return emptyList()
+        // Reserve one pick for the best required candidate compatible with the remaining picks.
+        // Others, including further matches, compete at their ordinary rank.
+        info.requiredTargets?.filter(available::contains)?.sortedByDescending(rankTarget)?.forEach { forced ->
+            val picks = pick(state, info.copy(requiredTargets = null), available) {
+                if (it == forced) Double.POSITIVE_INFINITY else rankTarget(it)
+            }
+            if (forced in picks && picks.size >= info.minTargets) return picks
+        }
         if (info.exclusiveGroups != null || info.distinctCategories != null) return com.wingedsheep.engine.core.constrainedTargetSelection(
             available, info.minTargets, minOf(info.maxTargets, maxOf(1, info.minTargets)), info.selectionGroups,
             info.exclusiveGroups, rankTarget, info.distinctCategories)
@@ -1008,7 +1168,8 @@ object TargetSelection {
                         minTargets = action.minTargets,
                         maxTargets = action.targetCount,
                         validTargets = targets,
-                        targetZone = null
+                        targetZone = null,
+                        xConstrainsCount = action.xConstrainsTargetCount
                     )
                 )
             }
@@ -1030,14 +1191,17 @@ object TargetSelection {
             // spell/ability (Reprieve, or Sandman's "target land card from your graveyard")
             // surfaces `validTargets` with `targetZone = null`. So fall back to authoritative
             // game state and build the variant the target's actual zone demands:
-            //  - a spell on the stack must become a `ChosenTarget.Spell`, not a `Permanent`
+            //  - a spell or ability on the stack must become a `ChosenTarget.Spell`, not a `Permanent`
             //    (else the engine rejects the cast, "Target must be a spell on the stack");
             //  - a card in a non-battlefield zone (graveyard/exile/hand/library/command) must
             //    become a `ChosenTarget.Card` carrying that zone, not a `Permanent` (else the
             //    engine rejects it — e.g. Sandman's graveyard land — and the AI re-picks the
             //    same failing activation forever).
             // Mirrors the web client's target-payload builder (pipelinePhases.ts).
-            val isSpell = state.isSpellOnStack(entityId)
+            // An activated or triggered ability on the stack ("counter target activated or
+            // triggered ability", Trickbind, Tishana's Tidebinder) is a stack object too, and the
+            // engine takes it as a `ChosenTarget.Spell` just the same.
+            val isSpell = state.isSpellOnStack(entityId) || entityId in state.stack
             val isPlayer = state.getEntity(entityId)?.get<PlayerComponent>() != null
             val cardZone = zoneOfCardTarget(state, entityId)
             when {

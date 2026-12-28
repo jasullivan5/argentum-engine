@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
  * [com.wingedsheep.sdk.scripting.AdditionalCostPayment].
  */
 @Serializable
-enum class AdditionalCostSelectionKind { SACRIFICE, DISCARD, EXILE, TAP, RETURN_TO_HAND, PUT_COUNTERS }
+enum class AdditionalCostSelectionKind { SACRIFICE, DISCARD, EXILE, TAP, RETURN_TO_HAND, PUT_COUNTERS, BLIGHT, VARIABLE_PERMANENTS, REMOVE_COUNTERS }
 
 /**
  * Pause/resume frame for choosing how to pay one selection-requiring additional cost during a
@@ -31,6 +31,8 @@ data class CastSpellAdditionalCostContinuation(
     val casterId: EntityId,
     val baseCastAction: CastSpell,
     val costKind: AdditionalCostSelectionKind,
+    /** For [AdditionalCostSelectionKind.REMOVE_COUNTERS]: the counters each option can give up, by kind. */
+    val counters: Map<EntityId, Map<com.wingedsheep.sdk.core.CounterType, Int>> = emptyMap(),
 ) : AnswerContinuation
 
 /**
@@ -58,4 +60,36 @@ data class CastCostChoiceContinuation(
     val baseCastAction: CastSpell,
     val slot: com.wingedsheep.sdk.scripting.ChoiceSlot,
     val offeredIndices: List<Int>,
+) : AnswerContinuation
+
+/**
+ * The way of paying an either/or additional cost ([CastSpell.costLeg]) a cast made while an effect
+ * resolves still has to announce (CR 601.2b). [offeredLegs] are the leg indices behind the
+ * decision's options, in order; the pause precedes every payment.
+ */
+@Serializable
+data class CastCostLegContinuation(
+    val baseCastAction: CastSpell,
+    val offeredLegs: List<Int>,
+) : AnswerContinuation
+
+/** The promised mode is fixed. Bind a non-target recipient before paying for the spell. */
+@Serializable
+data class CastGiftRecipientContinuation(
+    val baseCastAction: CastSpell,
+    val opponents: List<EntityId>,
+    val choosingMode: Boolean = false,
+) : AnswerContinuation
+
+/** Both assist decisions precede payment. The helper and amount never come from the cast action. */
+@Serializable
+data class CastAssistContinuation(
+    val action: CastSpell,
+    val cost: com.wingedsheep.sdk.core.ManaCost,
+    val candidates: List<EntityId>,
+    val sourceName: String,
+    val helper: EntityId? = null,
+    val amounts: List<Int> = emptyList(),
+    /** The becomes-target self-grants as targets were chosen: mana made since doesn't count (CR 601.2c, 601.2g). */
+    val selfGrantsAsTargeted: Map<com.wingedsheep.sdk.model.EntityId, List<com.wingedsheep.sdk.scripting.AbilityId>>? = null,
 ) : AnswerContinuation

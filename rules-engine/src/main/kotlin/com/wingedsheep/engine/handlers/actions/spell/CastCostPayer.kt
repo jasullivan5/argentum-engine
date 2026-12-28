@@ -1,8 +1,6 @@
 package com.wingedsheep.engine.handlers.actions.spell
 
-import com.wingedsheep.engine.state.LifePaymentPurpose
 
-import com.wingedsheep.engine.mechanics.mana.withSpendingColors
 import com.wingedsheep.engine.core.AlternativeCostType
 import com.wingedsheep.engine.core.CastSpell
 import com.wingedsheep.engine.core.ManaSpentEvent
@@ -12,7 +10,6 @@ import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.CostHandler
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.effects.ZoneEntryOptions
-import com.wingedsheep.engine.handlers.costs.ForageCostResolver
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.effects.bend.BendEvents
 import com.wingedsheep.engine.handlers.effects.life.LifePaymentService
@@ -31,17 +28,21 @@ import com.wingedsheep.engine.mechanics.mana.ManaSolver
 import com.wingedsheep.engine.mechanics.mana.ManaSourceRestrictedPayment
 import com.wingedsheep.engine.mechanics.mana.SpellPaymentContext
 import com.wingedsheep.engine.mechanics.mana.spellPaymentContextFor
+import com.wingedsheep.engine.mechanics.mana.spellSubtypesOf
+import com.wingedsheep.engine.mechanics.mana.withSpendingColors
+import com.wingedsheep.engine.mechanics.withCastingCostsOf
 import com.wingedsheep.engine.registry.CardRegistry
-import com.wingedsheep.engine.state.activeManaSpendingScope
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.LifePaymentPurpose
 import com.wingedsheep.engine.state.PendingOneSpellAnyManaType
 import com.wingedsheep.engine.state.ZoneKey
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
+import com.wingedsheep.engine.state.activeManaSpendingScope
 import com.wingedsheep.engine.state.components.combat.AttackingComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.state.components.identity.CommanderComponent
+import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.engine.state.components.player.ManaSpentOnSpellsThisTurnComponent
-import com.wingedsheep.engine.state.components.stack.captureEntitySnapshots
 import com.wingedsheep.engine.state.permissions.activeMayPlayFor
 import com.wingedsheep.sdk.core.BendType
 import com.wingedsheep.sdk.core.Color
@@ -53,6 +54,7 @@ import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AdditionalCost
 import com.wingedsheep.sdk.scripting.ChoiceSlot
 import com.wingedsheep.sdk.scripting.KeywordAbility
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
 
 /** What paying a cast's costs produced, for the stages after it. */
 internal class CastPayment(
@@ -61,8 +63,6 @@ internal class CastPayment(
     val manaSpent: Int,
     /** The first mana-spent event, carrying the per-colour breakdown mana-spent triggers read. */
     val manaSpentEvent: ManaSpentEvent?,
-    /** Cast from a graveyard through a forage permission (Osteomancer Adept) — the entry rider's cue. */
-    val isForageCast: Boolean,
 )
 
 /** The alternative costs whose non-mana portion returns a creature you control to hand. */
@@ -120,7 +120,8 @@ internal class CastCostPayer(
      * Pays everything the cast owes into [ledger], in the order the rules put it: the additional
      * costs and optional additional costs, the tap/exile payments that reduce the mana (delve,
      * convoke, harmonize, waterbend, improvise), the mana itself, then the costs paid as the mana is
-     * (emerge's sacrifice, forage from a graveyard, the life taxes). Returns the payment on success,
+     * (returning permanents, sacrificing all, discarding the hand, emerge's sacrifice and life
+     * taxes). Returns the payment on success,
      * or why it can't be paid.
      */
     fun pay(
@@ -138,7 +139,24 @@ internal class CastCostPayer(
             EmergeCasts.effectiveEmerge(
                 ledger.state, action.cardId, cardDef, action.playerId, cardRegistry, predicateEvaluator
             ) != null
-        payAdditionalCosts(ledger, owedCosts)?.let { return CastPaymentOutcome.Failed(it) }
+        // Mana abilities precede payment of costs (CR 601.2g–h). Let automatic payment tap
+        // permanents before they leave. Keep the relative order within each payment group.
+        val (afterMana, beforeMana) = owedCosts.partition(SpellCosts::payAfterMana)
+        val lifePerCast = cardDef?.script?.commanderTaxLife
+        if (lifePerCast != null && action.cardId in ledger.state.getZone(ZoneKey(action.playerId, Zone.COMMAND))) {
+            val casts = ledger.state.getEntity(action.cardId)?.get<CommanderComponent>()?.castsFromCommandZone ?: 0
+            val life = lifePerCast * casts
+            if (life > 0) {
+                if (!ledger.state.canPayLife(action.playerId, life, LifePaymentPurpose.CAST_SPELL)) {
+                    return CastPaymentOutcome.Failed("Cannot pay the commander tax")
+                }
+                val (paid, events) = LifePaymentService.pay(zones, ledger.state, action.playerId, life)
+                    ?: return CastPaymentOutcome.Failed("Cannot pay the commander tax")
+                ledger.state = paid
+                ledger.events.addAll(events)
+            }
+        }
+        payAdditionalCosts(ledger, beforeMana)?.let { return CastPaymentOutcome.Failed(it) }
         payConspire(ledger)
         payCasualty(ledger, cardDef)
 
@@ -164,9 +182,17 @@ internal class CastCostPayer(
         // "Spend only mana produced by <sources> to cast it this way" (Security Rhox): pay inside
         // the restricted view, then hand the mana it couldn't touch back to the pool.
         val restricted = manaSourceRestriction(ledger.state, action, cardDef)
+        val paymentState = restricted?.state ?: ledger.state
+        val spellCtx = spellPaymentContext(ledger.state, action, cardComponent)
+        val restriction = xManaRestriction(ledger.state, action, cardDef)
+        val distinct = DistinctColorX.amountOwed(action, cardDef, cost)
+        if (distinct > 0) {
+            cost = DistinctColorX.payment(cost, distinct) {
+                validatePricedPayment(paymentState, action, it, paymentXValue, spellCtx, restriction) == null
+            } ?: return CastPaymentOutcome.Failed("Spend only distinct colors on the mana owed for X")
+        }
         val rawProcessed = paymentProcessor.processPayment(
-            restricted?.state ?: ledger.state, action, cost, cardComponent.name, paymentXValue,
-            spellPaymentContext(ledger.state, action, cardComponent), xManaRestriction(action, cardDef)
+            paymentState, action, cost, cardComponent.name, paymentXValue, spellCtx, restriction
         )
         if (rawProcessed.error != null) {
             return CastPaymentOutcome.Failed(rawProcessed.error)
@@ -181,26 +207,20 @@ internal class CastCostPayer(
         ledger.state = paymentResult.state
         ledger.events.addAll(paymentResult.events)
 
-        if (isEmergeCast) payEmergeSacrifice(ledger)
+        if (afterMana.isNotEmpty()) {
+            payAdditionalCosts(ledger, afterMana)?.let { return CastPaymentOutcome.Failed(it) }
+        }
+        if (isEmergeCast) payEmergeSacrifice(ledger, EmergeCasts.printedEmerge(cardDef)?.offeringType != null)
         val manaSpent = recordManaSpent(ledger, paymentResult)
 
-        // Forage from a graveyard via MayCastCreaturesFromGraveyardWithForageComponent (e.g.,
-        // Osteomancer Adept). See payGraveyardForage.
-        val isForageCast = zoneResolver.hasMayCastCreaturesFromGraveyardWithForage(
-            ledger.state, action.playerId, action.cardId, cardComponent
-        ) && action.cardId in ledger.state.getZone(ZoneKey(action.playerId, Zone.GRAVEYARD))
-        if (isForageCast) {
-            payGraveyardForage(ledger)?.let { return CastPaymentOutcome.Failed(it) }
-        }
         payGraveyardLifeCost(ledger)
-        payTargetLifeTaxes(ledger)
+        payTargetLifeTaxes(ledger)?.let { return CastPaymentOutcome.Failed(it) }
 
         return CastPaymentOutcome.Paid(
             CastPayment(
                 payment = paymentResult,
                 manaSpent = manaSpent,
                 manaSpentEvent = paymentResult.events.filterIsInstance<ManaSpentEvent>().firstOrNull(),
-                isForageCast = isForageCast,
             )
         )
     }
@@ -223,9 +243,15 @@ internal class CastCostPayer(
             ledger.events.addAll(paymentEvents)
         }
         val submitted = ledger.action.additionalCostPayment != null
-        for (cost in costs) {
+        // Split before anything is paid: which objects a cost accepts is judged on the board the
+        // payment was chosen on.
+        val shares = SpellCosts.shares(SpellCostCheck(ledger.state, ledger.action, costHandler, predicateEvaluator), costs)
+        for ((i, cost) in costs.withIndex()) {
             if (!submitted && !SpellCosts.paysUnprompted(cost)) continue
-            SpellCosts.pay(ledger, cost)?.let { return it }
+            ledger.share = shares[i]
+            val error = SpellCosts.pay(ledger, cost)
+            ledger.share = null
+            error?.let { return it }
         }
         return null
     }
@@ -257,7 +283,7 @@ internal class CastCostPayer(
         if (variable) {
             ledger.costDefinedX = ledger.action.xValue ?: (ledger.state.projectedState.getPower(permId) ?: 0)
         }
-        ledger.sacrificedSnapshots.addAll(captureEntitySnapshots(listOf(permId), ledger.state))
+        ledger.sacrificedSnapshots.addAll(ledger.zones.predicateEvaluator.lastKnownInformation(ledger.state, listOf(permId)))
         if (ledger.state.getEntity(permId) != null) {
             ledger.sacrifice(permId)
         }
@@ -340,18 +366,18 @@ internal class CastCostPayer(
      * tapped for mana toward its own emerge cost before it dies. Its mana value was already taken
      * off the generic portion of the total cost while it was on the battlefield.
      */
-    private fun payEmergeSacrifice(ledger: SpellCostLedger) {
+    private fun payEmergeSacrifice(ledger: SpellCostLedger, offering: Boolean) {
         val action = ledger.action
         val emergeSacrifice = action.additionalCostPayment?.sacrificedPermanents?.firstOrNull() ?: return
         if (ledger.state.getEntity(emergeSacrifice) == null) return
-        // The [GameState] overload: besides last-known P/T it freezes the creature's *name*, which is
+        // Besides last-known P/T this freezes the creature's *name*, which is
         // what lets the stack card and the game log say which body paid for this cast once it is
         // gone (a sacrificed token leaves no entity to read a name off). The snapshot feeds "as it
         // last existed on the battlefield" reads (CR 608.2h) exactly like a scripted sacrifice cost.
-        ledger.sacrificedSnapshots.addAll(captureEntitySnapshots(listOf(emergeSacrifice), ledger.state))
+        ledger.sacrificedSnapshots.addAll(ledger.zones.predicateEvaluator.lastKnownInformation(ledger.state, listOf(emergeSacrifice)))
         // Stamped so "when you sacrifice this while casting a spell with emerge" (Foul Emissary)
         // can tell this sacrifice from any other.
-        ledger.sacrifice(emergeSacrifice, ZoneEntryOptions(emergeSacrifice = true))
+        ledger.sacrifice(emergeSacrifice, ZoneEntryOptions(emergeSacrifice = !offering))
     }
 
     /** Adds this cast's mana to the player's running total for the turn (Expend). */
@@ -364,31 +390,6 @@ internal class CastCostPayer(
             }
         }
         return manaSpent
-    }
-
-    /**
-     * Forage paid to cast a creature from a graveyard (Osteomancer Adept). The spell being cast is
-     * excluded from the exile pool — it has left the graveyard for the stack and can't be one of the
-     * three cards it exiles to pay for itself. The player's mode + card/Food choice (when supplied
-     * via additionalCostPayment) is honored; otherwise a legal mode is auto-paid. See
-     * [ForageCostResolver].
-     */
-    private fun payGraveyardForage(ledger: SpellCostLedger): String? {
-        val action = ledger.action
-        return when (val forageResult = ForageCostResolver.pay(
-            zones,
-            ledger.state, action.playerId,
-            exileChoices = action.additionalCostPayment?.exiledCards ?: emptyList(),
-            sacrificeChoices = action.additionalCostPayment?.sacrificedPermanents ?: emptyList(),
-            excludeCardId = action.cardId,
-        )) {
-            is ForageCostResolver.Result.Success -> {
-                ledger.state = forageResult.state
-                ledger.events.addAll(forageResult.events)
-                null
-            }
-            is ForageCostResolver.Result.Failure -> forageResult.reason
-        }
     }
 
     /**
@@ -409,18 +410,23 @@ internal class CastCostPayer(
     /**
      * Life owed to opponents' ModifySpellCost abilities for what this spell targets (e.g. Terror of
      * the Peaks: "Spells your opponents cast that target this creature cost an additional 3 life to
-     * cast.").
+     * cast."). Returns an error when the caster can't pay it (CR 119.4): validation judged only the
+     * targets the caster chose, not one an opponent picked afterwards.
      */
-    private fun payTargetLifeTaxes(ledger: SpellCostLedger) {
+    private fun payTargetLifeTaxes(ledger: SpellCostLedger): String? {
         val action = ledger.action
-        if (action.targets.isEmpty()) return
+        if (action.targets.isEmpty()) return null
         val additionalLifeCost = costCalculator.calculateAdditionalLifeCost(ledger.state, action.playerId, action.targets)
-        if (additionalLifeCost <= 0) return
-        LifePaymentService.pay(zones, ledger.state, action.playerId, additionalLifeCost)
-            ?.let { (afterPayment, paymentEvents) ->
-                ledger.state = afterPayment
-                ledger.events.addAll(paymentEvents)
-            }
+        if (additionalLifeCost <= 0) return null
+        if (!ledger.state.canPayLife(action.playerId, additionalLifeCost, LifePaymentPurpose.CAST_SPELL)) {
+            return "Cannot pay additional life cost"
+        }
+        val (afterPayment, paymentEvents) =
+            LifePaymentService.pay(zones, ledger.state, action.playerId, additionalLifeCost)
+                ?: return "Cannot pay additional life cost"
+        ledger.state = afterPayment
+        ledger.events.addAll(paymentEvents)
+        return null
     }
 
     /**
@@ -481,8 +487,16 @@ internal class CastCostPayer(
         if (action.castFaceDown) {
             SpellPaymentContext.faceDownCast(isFromHand = isCastFrom(state, action.cardId, Zone.HAND))
         } else if (cardComponent != null) {
-            spellPaymentContextFor(cardComponent, colors = state.projectedState.colorSetOf(action.cardId),
+            spellPaymentContextFor(cardComponent, caster = action.playerId, subtypes = spellSubtypesOf(state, action.playerId, cardComponent),
+                colors = state.projectedState.colorSetOf(action.cardId),
+                hasGrantedAbility = {
+                    val definition = cardRegistry.getCard(cardComponent.cardDefinitionId)
+                    definition != null && com.wingedsheep.engine.mechanics.mana.GrantedKeywordResolver(cardRegistry)
+                        .findGrant(state, action.playerId, definition, null, action.cardId) != null
+                },
                 isKicked = action.declaredCostSlot == ChoiceSlot.KICKED,
+                spellCard = state.objectRef(action.cardId),
+                isOwnCommander = state.getEntity(action.cardId)?.get<CommanderComponent>()?.ownerId == action.playerId,
                 isFromExile = isCastFrom(state, action.cardId, Zone.EXILE),
                 isFromHand = isCastFrom(state, action.cardId, Zone.HAND),
                 // "your graveyard" — the caster's own, not an opponent's (CastFromGraveyardOnly).
@@ -493,6 +507,14 @@ internal class CastCostPayer(
             ).copy(spendAsAnyColor = castSpendAsAnyColor(state, action))
         } else null
 
+    /** A graveyard cast through another route cannot borrow a may-play grant's mana riders. */
+    private fun usesMayPlayPermission(state: GameState, action: CastSpell): Boolean {
+        if (isCastFrom(state, action.cardId, Zone.EXILE)) return true
+        if (!isCastFrom(state, action.cardId, Zone.GRAVEYARD)) return false
+        val card = state.getEntity(action.cardId)?.get<CardComponent>() ?: return false
+        return zoneResolver.graveyardCastRoute(state, action, card) == CastSourceRoute.EXILE_PERMISSION
+    }
+
     /**
      * Which mana may be spent as though it were mana of any color on this spell (CR 609.4b), when
      * the cast permission that authorises it carries the narrow rider — colorless mana ("you may
@@ -502,8 +524,7 @@ internal class CastCostPayer(
      * permission grants casting from.
      */
     fun castSpendAsAnyColor(state: GameState, action: CastSpell): com.wingedsheep.sdk.scripting.effects.ManaSpentAsAnyColor? {
-        val inGrantableZone = isCastFrom(state, action.cardId, Zone.EXILE) || isCastFrom(state, action.cardId, Zone.GRAVEYARD)
-        if (!inGrantableZone) return null
+        if (!usesMayPlayPermission(state, action)) return null
         // Two overlapping narrow riders (colorless from one grant, snow from another) aren't
         // modelled: no printed pair of them can cover the same card today, so the first one wins.
         return state.activeMayPlayFor(action.cardId, action.playerId, conditionEvaluator, cardRegistry)
@@ -512,11 +533,15 @@ internal class CastCostPayer(
 
     /**
      * "Spend only [colors] on X" (Soul Burn). Uses the cast face's script for split/adventure cards,
-     * otherwise the card's own.
+     * otherwise the card's own. The card is a spell by the time it is paid for, so its text changes reach
+     * these color words.
      */
-    fun xManaRestriction(action: CastSpell, cardDef: CardDefinition?): Set<Color> =
-        (action.faceIndex?.let { cardDef?.cardFaces?.getOrNull(it)?.script } ?: cardDef?.script)
-            ?.xManaRestriction ?: emptySet()
+    fun xManaRestriction(state: GameState, action: CastSpell, cardDef: CardDefinition?): Set<Color> {
+        val printed = (action.faceIndex?.let { cardDef?.cardFaces?.getOrNull(it)?.script } ?: cardDef?.script)
+            ?.xManaRestriction ?: return emptySet()
+        if (printed.isEmpty()) return printed
+        return TextChanges.forSpell(state, action.cardId)?.let(printed::replaceColorWords) ?: printed
+    }
 
     /**
      * True if mana of any type may be spent on this spell's mana cost (CR 118.14 / 609.4b). Two
@@ -536,13 +561,11 @@ internal class CastCostPayer(
      *    gate open, and the `withAnyManaType` flag must be set on at least one of them.
      */
     fun isCastWithAnyManaType(state: GameState, action: CastSpell): Boolean {
-        if (castPermissionUtils.staticSpellManaRelaxation(state, action.playerId, action.cardId) ==
-            com.wingedsheep.engine.legalactions.utils.SpellManaRelaxation.ANY_TYPE
+        if (staticRelaxation(state, action) == com.wingedsheep.engine.legalactions.utils.SpellManaRelaxation.ANY_TYPE
         ) {
             return true
         }
-        val inGrantableZone = isCastFrom(state, action.cardId, Zone.EXILE) || isCastFrom(state, action.cardId, Zone.GRAVEYARD)
-        if (!inGrantableZone) return false
+        if (!usesMayPlayPermission(state, action)) return false
         if (state.activeMayPlayFor(action.cardId, action.playerId, conditionEvaluator, cardRegistry)
                 .any { it.withAnyManaType }
         ) {
@@ -555,6 +578,11 @@ internal class CastCostPayer(
             zoneResolver.findLinkedExileGranter(state, action.playerId, action.cardId)?.withAnyManaType == true
     }
 
+    /** By now X is chosen, so a cast that names none has X = 0. */
+    private fun staticRelaxation(state: GameState, action: CastSpell) = castPermissionUtils.staticSpellManaRelaxation(
+        state, action.playerId, action.cardId, if (action.xValue == null) action.copy(xValue = 0) else action
+    )
+
     /**
      * True if mana may be spent **as though it were mana of any color** on this spell (CR 609.4b):
      * a [com.wingedsheep.sdk.scripting.SpendAnyManaTypeForSpells] static with `asThoughAnyColor`
@@ -565,8 +593,7 @@ internal class CastCostPayer(
     fun isCastWithAnyManaColor(state: GameState, action: CastSpell): Boolean {
         // A blanket static (Oath of Nissa: "you may spend mana as though it were mana of any color
         // to cast planeswalker spells") — zone-agnostic, like the any-type one.
-        if (castPermissionUtils.staticSpellManaRelaxation(state, action.playerId, action.cardId) ==
-            com.wingedsheep.engine.legalactions.utils.SpellManaRelaxation.ANY_COLOR
+        if (staticRelaxation(state, action) == com.wingedsheep.engine.legalactions.utils.SpellManaRelaxation.ANY_COLOR
         ) {
             return true
         }
@@ -575,7 +602,22 @@ internal class CastCostPayer(
         if (zoneResolver.topOfLibraryAlternativeGrant(state, action.playerId, action.cardId)?.withAnyManaColor == true) {
             return true
         }
-        val inGrantableZone = isCastFrom(state, action.cardId, Zone.EXILE) || isCastFrom(state, action.cardId, Zone.GRAVEYARD)
+        val fromGraveyard = isCastFrom(state, action.cardId, Zone.GRAVEYARD)
+        if (fromGraveyard) {
+            // Only the graveyard permission actually used supplies the mana rider. As with
+            // CastRecords.captureAuthorization, a spell's own route can bypass the grant.
+            val card = state.getEntity(action.cardId)?.get<CardComponent>() ?: return false
+            when (zoneResolver.graveyardCastRoute(state, action, card)) {
+                CastSourceRoute.GRAVEYARD_PERMISSION ->
+                    return zoneResolver.selectedGraveyardGrant(state, action, card)?.withAnyManaColor == true
+                CastSourceRoute.EXILE_PERMISSION -> Unit
+                else -> return false
+            }
+        }
+        if (isCastFrom(state, action.cardId, Zone.EXILE) &&
+            zoneResolver.findLinkedExileGranter(state, action.playerId, action.cardId)?.withAnyManaColor == true
+        ) return true
+        val inGrantableZone = fromGraveyard || isCastFrom(state, action.cardId, Zone.EXILE)
         return inGrantableZone && state.activeMayPlayFor(action.cardId, action.playerId, conditionEvaluator, cardRegistry)
             .any { it.withAnyManaColor }
     }
@@ -683,7 +725,7 @@ internal class CastCostPayer(
         paymentXValue: Int = action.xValue ?: 0,
         allowOneSpellRider: Boolean = true,
     ): String? {
-        val cardDef = state.getEntity(action.cardId)?.get<CardComponent>()?.let { cardRegistry.getCard(it.cardDefinitionId) }
+        val cardDef = state.getEntity(action.cardId)?.get<CardComponent>()?.let { cardRegistry.getCard(it.cardDefinitionId)?.withCastingCostsOf(state, action.cardId) }
         val restricted = manaSourceRestriction(state, action, cardDef)
         return validateManaPaymentIn(restricted?.state ?: state, action, cost, paymentXValue, allowOneSpellRider)
     }
@@ -701,9 +743,26 @@ internal class CastCostPayer(
         )
 
         // "Spend only [colors] on X" restriction (Soul Burn) — limits which mana can pay X.
-        val cardDef = cardComponent?.let { cardRegistry.getCard(it.cardDefinitionId) }
-        val xManaRestriction = xManaRestriction(action, cardDef)
+        val cardDef = cardComponent?.let { cardRegistry.getCard(it.cardDefinitionId)?.withCastingCostsOf(state, action.cardId) }
+        val xManaRestriction = xManaRestriction(state, action, cardDef)
 
+        val distinct = DistinctColorX.amountOwed(action, cardDef, effectiveCost)
+        if (distinct > 0) {
+            return if (DistinctColorX.payment(effectiveCost, distinct) {
+                    validatePricedPayment(state, action, it, xValue, spellCtx, xManaRestriction) == null
+                } != null) null else "Spend only distinct colors on the mana owed for X"
+        }
+        return validatePricedPayment(state, action, effectiveCost, xValue, spellCtx, xManaRestriction)
+    }
+
+    private fun validatePricedPayment(
+        state: GameState,
+        action: CastSpell,
+        effectiveCost: ManaCost,
+        xValue: Int,
+        spellCtx: SpellPaymentContext?,
+        xManaRestriction: Set<Color>
+    ): String? {
         val validationCost = when (val strategy = action.paymentStrategy) {
             is PaymentStrategy.Explicit -> effectiveCost.withPhyrexianPaidByLife(strategy.phyrexianLifePayments)
                 ?: return "Invalid Phyrexian mana payment"
@@ -725,8 +784,8 @@ internal class CastCostPayer(
                 for (sourceId in action.paymentStrategy.manaAbilitiesToActivate) {
                     val sourceContainer = state.getEntity(sourceId)
                         ?: return "Mana source not found: $sourceId"
-                    if (sourceContainer.has<TappedComponent>()) {
-                        return "Mana source is already tapped: $sourceId"
+                    if (!state.canTapForCost(sourceId, sourceContainer)) {
+                        return state.tapCostError(sourceId, "Mana source is already tapped: $sourceId")
                     }
                 }
                 if (state.activeManaSpendingScope(action.playerId) != null) {

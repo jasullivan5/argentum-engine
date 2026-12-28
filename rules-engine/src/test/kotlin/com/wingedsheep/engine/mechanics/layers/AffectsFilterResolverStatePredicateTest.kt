@@ -14,6 +14,8 @@ import com.wingedsheep.engine.state.components.battlefield.ProtectorComponent
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
 import com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent
 import com.wingedsheep.engine.state.components.battlefield.BattlefieldEntryTimestampComponent
+import com.wingedsheep.engine.state.components.battlefield.CastChoicesComponent
+import com.wingedsheep.engine.state.components.battlefield.ChoiceValue
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
 import com.wingedsheep.engine.state.components.battlefield.EnteredThisTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.DamageTurnStamp
@@ -31,15 +33,19 @@ import com.wingedsheep.engine.state.components.identity.HasMorphAbilityComponent
 import com.wingedsheep.engine.state.components.identity.OwnerComponent
 import com.wingedsheep.engine.state.components.player.EnteredPermanentRecord
 import com.wingedsheep.engine.state.components.player.PermanentsEnteredUnderControlThisTurnComponent
+import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.CardType
 import com.wingedsheep.sdk.core.CounterType
+import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.ManaCost
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.TypeLine
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.CreatureStats
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.ChoiceSlot
 import com.wingedsheep.sdk.scripting.GameObjectFilter
+import com.wingedsheep.sdk.scripting.GrantKeyword
 import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 import com.wingedsheep.sdk.scripting.predicates.DamageRecipientKind
 import com.wingedsheep.sdk.scripting.predicates.StatePredicate
@@ -128,13 +134,100 @@ class AffectsFilterResolverStatePredicateTest : FunSpec({
             .with(ControllerComponent(controller))
         extras.forEach { component ->
             @Suppress("UNCHECKED_CAST")
-            c = c.copy(components = c.components + (component::class.java to component))
+            c = c.withComponent(component)
         }
         return c
     }
 
     fun filterWith(predicate: StatePredicate): AffectsFilter =
         AffectsFilter.Generic(GroupFilter(GameObjectFilter(statePredicates = listOf(predicate))))
+
+    fun lower(group: GroupFilter) = requireNotNull(
+        StaticAbilityHandler.lower(listOf(GrantKeyword(Keyword.FLYING, group))).single().affectsFilter
+    )
+
+    test("a static grant keeps its union and checks projected type and control") {
+        val source = EntityId.generate()
+        val stolen = EntityId.generate()
+        val untapped = EntityId.generate()
+        val tapped = EntityId.generate()
+        val opponent = EntityId.generate()
+        val state = battlefield(listOf(
+            source to container(playerA, auraCard(playerA)),
+            stolen to container(playerB, creature(playerB)),
+            untapped to container(playerA, creature(playerA)),
+            tapped to container(playerA, creature(playerA), TappedComponent),
+            opponent to container(playerB, equipmentCard(playerB)),
+        ))
+        val projected = mapOf(stolen to MutableProjectedValues(
+            controllerId = playerA, types = CopyOnWriteSet(setOf("ARTIFACT"))
+        ))
+        val filter = lower(GroupFilter((GameObjectFilter.Artifact or GameObjectFilter.Creature.tapped()).youControl()))
+        resolver.resolveAffectedEntities(state, source, filter, projected) shouldContainExactlyInAnyOrder setOf(stolen, tapped)
+    }
+
+    test("other tapped Goblins retain every restriction after lowering") {
+        val source = EntityId.generate()
+        val tapped = EntityId.generate()
+        val untapped = EntityId.generate()
+        val human = EntityId.generate()
+        val goblin = creature(playerA, subtypes = setOf(Subtype("Goblin")))
+        val state = battlefield(listOf(
+            source to container(playerA, goblin, TappedComponent),
+            tapped to container(playerA, goblin, TappedComponent),
+            untapped to container(playerA, goblin),
+            human to container(playerA, creature(playerA), TappedComponent),
+        ))
+        val filter = lower(GroupFilter.allCreaturesWithSubtype("Goblin").other().tapped())
+        resolver.resolveAffectedEntities(state, source, filter) shouldBe setOf(tapped)
+    }
+
+    test("a missing chosen color fails only its own branch") {
+        val source = EntityId.generate()
+        val artifact = EntityId.generate()
+        val state = battlefield(listOf(
+            source to container(playerA, creature(playerA), TappedComponent),
+            artifact to container(playerA, equipmentCard(playerA)),
+        ))
+        val filter = lower(GroupFilter(GameObjectFilter.Creature.tapped().withChosenColor() or GameObjectFilter.Artifact))
+        resolver.resolveAffectedEntities(state, source, filter) shouldBe setOf(artifact)
+    }
+
+    test("a chosen name reads the projected name and never the face-down card") {
+        val source = EntityId.generate()
+        val hidden = EntityId.generate()
+        val renamed = EntityId.generate()
+        val choices = CastChoicesComponent(chosen = mapOf(ChoiceSlot.CARD_NAME to ChoiceValue.TextChoice("Chosen")))
+        val state = battlefield(listOf(
+            source to container(playerA, auraCard(playerA), choices),
+            hidden to container(playerA, creature(playerA, "Chosen"), FaceDownComponent),
+            renamed to container(playerA, creature(playerA)),
+        ))
+        val projected = mapOf(renamed to MutableProjectedValues(name = "Chosen"))
+        val filter = lower(GroupFilter(GameObjectFilter.Any.namedFromChosenComponent()))
+        resolver.resolveAffectedEntities(state, source, filter, projected) shouldBe setOf(renamed)
+    }
+
+    test("a card predicate union inside a filter branch still depends on types") {
+        val types = GameObjectFilter.Creature or GameObjectFilter.Artifact
+        val filter = lower(GroupFilter(types or GameObjectFilter.Land.tapped()))
+        resolver.isTypeDependentFilter(filter) shouldBe true
+    }
+
+    test("a group that excludes creatures depends on types too") {
+        val noncreature = GameObjectFilter.Artifact.notCreature()
+        resolver.isTypeDependentFilter(lower(GroupFilter(noncreature))) shouldBe true
+        resolver.isTypeDependentFilter(lower(GroupFilter(GameObjectFilter.Noncreature))) shouldBe true
+    }
+
+    test("dependencies in a union branch participate in layer ordering") {
+        val branch = GameObjectFilter.Creature.withSubtype("Goblin").withKeyword(Keyword.HASTE).youControl()
+        val filter = lower(GroupFilter(GameObjectFilter.Artifact or branch))
+        resolver.isControllerDependentFilter(filter) shouldBe true
+        resolver.isTypeDependentFilter(filter) shouldBe true
+        resolver.isSubtypeDependentFilter(filter) shouldBe true
+        keywordsReadBy(filter) shouldBe setOf(Keyword.HASTE)
+    }
 
     // =========================================================================
     // Tap state
@@ -669,6 +762,24 @@ class AffectsFilterResolverStatePredicateTest : FunSpec({
         )
         val matched = resolver.resolveAffectedEntities(state, loyaltyOnly, filterWith(StatePredicate.HasAnyCounter))
         matched shouldContainExactlyInAnyOrder setOf(loyaltyOnly, p1p1)
+    }
+
+    test("CanReceiveCounter reads the prohibitions projected so far, all-kinds and kind-scoped") {
+        val (open, sealed, noPlus, noMinus) = List(4) { EntityId.generate() }
+        val state = battlefield(listOf(open, sealed, noPlus, noMinus).map { it to container(playerA, creature(playerA)) })
+        fun values(keyword: String) = MutableProjectedValues().apply {
+            types.add("CREATURE")
+            keywords.add(keyword)
+        }
+        val matched = resolver.resolveAffectedEntities(
+            state, open, filterWith(StatePredicate.CanReceiveCounter(CounterType.PLUS_ONE_PLUS_ONE)),
+            mapOf(
+                sealed to values(AbilityFlag.CANT_RECEIVE_COUNTERS.name),
+                noPlus to values(ProjectedState.cantReceiveCountersKeyword(CounterType.PLUS_ONE_PLUS_ONE)),
+                noMinus to values(ProjectedState.cantReceiveCountersKeyword(CounterType.MINUS_ONE_MINUS_ONE)),
+            )
+        )
+        matched shouldContainExactlyInAnyOrder setOf(open, noMinus)
     }
 
     test("HasCounter(LOYALTY) matches only creatures with that specific counter type") {

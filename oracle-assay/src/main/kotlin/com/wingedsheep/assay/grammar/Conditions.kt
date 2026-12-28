@@ -17,6 +17,7 @@ import com.wingedsheep.sdk.scripting.conditions.PlayerCastSpellsThisTurn
 import com.wingedsheep.sdk.scripting.conditions.PutCounterKindOnCreatureThisTurn
 import com.wingedsheep.sdk.scripting.conditions.YouWereAttackedThisStep
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.values.Aggregation
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.dsl.Conditions as SdkConditions
@@ -164,7 +165,7 @@ object Conditions {
         // "When ~ enters, if you didn't cast it from your hand, …" — Phage the Untouchable. The
         // pronoun is the source and the whole clause is one named SDK condition, so there is nothing
         // to slot.
-        constant("you didn't cast it from your hand", SdkConditions.Not(SdkConditions.WasCastFromHand)),
+        constant("you didn't cast it from your hand", SdkConditions.Not(SdkConditions.YouCastIt(Zone.HAND))),
         existence("you control {filter}", "you control a permanent") { SdkConditions.YouControl(it) },
         existence("an opponent controls {filter}", "an opponent controls a permanent") {
             SdkConditions.OpponentControls(it)
@@ -311,7 +312,7 @@ object Conditions {
      * its siblings counting permanent types or mana values.
      *
      * A row of its own rather than a member of [zoneCount], because the amount is a different value:
-     * `AggregateZone` over a distinct-type aggregation, not a `Count` of the zone. The facades own
+     * `AggregateZone` over a distinct-type aggregation, not the default count of the zone. The facades own
      * that composition, so `build` calls them and `match` rebuilds through the same facade and
      * compares the whole model — a filtered or opponent-side tally refuses to print rather than
      * reading as your whole graveyard.
@@ -347,7 +348,7 @@ object Conditions {
         operator: ComparisonOperator,
     ): Phrase<Condition> {
         fun conditionFor(limit: Int): Condition =
-            Compare(DynamicAmount.Count(player, zone), operator, DynamicAmount.Fixed(limit))
+            Compare(DynamicAmount.AggregateZone(player, zone), operator, DynamicAmount.Fixed(limit))
         return phrase(template, name = name) {
             slot("n", Cardinals.word)
             build { conditionFor(it.int("n")) }
@@ -472,8 +473,7 @@ object Conditions {
 
     /** The filter a counted amount narrows by — a candidate only; [countAtLeast] decides. */
     private fun countedFilter(amount: DynamicAmount): GameObjectFilter? = when (amount) {
-        is DynamicAmount.AggregateBattlefield -> amount.filter
-        is DynamicAmount.Count -> amount.filter
+        is DynamicAmount.Aggregate -> amount.filter.takeIf { amount.aggregation == Aggregation.COUNT }
         else -> null
     }
 

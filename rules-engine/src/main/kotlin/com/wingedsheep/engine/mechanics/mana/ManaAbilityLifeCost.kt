@@ -6,9 +6,11 @@ import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.costs.CostAtomAmounts
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.effects.life.LifePaymentService
+import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.registry.CardRegistry
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityCost
@@ -20,6 +22,7 @@ import com.wingedsheep.sdk.scripting.effects.AddManaEffect
 import com.wingedsheep.sdk.scripting.effects.AddManaOfChoiceEffect
 import com.wingedsheep.sdk.scripting.effects.CompositeEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
+import com.wingedsheep.sdk.scripting.values.ManaColorSet
 
 /**
  * The life a mana ability costs to activate — the one place that adds it up:
@@ -107,10 +110,20 @@ object ManaAbilityLifeCost {
         predicateEvaluator: PredicateEvaluator,
     ): ActivatedAbility? {
         val card = state.getEntity(sourceId)?.get<CardComponent>() ?: return null
+        // The solver can use a free projected tap instead of the printed pain ability.
+        // Match only the actual colors of that grant, without bypassing the land's life tax.
+        if (production?.total == 1) {
+            state.projectedState.selfGrantedManaAbilities(sourceId).firstOrNull {
+                val effect = it.effect as? AddManaOfChoiceEffect
+                val colors = effect?.colorSet as? ManaColorSet.Specific
+                it.cost == AbilityCost.Tap && colors != null && production.color?.let { color -> color in colors.colors } == true
+            }?.let { return it }
+        }
         val printedAbilities = cardRegistry.getCard(card.cardDefinitionId)?.script?.activatedAbilities.orEmpty()
+            .withTextChangesOf(state, sourceId)
         val granted = state.grantedActivatedAbilities.asSequence()
-            .filter { it.entityId == sourceId }
-            .map { it.ability }
+            .filter { it.entityId == sourceId && !GrantDurationGate.activatedGrantLost(state.projectedState, it) }
+            .map { it.abilityIn(state) }
         val manaAbilities = (printedAbilities.asSequence() + granted).filter { it.isManaAbility }
         return if (production == null) manaAbilities.minByOrNull { printed(state, it.cost, payerId, predicateEvaluator, sourceId) }
         else manaAbilities.firstOrNull { abilityProducesColor(it, production.color) }

@@ -388,7 +388,6 @@ Subtypes neither the corpus nor Assay produces (inflated by default values — s
 - **`Scope`** (2): `Battlefield`, `Specific`
 - **`CostGating`** (1): `None`
 - **`CostReductionSource`** (1): `CreaturesYouControl`
-- **`ReplacementEffect`** (1): `ModifyTokenCount`
 - **`TimingRule`** (1): `InstantSpeed`
 - **`NumberProperty`** (1): `MultipleOf`
 - **`CardMeasure`** (1): `MeasureManaValue`
@@ -692,7 +691,7 @@ Also (1–2 cards each): `AddCreatureTypeByCounter`, `AddLandTypeByCounter`, `Ad
 | `YouControlSource` | 3 | Menacing Ogre; Gwen Stacy; Hama, the Bloodbender |
 | `YouSacrificedPermanentThisWay` | 3 | Garruk, Veiled Butcher; Rise of the Witch-king; Deadly Brew |
 
-Also (1–2 cards each): `APlayerControlsMostOfSubtype`, `AnOpponentLifeAtMost`, `AnotherPermanentWithSameNameAsTarget`, `AnyEnteredOrWasCastFromExile`, `AnyPlayerDealtCombatDamageThisTurnAtLeast`, `CastChoiceIs`, `CastTimeFlagSet`, `CollectionSharesCardType`, `ControllerTurnsTakenAtMost`, `CounterPutOnPermanentYouControlledThisTurn`, `CreatureDiedThisTurnMatching`, `EachPlayerLifeAtMost`, `Escaped`, `ExiledAsCostHadSubtype`, `IsFirstCombatPhaseOfTurn`, `IsFirstEndStepOfTurn`, `IsFirstSpellPaidWithTreasureManaCastThisTurn`, `IsInStep`, `IsNight`, `MayhemCostWasPaid`, `NoManaSpentToCast`, `NoManaSpentToCastEntered`, `NumberMatches`, `PermanentEnteredFaceDownThisTurn`, `PlayerActivatedExhaustAbilitiesThisTurn`, `PlayerAttackedPlayerThisTurn`, `PlayerControlsMostPermanents`, `PlayerHasCitysBlessing`, `PlayerHasMostLife`, `PlayerPlayedLandThisTurn`, `PlayerTurnedPermanentFaceUpThisTurn`, `RingHasTemptedPlayerAtLeast`, `SacrificedPermanentWasLegendary`, `SacrificedPermanentWasSuspected`, `SourceDealtDamageToPlayerThisTurn`, `SourceIsBlockingOrBlockedBySubtype`, `SourceIsModified`, `SourceIsRingBearer`, `TargetIsPlayer`, `TargetIsSpellOnStack`, `TargetIsTapped`, `TargetSharesMostCommonColor`, `ThisAbilityActivatedThisTurnAtLeast`, `TriggeringEntityEnteredOrWasCastFromGraveyard`, `TriggeringEntityHadCardType`, `TriggeringEntityHadMinusOneMinusOneCounter`, `TriggeringEntityHadSubtype`, `TriggeringEntityWasCast`, `TriggeringEntityWasHistoric`, `TriggeringEntityWasNotPutByThisSource`, `TriggeringPlayerIs`, `TriggeringSpellCastWithoutPayingMana`, `TriggeringSpellHasSingleTarget`, `WebSlungCostWasPaid`, `YouControlMostOfChosenType`, `YouWonTheClash`
+Also (1–2 cards each): `APlayerControlsMostOfSubtype`, `AnOpponentLifeAtMost`, `AnotherPermanentWithSameNameAsTarget`, `AnyEnteredOrWasCastFromExile`, `AnyPlayerDealtCombatDamageThisTurnAtLeast`, `CastChoiceIs`, `CastTimeFlagSet`, `CollectionSharesCardType`, `ControllerTurnsTakenAtMost`, `CounterPutOnPermanentYouControlledThisTurn`, `CreatureDiedThisTurnMatching`, `EachPlayerLifeAtMost`, `Escaped`, `ExiledAsCostHadSubtype`, `IsFirstCombatPhaseOfTurn`, `IsFirstEndStepOfTurn`, `IsFirstSpellPaidWithTreasureManaCastThisTurn`, `IsInStep`, `IsNight`, `MayhemCostWasPaid`, `NoManaSpentToCast`, `NoManaSpentToCastEntered`, `NumberMatches`, `PermanentEnteredFaceDownThisTurn`, `PlayerActivatedExhaustAbilitiesThisTurn`, `PlayerAttackedPlayer`, `PlayerControlsMostPermanents`, `PlayerHasCitysBlessing`, `PlayerHasMostLife`, `PlayerPlayedLandThisTurn`, `PlayerTurnedPermanentFaceUpThisTurn`, `RingHasTemptedPlayerAtLeast`, `SacrificedPermanentWasLegendary`, `SacrificedPermanentWasSuspected`, `SourceDealtDamageToPlayerThisTurn`, `SourceIsBlockingOrBlockedBySubtype`, `SourceIsModified`, `SourceIsRingBearer`, `TargetIsPlayer`, `TargetIsSpellOnStack`, `TargetIsTapped`, `TargetSharesMostCommonColor`, `ThisAbilityActivatedThisTurnAtLeast`, `TriggeringEntityEnteredOrWasCastFromGraveyard`, `TriggeringEntityHadCardType`, `TriggeringEntityHadMinusOneMinusOneCounter`, `TriggeringEntityHadSubtype`, `TriggeringEntityWasCast`, `TriggeringEntityWasHistoric`, `TriggeringEntityWasNotPutByThisSource`, `TriggeringPlayerIs`, `TriggeringSpellCastWithoutPayingMana`, `TriggeringSpellHasSingleTarget`, `WebSlungCostWasPaid`, `YouControlMostOfChosenType`, `YouWonTheClash`
 
 ### `CardPredicate` — 78 gap subtypes
 
@@ -852,7 +851,7 @@ Also (1–2 cards each): `CardTypeEnteredUnderControlThisTurn`, `CountersRemoved
 | `ModifyDamageAmount` | 6 | Valley Flamecaller; Akki Lavarunner; Far Fortune, End Boss; Invasion of Regatha |
 | `MultiplyTokenCreation` | 6 | Exalted Sunborn; Bard, King of Dale; Ojer Taq, Deepest Foundation; Doubling Season |
 | `PreventLifeGain` | 6 | Sunspine Lynx; Giant Cindermaw; Grievous Wound; Mornsong Aria |
-| `EntersWithKeywords` | 5 | Benalish Lancer; Duskwalker; Faerie Squadron; Kavu Titan |
+| `EntersWithAbilities` | 5 | Benalish Lancer; Duskwalker; Faerie Squadron; Kavu Titan |
 | `RedirectDamage` | 5 | Martyrs of Korlis; Ancient Adamantoise; Harsh Judgment; Pariah's Shield |
 | `ReplaceDamageWithCounters` | 5 | Soul-Scar Mage; Phytohydra; Szadek, Lord of Secrets; Force Bubble |
 | `CreateAdditionalToken` | 4 | Worldwalker Helm; Quina, Qu Gourmet; Peregrin Took; Case of the Pilfered Proof |
@@ -860,7 +859,7 @@ Also (1–2 cards each): `CardTypeEnteredUnderControlThisTurn`, `CountersRemoved
 | `DoubleCounterPlacement` | 4 | Innkeeper's Talent; Loading Zone; The Earth Crystal; Doubling Season |
 | `RedirectZoneChangeWithEffect` | 4 | Darigaaz Reincarnated; The Darkness Crystal; Head of the Hunt; Ugin's Nexus |
 
-Also (1–2 cards each): `CapCounterPlacementThisTurn`, `CapDamage`, `EntersUntapped`, `EntersWithExileCounters`, `ExileCounteredSpellInstead`, `HalveDamage`, `HealOtherDamage`, `LifeLossFloor`, `ModifyDrawAmount`, `ModifyKeywordAction`, `ModifyLifeLoss`, `ModifyMillAmount`, `PreventDamageByRemovingCounter`, `PreventDraw`, `SkipExtraTurns`, `RepeatKeywordAction`, `ReplaceDamageWithMill`, `ReplaceLifePaymentWithLibraryExile`, `ReplaceTokenCreationWithAttachedCopy`, `ReplaceTokenCreationWithToken`, `SetMinimumDamage`
+Also (1–2 cards each): `CapCounterPlacementThisTurn`, `CapDamage`, `EntersUntapped`, `EntersWithExileCounters`, `ExileCounteredSpellInstead`, `HalveDamage`, `HealOtherDamage`, `LifeLossFloor`, `ModifyDrawAmount`, `ModifyKeywordAction`, `ModifyLifeLoss`, `ModifyMillAmount`, `PreventDamageByRemovingCounter`, `PreventDraw`, `SkipExtraTurns`, `RepeatKeywordAction`, `ReplaceDamageWithMill`, `ReplaceLifePaymentWithLibraryExile`, `ReplaceTokenCreationWithCopy`, `ReplaceTokenCreationWithToken`, `SetMinimumDamage`
 
 ### `AbilityCost` — 20 gap subtypes
 

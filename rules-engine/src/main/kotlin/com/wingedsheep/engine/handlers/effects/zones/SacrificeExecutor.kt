@@ -11,7 +11,6 @@ import com.wingedsheep.engine.mechanics.cost.SacrificeCostLegality
 import com.wingedsheep.sdk.scripting.CompelledAction
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.engine.state.components.stack.captureEntitySnapshots
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.effects.SacrificeEffect
@@ -100,7 +99,7 @@ class SacrificeExecutor(
         val matches = BattlefieldFilterUtils.findMatchingOnBattlefield(
             state, effect.filter.youControl(), context,
             predicateEvaluator = zones.predicateEvaluator
-        ).filter { SacrificeCostLegality.canBeSacrificed(state, it) }
+        ).filter { SacrificeCostLegality.canBeSacrificed(state, it, context) }
         return if (effect.excludeSource && sourceId != null) {
             matches.filter { it != sourceId }
         } else {
@@ -167,10 +166,9 @@ class SacrificeExecutor(
         // permanent's characteristics: e.g. Serendib Djinn's "if you sacrifice an Island this way,
         // ~ deals 3 damage to you" (subtypes via [Conditions.SacrificedHadSubtype] /
         // [DynamicAmount.EntityProperty(SacrificedAsCost, ...)]), or Exploit's `EmitExploitedEventEffect`
-        // reading `wasToken` for Skull Skaab's "exploits a nontoken creature". The GameState overload
-        // is used so token-ness (a [TokenComponent] fact, not a projected value) is recorded too.
+        // reading `wasToken` for Skull Skaab's "exploits a nontoken creature".
         val snapshots = if (permanentIds.isNotEmpty()) {
-            captureEntitySnapshots(permanentIds, newState)
+            zones.predicateEvaluator.lastKnownInformation(newState, permanentIds)
         } else {
             emptyList()
         }

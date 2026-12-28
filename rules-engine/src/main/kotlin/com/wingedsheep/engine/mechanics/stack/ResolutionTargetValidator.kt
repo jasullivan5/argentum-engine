@@ -1,6 +1,9 @@
 package com.wingedsheep.engine.mechanics.stack
 
+import com.wingedsheep.engine.mechanics.targeting.ControllerProtection
 import com.wingedsheep.engine.mechanics.targeting.TypeQualityProtection
+import com.wingedsheep.engine.mechanics.targeting.TargetingRestrictions
+import com.wingedsheep.engine.mechanics.targeting.departedTargetingSource
 import com.wingedsheep.engine.handlers.effects.TargetResolutionUtils.toEntityId
 
 import com.wingedsheep.engine.mechanics.targeting.HexproofFromRules
@@ -11,7 +14,6 @@ import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.handlers.SourceTypeTargeting
 import com.wingedsheep.engine.handlers.TargetingSourceType
-import com.wingedsheep.engine.mechanics.ControllerGrants
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.engine.mechanics.targeting.HexproofSuppression
 import com.wingedsheep.engine.mechanics.targeting.SourceKindProtection
@@ -19,7 +21,6 @@ import com.wingedsheep.engine.mechanics.targeting.UntargetableByRules
 import com.wingedsheep.engine.mechanics.targeting.PlayerTargetRestriction
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
-import com.wingedsheep.engine.state.components.battlefield.CantBeTargetedByOpponentAbilitiesComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.stack.*
@@ -27,6 +28,7 @@ import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
+import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
 import com.wingedsheep.sdk.scripting.targets.*
 import com.wingedsheep.engine.handlers.ObjectReferenceEnvironment
@@ -39,6 +41,8 @@ import com.wingedsheep.engine.handlers.ObjectReferenceEnvironment
 internal class ResolutionTargetValidator(
     private val predicateEvaluator: PredicateEvaluator
 ) {
+    private val restrictions = TargetingRestrictions(predicateEvaluator)
+
     /**
      * Validate targets and return only valid ones.
      *
@@ -78,6 +82,7 @@ internal class ResolutionTargetValidator(
         resolution: EffectContext? = null,
         /** [TargetsComponent.targetingAttachmentHost] — the source's host when these targets were chosen. */
         targetingAttachmentHost: EntityId? = null,
+        requiredControllers: Map<EntityId, EntityId> = emptyMap(),
     ): List<ChosenTarget> {
         // Always project state for shroud/hexproof checks (Rule 702.18, 702.11)
         val projected = state.projectedState
@@ -102,8 +107,16 @@ internal class ResolutionTargetValidator(
             targetingAttachmentHost = targetingAttachmentHost,
         )
 
+        val restricted = UntargetableByRules.targetingProhibited(state, targetingSourceType, sourceId)
         val individuallyLegal = targets.indices.filter { index ->
             val target = targets[index]
+            if (target is ChosenTarget.Permanent && target.entityId in requiredControllers) {
+                val req = getRequirementForTargetIndex(index, targetRequirements) as? TargetObject
+                if (req?.differentControllers == true && req.dynamicMaxCount != null &&
+                    projected.getController(target.entityId) != requiredControllers[target.entityId]
+                ) return@filter false
+            }
+            if (restricted && (target is ChosenTarget.Player || target is ChosenTarget.Permanent)) return@filter false
             anyTargetStillMatches(state, projected, index, target, targetRequirements, predicateContext) &&
                 when (target) {
                     is ChosenTarget.Player ->
@@ -119,14 +132,15 @@ internal class ResolutionTargetValidator(
                         sourceId, targetingSourceType, predicateContext
                     )
 
-                    is ChosenTarget.Spell -> {
-                        // Spell is valid if still on stack
-                        target.spellEntityId in state.stack
-                    }
+                    is ChosenTarget.Spell -> target.spellEntityId in state.stack &&
+                        stillMatchesRequirementFilter(
+                            state, projected, index, target.spellEntityId, Zone.STACK, targetRequirements, predicateContext
+                        )
                 }
         }.toSet()
         val sharingController = targetsSharingAController(projected, state, targets, individuallyLegal, targetRequirements)
         val sharingValue = targetsSharingADifferentValue(state, targets, individuallyLegal, targetRequirements) +
+            targetsSharingACreatureType(state, targets, individuallyLegal, targetRequirements) +
             targetsOverTotalCap(state, targets, individuallyLegal, targetRequirements, predicateContext)
         if (targetRequirements.none { (it as? TargetObject)?.sameNumericProperty != null }) {
             return targets.filterIndexed { index, _ ->
@@ -187,6 +201,32 @@ internal class ResolutionTargetValidator(
     }
 
     /**
+     * "Two target creatures that share no creature types" (Rivals' Duel) restricts the *set* of
+     * targets, so it is re-checked at resolution: when still-legal targets of a
+     * `noSharedCreatureType` requirement now share a creature type, each of them is illegal (the
+     * card's ruling — it "doesn't resolve for having no legal targets"). A target that already
+     * left contributes no types.
+     */
+    private fun targetsSharingACreatureType(
+        state: GameState,
+        targets: List<ChosenTarget>,
+        legalIndices: Set<Int>,
+        targetRequirements: List<TargetRequirement>,
+    ): Set<Int> {
+        if (targetRequirements.none { (it as? TargetObject)?.noSharedCreatureType == true }) return emptySet()
+        return legalIndices
+            .filter { getRequirementForTargetIndex(it, targetRequirements)
+                ?.let(com.wingedsheep.engine.mechanics.targeting.CreatureTypeTargets::noSharedOf) != null }
+            .groupBy { requirementIndexOf(it, targetRequirements) }
+            .values.flatMap { indices ->
+                val types = indices.associateWith {
+                    com.wingedsheep.engine.mechanics.targeting.CreatureTypeTargets.typesOf(state, targets[it].toEntityId())
+                }
+                indices.filter { index -> indices.any { other -> other != index && types.getValue(index).any { it in types.getValue(other) } } }
+            }.toSet()
+    }
+
+    /**
      * "… with different mana values" (Long Rest) restricts the *set* of targets, so it is re-checked
      * at resolution like [targetsSharingAController]: still-legal targets of a
      * `differentNumericProperty` requirement that now share a value are all illegal.
@@ -213,7 +253,7 @@ internal class ResolutionTargetValidator(
      *
      * The per-opponent distribution shape ("for each opponent, up to one target creature that player
      * controls" — `dynamicMaxCount` set) is excluded: there each target is tied to its own player, so a
-     * control change makes only the moved creature illegal, and which one moved isn't recorded here.
+     * control change makes only the moved creature illegal, as checked by [validateTargets].
      * A target that already left the battlefield contributes no controller.
      */
     private fun targetsSharingAController(
@@ -290,16 +330,10 @@ internal class ResolutionTargetValidator(
         // gained life above the threshold, or whose "lost life this turn" never
         // happened, is removed at resolution.
         val requirement = getRequirementForTargetIndex(index, targetRequirements)
-        if ((requirement is TargetOpponent || requirement is TargetOpponentOrPlaneswalker) &&
-            target.playerId == controllerId) return false
-        val restriction = when (requirement) {
-            is TargetPlayer -> requirement.restriction
-            is TargetOpponent -> requirement.restriction
-            else -> null
-        }
         // A trigger's restriction may read Player.TriggeringPlayer ("another target player", The Lord of Pain).
-        return PlayerTargetRestriction.isSatisfied(state, restriction, target.playerId, controllerId, sourceId,
-            predicateContext.triggeringEntityId, predicateContext.triggeringPlayerId, predicateEvaluator = predicateEvaluator)
+        return PlayerTargetRestriction.admits(state, requirement, target.playerId, controllerId, sourceId,
+            predicateContext.triggeringEntityId, predicateContext.triggeringPlayerId, alreadyChosen = true,
+            predicateEvaluator = predicateEvaluator)
     }
 
     private fun isPermanentTargetLegal(
@@ -330,6 +364,17 @@ internal class ResolutionTargetValidator(
             return false
         }
 
+        // Use the same departed source as at selection, checking the target as it is now.
+        val snapshot = predicateContext.departedTargetingSource(state, sourceId, targetingSourceType)
+        if (snapshot != null) {
+            return restrictions.error(
+                state, target, getRequirementForTargetIndex(index, targetRequirements), controllerId, sourceId,
+                targetingSourceType, sourceColors, snapshot.subtypes, predicateContext.xValue, snapshot
+            ) == null && stillMatchesRequirementFilter(
+                state, projected, index, target.entityId, Zone.BATTLEFIELD, targetRequirements, predicateContext
+            )
+        }
+
         // CardsInZonesCantBeTargeted over the battlefield (Tomik) arriving after targeting (CR 608.2b).
         if (UntargetableByRules.zoneLockError(
                 state, target.entityId, controllerId, predicateEvaluator, sourceId, targetingSourceType
@@ -339,10 +384,12 @@ internal class ResolutionTargetValidator(
             ?: state.getEntity(target.entityId)?.get<ControllerComponent>()?.playerId
         return passesTargetingRestrictions(
             state, projected, target, entityController, controllerId, sourceId, sourceColors, targetingSourceType,
-            getRequirementForTargetIndex(index, targetRequirements), sourceSubtypes
+            getRequirementForTargetIndex(index, targetRequirements), sourceSubtypes, predicateContext.lastKnownSourceSnapshot
         ) &&
-            passesProtection(state, projected, target, entityController, controllerId, sourceId, sourceColors, sourceSubtypes) &&
-            stillMatchesRequirementFilter(state, projected, index, target, targetRequirements, predicateContext)
+            passesProtection(state, projected, target, controllerId, sourceId, sourceColors, sourceSubtypes) &&
+            stillMatchesRequirementFilter(
+                state, projected, index, target.entityId, Zone.BATTLEFIELD, targetRequirements, predicateContext
+            )
     }
 
     /** Shroud, hexproof and the "can't be the target of …" restrictions, re-checked as at targeting. */
@@ -356,10 +403,10 @@ internal class ResolutionTargetValidator(
         sourceColors: Set<Color>,
         targetingSourceType: TargetingSourceType,
         requirement: TargetRequirement?,
-        sourceSubtypes: Set<String>
+        sourceSubtypes: Set<String>,
+        sourceSnapshot: EntitySnapshot?
     ): Boolean {
-        // Check shroud — can't be targeted by anyone (Rule 702.18)
-        if (projected.hasKeyword(target.entityId, "SHROUD")) return false
+        if (HexproofSuppression.shroudStops(state, projected, target.entityId, controllerId, predicateEvaluator)) return false
 
         // "Can't be the target of spells" (Lurker) — spells only, so an ability
         // resolving against the same permanent is unaffected. Mirrors the cast-time
@@ -381,12 +428,12 @@ internal class ResolutionTargetValidator(
         }
 
         // Check hexproof — can't be targeted by opponents (Rule 702.11)
-        val hexproofSuppressed = HexproofSuppression.isSuppressedForCaster(state, projected, target.entityId, controllerId, predicateEvaluator = predicateEvaluator)
-        if (!hexproofSuppressed && projected.hasKeyword(target.entityId, "HEXPROOF") && entityController != controllerId) return false
+        val hexproofStops = HexproofSuppression.hexproofStops(state, projected, target.entityId, controllerId, predicateEvaluator)
+        if (hexproofStops && projected.hasKeyword(target.entityId, "HEXPROOF")) return false
 
         // Check hexproof from a quality — color, non-color, card type (Rule 702.11d). Same
         // shared quality match as the cast-time check, so the two can't disagree.
-        if (!hexproofSuppressed && entityController != controllerId &&
+        if (hexproofStops &&
             HexproofFromRules.blockingQuality(
                 projected,
                 target.entityId,
@@ -399,22 +446,19 @@ internal class ResolutionTargetValidator(
         // Protection / hexproof from a kind of source (spells, permanents cast this turn,
         // activated or triggered abilities) — the same reading as at targeting.
         if (SourceKindProtection.targetingError(
-                state, target.entityId, sourceId, controllerId, targetingSourceType, predicateEvaluator
+                state, target.entityId, sourceId, controllerId, targetingSourceType, predicateEvaluator,
+                sourceSnapshot = sourceSnapshot
             ) != null
         ) {
             return false
         }
 
-        // Check can't-be-targeted-by-abilities (Shanna, Sisay's Legacy)
-        if (targetingSourceType != TargetingSourceType.SPELL && entityController != controllerId) {
-            if (ControllerGrants.isActiveOn<CantBeTargetedByOpponentAbilitiesComponent>(
-                    state,
-                    target.entityId,
-                    predicateEvaluator = predicateEvaluator
-                )
-            ) {
-                return false
-            }
+        // Can't be the target of abilities your opponents control (Shanna, Sisay's Legacy)
+        if (SourceTypeTargeting.cantBeTargetedByOpponentAbility(
+                state, target.entityId, sourceId, controllerId, targetingSourceType, predicateEvaluator
+            )
+        ) {
+            return false
         }
 
         // Artifact Ward family: can't be the target of abilities from sources of a
@@ -436,7 +480,6 @@ internal class ResolutionTargetValidator(
         state: GameState,
         projected: ProjectedState,
         target: ChosenTarget.Permanent,
-        entityController: EntityId?,
         controllerId: EntityId,
         sourceId: EntityId?,
         sourceColors: Set<Color>,
@@ -484,12 +527,7 @@ internal class ResolutionTargetValidator(
             ) != null
         ) return false
 
-        // Check protection from each opponent (Rule 702.16e)
-        if (projected.hasKeyword(target.entityId, "PROTECTION_FROM_EACH_OPPONENT") &&
-            entityController != null && entityController != controllerId) {
-            return false
-        }
-        return true
+        return ControllerProtection.matchedQuality(state, projected, target.entityId, controllerId) == null
     }
 
     /**
@@ -518,41 +556,56 @@ internal class ResolutionTargetValidator(
         if (UntargetableByRules.zoneLockError(
                 state, target.cardId, controllerId, predicateEvaluator, sourceId, targetingSourceType
             ) != null) return false
-        val filter = extractTargetFilter(getRequirementForTargetIndex(index, targetRequirements)) ?: return true
         val cardContext = predicateContext.copy(
             ownerId = target.ownerId,
             targetPlayerId = predicateContext.targetPlayerId
                 ?: targets.firstNotNullOfOrNull { (it as? ChosenTarget.Player)?.playerId },
         )
-        return clausesForZone(filter, target.zone).any { clause ->
-            predicateEvaluator.matches(state, projected, target.cardId, clause.baseFilter, cardContext)
-        }
+        return stillMatchesRequirementFilter(
+            state, projected, index, target.cardId, target.zone, targetRequirements, cardContext
+        )
     }
 
     /**
-     * The filters a target in [zone] is re-checked against (CR 608.2b). A cross-zone union
-     * ("target permanent or suspended card", Clockspinning) re-checks only the clauses for the zone
-     * the target sits in, so an alternative clause's object isn't judged by the primary clause's
-     * predicate; a non-union filter is its own single clause, as before.
+     * Whether the object targeted in [zone] still fits its requirement's own filter (CR 608.2b) — a
+     * permanent, a card, or a spell or ability on the stack ("target spell that targets a permanent you
+     * control" is illegal once that permanent is gone).
      */
-    private fun clausesForZone(filter: TargetFilter, zone: Zone): List<TargetFilter> =
-        if (filter.isUnion) filter.clauses().filter { it.zone == zone } else listOf(filter)
-
     private fun stillMatchesRequirementFilter(
         state: GameState,
         projected: ProjectedState,
         index: Int,
-        target: ChosenTarget.Permanent,
+        entityId: EntityId,
+        zone: Zone,
         targetRequirements: List<TargetRequirement>,
         predicateContext: PredicateContext
     ): Boolean {
-        // Re-validate target filter (Rule 608.2b)
-        val requirement = getRequirementForTargetIndex(index, targetRequirements)
-        val filter = extractTargetFilter(requirement) ?: return true
-        return clausesForZone(filter, Zone.BATTLEFIELD).any { clause ->
-            predicateEvaluator.matches(state, projected, target.entityId, clause.baseFilter, predicateContext)
-        }
+        val filters = filtersForZone(getRequirementForTargetIndex(index, targetRequirements), zone) ?: return true
+        return filters.any { predicateEvaluator.matches(state, projected, entityId, it, predicateContext) }
     }
+
+    /**
+     * The filters [requirement] accepts for an object in [zone], any one of which is enough; null
+     * when it doesn't restrict that object. A cross-zone union ("target permanent or suspended card",
+     * Clockspinning) answers with only the clauses for [zone], so an alternative clause's object isn't
+     * judged by the primary clause's predicate; a non-union filter is its own single clause.
+     */
+    private fun filtersForZone(requirement: TargetRequirement?, zone: Zone): List<GameObjectFilter>? =
+        when (requirement) {
+            is TargetOther -> filtersForZone(requirement.baseRequirement, zone)
+            is TargetObject -> clausesForZone(requirement.filter, zone)
+            is TargetPermanentOrPlayer -> clausesForZone(requirement.permanentFilter, zone)
+            is TargetSpellOrPermanent ->
+                (if (zone == Zone.STACK) requirement.spellFilter else requirement.permanentFilter)?.let(::listOf)
+            is TargetCreatureOrPlayer -> listOf(GameObjectFilter.Creature)
+            is TargetCreatureOrPlaneswalker -> listOf(GameObjectFilter.CreatureOrPlaneswalker)
+            is TargetOpponentOrPlaneswalker, is TargetPlayerOrPlaneswalker -> listOf(GameObjectFilter.Planeswalker)
+            // AnyTarget is judged by [anyTargetStillMatches]; the rest name only players.
+            is AnyTarget, is TargetPlayer, is TargetOpponent, null -> null
+        }
+
+    private fun clausesForZone(filter: TargetFilter, zone: Zone): List<GameObjectFilter> =
+        (if (filter.isUnion) filter.clauses().filter { it.zone == zone } else listOf(filter)).map { it.baseFilter }
 
     /**
      * Project [validTargets] (the compacted output of [validateTargets]) back onto
@@ -592,15 +645,5 @@ internal class ResolutionTargetValidator(
             idx = end
         }
         return null
-    }
-
-    /**
-     * Extract the TargetFilter from a TargetRequirement, if it has one.
-     */
-    private fun extractTargetFilter(requirement: TargetRequirement?): TargetFilter? {
-        return when (requirement) {
-            is TargetObject -> requirement.filter
-            else -> null
-        }
     }
 }

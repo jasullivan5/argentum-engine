@@ -2,9 +2,9 @@ package com.wingedsheep.engine.handlers.actions.ability
 
 import com.wingedsheep.engine.core.ActivateAbility
 import com.wingedsheep.engine.handlers.ObjectReferenceEnvironment
+import com.wingedsheep.engine.mechanics.targeting.ControllingOpponentTargets
 import com.wingedsheep.engine.state.ComponentContainer
 import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.engine.state.components.identity.TextReplacementComponent
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.AbilityCost
 import com.wingedsheep.sdk.scripting.ActivatedAbility
@@ -24,7 +24,6 @@ internal data class Activation(
     val cardComponent: CardComponent,
     val sourceName: String,
     val abilityLookup: ActivatedAbilityLookup,
-    val textReplacement: TextReplacementComponent?,
     /** The total cost, as [ActivationCostTotaller.total] determines it. */
     val effectiveCost: AbilityCost,
     /**
@@ -36,12 +35,15 @@ internal data class Activation(
     val ability: ActivatedAbility get() = abilityLookup.ability
     val staticGranterId: EntityId? get() = abilityLookup.staticGranterId
 
-    /** The ability's target requirements with text-changing effects applied. */
+    /**
+     * The ability's target requirements, with a target "of an opponent's choice they control" bound
+     * to the opponent who chose it.
+     */
     val targetRequirements: List<TargetRequirement>
-        get() = if (textReplacement != null) {
-            (ability.targetRequirements + modalTargetRequirements()).map { it.applyTextReplacement(textReplacement) }
-        } else {
-            ability.targetRequirements + modalTargetRequirements()
+        get() {
+            val requirements = ability.targetRequirements + modalTargetRequirements()
+            val deciderId = action.opponentTargetChooserId ?: return requirements
+            return requirements.map { ControllingOpponentTargets.bind(it, deciderId) }
         }
 
     private fun modalTargetRequirements(): List<TargetRequirement> =
@@ -65,8 +67,8 @@ internal data class Activation(
 
     /**
      * Whether the controller's targets are chosen *after* a cost pick that announces X
-     * (CR 601.2b) — a variable-permanents cost, or a measured discard with no `{X}` mana to fix X
-     * first. The enumerator surfaces such an ability with no targets and the handler pauses for
+     * (CR 601.2b) — a variable-permanents cost, or a measured discard or "reveal X cards" with no
+     * `{X}` mana to fix X first. The enumerator surfaces such an ability with no targets and the handler pauses for
      * them once the pick is in ([xDefiningCostChosen]).
      */
     val targetsFollowCostChoice: Boolean
@@ -75,5 +77,7 @@ internal data class Activation(
     /** Whether the X-announcing cost pick behind [targetsFollowCostChoice] has been made. */
     val xDefiningCostChosen: Boolean
         get() = if (variablePermanentsCost != null) variableCostChosen
+            // Revealing no card is an answer too: X = 0 is bound, with nothing in the payment.
+            else if (effectiveCost.extractRevealXCost() != null) effectiveXValue != null
             else action.costPayment?.discardedCards?.isNotEmpty() == true
 }

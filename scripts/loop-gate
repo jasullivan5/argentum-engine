@@ -91,6 +91,7 @@ def plan(files: list[str]) -> tuple[list[str], bool]:
         if top in SUITE_MODULES and "src" in parts and parts[parts.index("src") + 1:][:1] == ("main",):
             suites.add(SUITE_MODULES[top])
             if top in CORE_MODULES:
+                suites.add(":rules-suite")
                 core_changed = True
                 content = True
         if rel.endswith("Test.kt") and "/src/test/" in rel:
@@ -119,7 +120,9 @@ def plan(files: list[str]) -> tuple[list[str], bool]:
             args += ["--tests", cls]
     if args:
         args += ["-x", ":mtgish-tooling:test", "-x", ":mtgish-tooling:testClasses",
-                 "-x", ":mtgish-tooling:compileTestKotlin"]
+                 "-x", ":mtgish-tooling:compileTestKotlin",
+                 # Report every failing module in one run, not one per re-run of the gate.
+                 "--continue"]
     web = any(f.startswith("web-client/") for f in files)
     return args, web
 

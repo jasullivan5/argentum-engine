@@ -4,8 +4,12 @@ import com.wingedsheep.sdk.scripting.costs.CostAtom
 import com.wingedsheep.sdk.scripting.AbilityCost
 import com.wingedsheep.ai.engine.evaluation.SynergyPresence
 import com.wingedsheep.ai.engine.evaluation.EvaluationWeights
+import com.wingedsheep.engine.mechanics.AbsorbInstances
 import com.wingedsheep.engine.core.ActivateAbility
 import com.wingedsheep.engine.core.CastSpell
+import com.wingedsheep.engine.core.CycleCard
+import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.effects.composite.asConditional
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.legalactions.LegalAction
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
@@ -24,8 +28,12 @@ import com.wingedsheep.sdk.model.CardDefinition
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.ActivatedAbility
 import com.wingedsheep.sdk.scripting.TimingRule
+import com.wingedsheep.sdk.scripting.effects.CompositeEffect
 import com.wingedsheep.sdk.scripting.effects.Effect
+import com.wingedsheep.sdk.scripting.effects.Gate
+import com.wingedsheep.sdk.scripting.effects.GatedEffect
 import com.wingedsheep.sdk.scripting.effects.ModalEffect
+import com.wingedsheep.sdk.scripting.filters.unified.GroupFilter
 
 /**
  * "Is this the window for this card?" — the timing half of Phase 6.
@@ -164,6 +172,12 @@ class HoldPolicy(
      */
     private val tapToPingAtTheirEndStep: Boolean = false,
     /**
+     * [AiProfile.vigilantTapRemovalAttacksFirst][com.wingedsheep.ai.engine.AiProfile.vigilantTapRemovalAttacksFirst]
+     * — hold a vigilant creature's "{T}: destroy target creature" until it has attacked. See
+     * [VigilantTapWindow].
+     */
+    private val vigilantTapRemovalAttacksFirst: Boolean = false,
+    /**
      * [AiProfile.borrowedCreaturesGoHome][com.wingedsheep.ai.engine.AiProfile.borrowedCreaturesGoHome]
      * — refuse an until-end-of-turn steal once the turn has no fight left for the borrowed creature
      * ([ExpiringGrantWindow], `PayoffKind.BORROW`).
@@ -238,6 +252,9 @@ class HoldPolicy(
             .takeIf { it !is TimingVerdict.Neutral }
             ?.let { return it }
 
+        // The ability of a spell already on the stack: the card's own window is behind it.
+        if (activation != null && activation.sourceId in state.stack) return TimingVerdict.Neutral
+
         // A modal cast is read off the modes it chose, not the union the card carries in hand.
         val intent = (if (cast != null) intents.forCast(cardName, cast) else intents.forName(cardName))
             ?: return TimingVerdict.Neutral
@@ -264,9 +281,23 @@ class HoldPolicy(
             ) {
                 return TimingVerdict.NoWindow
             }
+            // A permanent flashed in outside a sorcery's window is sacrificed at the next cleanup
+            // (Parapet, Mystic Veil): only a fight, or an answer to something on the stack, repays the
+            // card. Any other time, waiting for our main phase keeps the permanent.
+            if (cast.useFlashSacrifice == true && state.stack.isEmpty() &&
+                state.step != Step.DECLARE_ATTACKERS && state.step != Step.DECLARE_BLOCKERS
+            ) {
+                return TimingVerdict.NoWindow
+            }
             // An end-of-turn shrink with no fight left to shrink — the spell twin of the
             // activation reading in [activationVerdictFor].
             val resolves = definition?.let { castEffects(it, cast) }
+            // Vote control must resolve before the first ballot. A cantrip can still
+            // be cashed in on the last end step if no vote came along.
+            if (resolves != null && resolves.any { effect ->
+                    EffectWalker.payoffLeaves(effect).any(ExpiringGrantWindow::controlsVotes)
+                } && !isOpponentEndStep(state, playerId) && !votePending(state)
+            ) return TimingVerdict.NoWindow
             // So does a keyword granted until end of turn (Jump's flying) with no fight left to
             // spend it in. A combat trick keeps its own reading in [windowVerdictFor].
             if (resolves != null && ExpiringGrantWindow.castBuysNothing(
@@ -391,7 +422,7 @@ class HoldPolicy(
         cast: CastSpell?,
     ): Double {
         if (cast == null) return 0.0
-        val card = state.getEntity(cast.cardId)?.get<CardComponent>() ?: return 0.0
+        val card = state.getEntity(cast.cardId)?.get<CardComponent>()?.let { intents.asCast(it, cast) } ?: return 0.0
 
         val removal = if (holdRemovalForBetterTargets) {
             RemovalPatience.discount(
@@ -432,6 +463,10 @@ class HoldPolicy(
         activation: ActivateAbility?,
     ): TimingVerdict {
         if (activation == null) return TimingVerdict.Neutral
+        // A vigilant creature attacks first and is tapped for its removal after.
+        if (vigilantTapRemovalAttacksFirst && VigilantTapWindow.holds(state, playerId, activation, intents, legalActions)) {
+            return TimingVerdict.NoWindow
+        }
         if (!(holdExpiringGrantsForCombat || refuseUnspendableGrants || refuseDeadSearches ||
                 refuseEmptyPayoffs || drawWithIdleMana || refuseWastedPayoffs || tapToGrowAtTheirEndStep ||
                 tapToPingAtTheirEndStep || forcedAttacksOnTheirTurn)
@@ -459,6 +494,21 @@ class HoldPolicy(
             if (predicates != null && DeadSearch.holds(state, playerId, ability, activation, predicates)) {
                 return TimingVerdict.NoWindow
             }
+        }
+        // "Target spell can't be countered" (Vexing Shusher): the one-spell counter shield, spent
+        // only on a counterspell aimed at the spell it protects — the activation twin of
+        // [castShieldsOurSpells]. Anywhere else the mana buys nothing.
+        if (refuseUnspendableGrants &&
+            EffectWalker.payoffLeaves(ability.effect).any { it is com.wingedsheep.sdk.scripting.effects.MakeSpellUncounterableEffect }
+        ) {
+            // A spell that is already uncounterable gains nothing from a second shield.
+            val shielded = activation.targets.mapNotNull { (it as? ChosenTarget.Spell)?.spellEntityId }
+                .filterTo(mutableSetOf()) { id ->
+                    val spell = state.getEntity(id)
+                    spell != null && !spell.has<com.wingedsheep.engine.state.components.identity.CantBeCounteredComponent>() &&
+                        spell.get<SpellOnStackComponent>()?.grantedCantBeCountered != true
+                }
+            return if (counterAimedAt(state) { it in shielded }) TimingVerdict.Neutral else TimingVerdict.NoWindow
         }
         // An activation that changes nothing is a waste of its cost, in every window.
         if (refuseEmptyPayoffs && EmptyPayoff.holds(state, playerId, ability, activation, intents.predicates)) {
@@ -556,15 +606,15 @@ class HoldPolicy(
                 it is com.wingedsheep.sdk.scripting.effects.GrantTriggeredAbilityEffect
         }
 
+    /** The permanents [cast] targets — the ones its protection can land on. */
+    private fun castPermanentTargets(cast: CastSpell?): Set<EntityId> =
+        cast?.targets.orEmpty().mapNotNull { (it as? ChosenTarget.Permanent)?.entityId }.toSet()
+
     /**
      * Whether [cast] resolves a protection spent only if its permanent would leave before cleanup:
      * a death-return grant ([ExpiringGrantWindow.returnsFromDeathThisTurn]) or indestructible
      * until end of turn ([ExpiringGrantWindow.shieldsFromDestructionThisTurn], Renegade's Getaway).
      */
-    /** The permanents [cast] targets — the ones its protection can land on. */
-    private fun castPermanentTargets(cast: CastSpell?): Set<EntityId> =
-        cast?.targets.orEmpty().mapNotNull { (it as? ChosenTarget.Permanent)?.entityId }.toSet()
-
     private fun castProtectsUntilCleanup(state: GameState, cast: CastSpell?): Boolean {
         if (cast == null) return false
         val name = state.getEntity(cast.cardId)?.get<CardComponent>()?.name ?: return false
@@ -575,6 +625,61 @@ class HoldPolicy(
                     ExpiringGrantWindow.shieldsFromSpellsThisTurn(it)
             }
         } == true
+    }
+
+    /** The groups of ours [cast] shields from destruction, when it surely does nothing else ([ExpiringGrantWindow.groupShields]). */
+    private fun castGroupShields(state: GameState, cast: CastSpell?): List<GroupFilter> {
+        if (cast == null) return emptyList()
+        val name = state.getEntity(cast.cardId)?.get<CardComponent>()?.name ?: return emptyList()
+        val definition = intents.definition(name) ?: return emptyList()
+        // Every mode chosen has to be a shield: one that isn't may be what the spell is cast for.
+        val shields = castEffects(definition, cast).orEmpty().map(ExpiringGrantWindow::groupShields)
+        return if (shields.any { it.isEmpty() }) emptyList() else shields.flatten()
+    }
+
+    /**
+     * When a spell that only shields a group of ours is worth its card: one of them is threatened on
+     * the stack or in a fight, or its conditional extra is live. Otherwise the shield expires unused.
+     */
+    private fun groupShieldVerdict(
+        state: GameState,
+        playerId: EntityId,
+        intent: CardIntent,
+        cast: CastSpell,
+        shields: List<GroupFilter>,
+    ): TimingVerdict {
+        if (conditionalExtraIsLive(state, playerId, cast)) return TimingVerdict.Neutral
+        val covered = ExpiringGrantWindow.coveredBy(state, playerId, shields, intents)
+        return when {
+            state.stack.isNotEmpty() -> responseWindowFor(state, playerId, intent, castTargets = covered)
+            covered.any { ExpiringGrantWindow.inFightNow(state, it) } -> TimingVerdict.Neutral
+            Patience.releasedOutright(state, state.projectedState, playerId) -> TimingVerdict.Neutral
+            else -> TimingVerdict.NoWindow
+        }
+    }
+
+    /**
+     * Whether a conditional extra of [cast] would happen if it were cast now — Unbreakable Formation's
+     * addendum, "if you cast this spell during your main phase, put a +1/+1 counter on each of those
+     * creatures". Holding the spell for its shield would give that up, so the leaf decides instead.
+     */
+    private fun conditionalExtraIsLive(state: GameState, playerId: EntityId, cast: CastSpell): Boolean {
+        val conditions = intents.predicates?.conditions ?: return false
+        val name = state.getEntity(cast.cardId)?.get<CardComponent>()?.name ?: return false
+        val definition = intents.definition(name) ?: return false
+        val context = EffectContext(
+            sourceId = cast.cardId, controllerId = playerId, targets = cast.targets, xValue = cast.xValue,
+            // Asked as the spell it would be: "if you cast this spell" is true of it.
+            castFromZone = state.zones.entries.firstOrNull { cast.cardId in it.value }?.key?.zoneType,
+        )
+        fun live(effect: Effect): Boolean = when (effect) {
+            is CompositeEffect -> effect.effects.any(::live)
+            // An unreadable condition earns nothing: the shield keeps its hold.
+            else -> effect.asConditional()?.let { branch ->
+                runCatching { conditions.evaluate(state, branch.condition, context) }.getOrDefault(false)
+            } == true
+        }
+        return castEffects(definition, cast).orEmpty().any(::live)
     }
 
     /** Whether casting [cast] makes our spells uncounterable this turn (Autumn's Veil, Veil of Summer). */
@@ -592,12 +697,16 @@ class HoldPolicy(
      * "spells you control can't be countered this turn" shield answers. Whether this shield stops
      * *that* counter (Autumn's Veil only stops blue and black ones) is the simulation's call.
      */
-    private fun counterAimedAtOurSpell(state: GameState, playerId: EntityId): Boolean = state.stack.any { stackId ->
+    private fun counterAimedAtOurSpell(state: GameState, playerId: EntityId): Boolean =
+        counterAimedAt(state) { spellId -> state.getEntity(spellId)?.get<SpellOnStackComponent>()?.casterId == playerId }
+
+    /** Whether a counterspell on the stack targets a spell [aimedAt] accepts. */
+    private fun counterAimedAt(state: GameState, aimedAt: (EntityId) -> Boolean): Boolean = state.stack.any { stackId ->
         val container = state.getEntity(stackId) ?: return@any false
         IntentTag.COUNTERSPELL in (intents.forStackObject(container)?.tags ?: emptySet()) &&
             container.get<TargetsComponent>()?.targets.orEmpty().any { target ->
                 val spellId = (target as? ChosenTarget.Spell)?.spellEntityId ?: return@any false
-                state.getEntity(spellId)?.get<SpellOnStackComponent>()?.casterId == playerId
+                aimedAt(spellId)
             }
     }
 
@@ -645,8 +754,47 @@ class HoldPolicy(
         if (card.typeLine.isPermanent) return false
         if (intents.definition(card.name)?.script?.spellEffect?.let(::createsTemporaryTrigger) == true) return false
         if (intent.wishFilters.isNotEmpty() && !holdsWishableCard(state, playerId, intent)) return false
+        if (failsItsOwnCondition(state, playerId, cast.cardId, cast)) return false
         return state.isActiveTurnFor(playerId) && state.step == Step.POSTCOMBAT_MAIN &&
             state.stack.isEmpty() && !holdsInstantSpeedCard(state, playerId)
+    }
+
+    /**
+     * Whether [cycle] trades a land we no longer need and a spell that would do nothing for a fresh
+     * card — Edge of Autumn's "Cycling—Sacrifice a land" on seven or more lands, where its spell half is
+     * already switched off ([failsItsOwnCondition]). The leaf prices the dead spell as a live card and the
+     * spare land as a permanent lost, so it passes forever with the dead card in hand; our last main
+     * phase is the window, as in [idleDrawWindow]. Under [drawWithIdleMana].
+     */
+    fun cycleVerdict(state: GameState, playerId: EntityId, cycle: CycleCard): TimingVerdict {
+        val sacrificed = cycle.costPayment?.sacrificedPermanents.orEmpty()
+        val projected = state.projectedState
+        if (!drawWithIdleMana || sacrificed.isEmpty()) return TimingVerdict.Neutral
+        if (!state.isActiveTurnFor(playerId) || state.step != Step.POSTCOMBAT_MAIN || state.stack.isNotEmpty()) {
+            return TimingVerdict.Neutral
+        }
+        val lands = projected.getBattlefieldControlledBy(playerId).filter { projected.hasType(it, "LAND") }
+        if (!lands.containsAll(sacrificed) || lands.size - sacrificed.size < LANDS_ENOUGH) return TimingVerdict.Neutral
+        if (!failsItsOwnCondition(state, playerId, cycle.cardId)) return TimingVerdict.Neutral
+        return TimingVerdict.Adjust(SPARE_LAND_WINDOW, reason = "cycle a dead card for a spare land", onlyWhenIdle = true)
+    }
+
+    /**
+     * Whether the whole effect of spell card [cardId] hangs on a condition that is false right now —
+     * Edge of Autumn's "if you control four or fewer lands, search your library …" on eight lands. The cast would do
+     * nothing, which the leaf prices as the tie [idleDrawWindow]'s nudge is there to break.
+     */
+    private fun failsItsOwnCondition(state: GameState, playerId: EntityId, cardId: EntityId, cast: CastSpell? = null): Boolean {
+        val cardName = state.getEntity(cardId)?.get<CardComponent>()?.name ?: return false
+        val gated = intents.definition(cardName)?.script?.spellEffect as? GatedEffect ?: return false
+        val gate = gated.gate as? Gate.WhenCondition ?: return false
+        val conditions = intents.predicates?.conditions ?: return false
+        if (gated.otherwise != null) return false
+        val context = EffectContext(
+            sourceId = cardId, controllerId = playerId, targets = cast?.targets.orEmpty(), xValue = cast?.xValue
+        )
+        // An unreadable condition is "it might hold", as in [DeadSearch].
+        return !runCatching { conditions.evaluate(state, gate.condition, context) }.getOrDefault(true)
     }
 
     /**
@@ -676,7 +824,7 @@ class HoldPolicy(
         val card = state.getEntity(cast.cardId)?.get<CardComponent>() ?: return false
         if (card.typeLine.isPermanent) return false
         val mana = intents.availableMana(state, playerId) ?: return false
-        return mana > card.manaValue
+        return mana > intents.asCast(card, cast).manaValue
     }
 
     /** Whether [tags] say the whole payoff is a this-turn impulse — a scry beside it is a rider. */
@@ -755,8 +903,31 @@ class HoldPolicy(
         }
 
         val stackHasSomething = state.stack.isNotEmpty()
+        val groupShields = if (refuseUnspendableGrants && IntentTag.PROTECTION in intent.tags) {
+            castGroupShields(state, cast)
+        } else {
+            emptyList()
+        }
+        // What the shield would save, whatever its type: Heroic Intervention answers a planeswalker's removal.
+        val covered = if (stackHasSomething && groupShields.isNotEmpty()) {
+            ExpiringGrantWindow.coveredBy(state, playerId, groupShields, intents)
+        } else {
+            emptySet()
+        }
 
         return when {
+            // A pure player shield (Gilded Light) is spent only on something targeting us.
+            // Creature removal and combat alone give it no work to do.
+            refuseUnspendableGrants && cast != null && IntentTag.PROTECTION in intent.tags &&
+                cardName?.let { intents.definition(it)?.script?.spellEffect }
+                    ?.let(ExpiringGrantWindow::shieldsPlayerThisTurn) == true -> {
+                val targeted = state.stack.any { id ->
+                    state.getEntity(id)?.get<TargetsComponent>()?.targets.orEmpty()
+                        .any { it is ChosenTarget.Player && it.playerId == playerId }
+                }
+                if (targeted) TimingVerdict.Neutral else TimingVerdict.NoWindow
+            }
+
             // A counterspell with nothing to counter is not a play, it is a discard.
             IntentTag.COUNTERSPELL in intent.tags && !stackHasSomething &&
                 !endsAnAttackOnUs(state, playerId, cardName) -> TimingVerdict.NoWindow
@@ -781,11 +952,11 @@ class HoldPolicy(
             IntentTag.COMBAT_TRICK in intent.tags || (holdUnusablePumps && intent.expiringGroupPump) -> when {
                 (refuseUnspendableGrants || holdUnusablePumps) && cast != null &&
                     trickTargetSitsOutTheFight(state, playerId, cast, intent) ->
-                    responseWindowFor(state, playerId, intent)
+                    responseWindowFor(state, playerId, intent, castTargets = covered)
                 holdUnusablePumps && state.isActiveTurnFor(playerId) && state.step == Step.BEGIN_COMBAT ->
-                    responseWindowFor(state, playerId, intent)
+                    responseWindowFor(state, playerId, intent, castTargets = covered)
                 state.step in combatWindow -> TimingVerdict.Adjust(COMBAT_WINDOW)
-                else -> responseWindowFor(state, playerId, intent)
+                else -> responseWindowFor(state, playerId, intent, castTargets = covered)
             }
 
             // "Until end of turn, target creature gains 'when this creature dies, return it to its
@@ -807,6 +978,10 @@ class HoldPolicy(
                 Patience.releasedOutright(state, state.projectedState, playerId) -> TimingVerdict.Neutral
                 else -> TimingVerdict.NoWindow
             }
+
+            // "Creatures you control gain indestructible until end of turn" (Unbreakable Formation): the
+            // same protection over a group, held for a threat to any of them.
+            groupShields.isNotEmpty() -> groupShieldVerdict(state, playerId, intent, cast!!, groupShields)
 
             // A permanent with flash, deployed where the ambush window is still ahead of us.
             //
@@ -830,7 +1005,7 @@ class HoldPolicy(
             holdFlashPermanentsForAmbush && AmbushWindow.holds(
                 state, playerId, intent,
                 readArrival = holdInstantSpeedDeploys,
-                castCardId = cast?.cardId,
+                cast = cast,
                 intents = intents,
             ) -> TimingVerdict.NoWindow
 
@@ -838,7 +1013,7 @@ class HoldPolicy(
             // behind. Its own guard declines anything that draws, removes, pumps or counters, so it
             // takes nothing from the branches below.
             holdInstantSpeedDeploys && cast != null &&
-                AmbushWindow.holdsInstantDeploy(state, leaf, playerId, intent, cast.cardId, intents) ->
+                AmbushWindow.holdsInstantDeploy(state, leaf, playerId, intent, cast, intents) ->
                 TimingVerdict.NoWindow
 
             // Instant-speed removal: reward the windows that are strictly better than now, and
@@ -955,6 +1130,16 @@ class HoldPolicy(
         return if (sorceryTiming) intent else intent.copy(speed = Speed.INSTANT)
     }
 
+    private fun votePending(state: GameState): Boolean = state.stack.any { id ->
+        val obj = state.getEntity(id) ?: return@any false
+        val effect = obj.get<com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent>()?.effect
+            ?: obj.get<com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent>()?.effect
+            ?: obj.get<com.wingedsheep.engine.state.components.stack.AbilityOnStackComponent>()?.effect
+            ?: obj.get<CardComponent>()?.name?.let(intents::definition)?.script?.spellEffect
+            ?: return@any false
+        EffectWalker.payoffLeaves(effect).any { it is com.wingedsheep.sdk.scripting.effects.VoteEffect }
+    }
+
     /** The last window before our own turn — the deadline every "hold it" argument runs out at. */
     private fun isOpponentEndStep(state: GameState, playerId: EntityId): Boolean =
         state.activePlayerId != playerId && state.step == Step.END
@@ -1024,12 +1209,12 @@ class HoldPolicy(
                 if (protects && victims.any { projected.isCreature(it) || it in castTargets }) protectable = true
                 continue
             }
-            if (victims.any { savedByPump(state, projected, it, reach, pump) }) {
+            if (victims.any { savedByPump(state, projected, it, reach, threat.removalReachIsDamage, pump) }) {
                 return TimingVerdict.Adjust(RESPONSE_WINDOW)
             }
             // Burn that kills a creature its pump can't lift out of range (or a pump-less
             // protection grant, Withstand Death against a Shock) may still be answered by the grant.
-            if (protects && victims.any { dyingTo(state, projected, it, reach) }) protectable = true
+            if (protects && victims.any { dyingTo(state, projected, it, reach, threat.removalReachIsDamage) }) protectable = true
         }
 
         return when {
@@ -1040,7 +1225,7 @@ class HoldPolicy(
     }
 
     /**
-     * Whether [creature] is dying to [reach] damage and [pump] is enough to change that.
+     * Whether [creature] is dying to [reach] damage (or -N/-N, when not [reachIsDamage]) and [pump] is enough to change that.
      *
      * Both halves are load-bearing: a creature already out of range buys nothing (there is nothing
      * to save), and neither does one the pump cannot lift out of range (a +1/+0 trick against three
@@ -1052,23 +1237,31 @@ class HoldPolicy(
         projected: ProjectedState,
         creature: EntityId,
         reach: Int,
+        reachIsDamage: Boolean,
         pump: CardIntent,
     ): Boolean {
-        val remaining = remainingToughness(state, projected, creature) ?: return false
+        val remaining = remainingToughness(state, projected, creature, reachIsDamage) ?: return false
         // A base P/T change replaces the creature's base toughness and keeps its counters and
         // modifiers (Perfected Theory's 4/5 on a 2/2 is three more toughness, on a 6/6 one less).
         val reset = pump.setToughness?.let { set -> projected.getBaseToughness(creature)?.let { remaining - it + set } }
         return remaining <= reach && maxOf(remaining + pump.pumpToughness, reset ?: Int.MIN_VALUE) > reach
     }
 
-    /** Whether [creature] dies to [reach] damage — damage already marked counts (CR 704.5g). */
-    private fun dyingTo(state: GameState, projected: ProjectedState, creature: EntityId, reach: Int): Boolean =
-        remainingToughness(state, projected, creature)?.let { it <= reach } == true
+    /** Whether [creature] dies to [reach] damage or -N/-N — damage already marked counts (CR 704.5g). */
+    private fun dyingTo(state: GameState, projected: ProjectedState, creature: EntityId, reach: Int, reachIsDamage: Boolean): Boolean =
+        remainingToughness(state, projected, creature, reachIsDamage)?.let { it <= reach } == true
 
-    private fun remainingToughness(state: GameState, projected: ProjectedState, creature: EntityId): Int? {
+    private fun remainingToughness(
+        state: GameState,
+        projected: ProjectedState,
+        creature: EntityId,
+        againstDamage: Boolean,
+    ): Int? {
         if (!projected.isCreature(creature)) return null
         val toughness = projected.getToughness(creature) ?: return null
-        return toughness - (state.getEntity(creature)?.get<DamageComponent>()?.amount ?: 0)
+        // Absorb takes its points off the hit, so dying takes that much more damage; -N/-N ignores it.
+        val absorbed = if (againstDamage) AbsorbInstances.total(state, projected, creature) else 0
+        return toughness - (state.getEntity(creature)?.get<DamageComponent>()?.amount ?: 0) + absorbed
     }
 
     /**
@@ -1109,6 +1302,15 @@ class HoldPolicy(
          * so it never outbids another play.
          */
         const val IDLE_IMPULSE_WINDOW = 3.0
+
+        /**
+         * What cycling a dead card for a spare land is worth past the leaf ([cycleVerdict]): it repays the
+         * land the board count loses (about 2.3 with eight lands) and tips the tie.
+         */
+        const val SPARE_LAND_WINDOW = 3.0
+
+        /** Lands past which another one is nearly worthless — where the evaluator's land curve flattens. */
+        const val LANDS_ENOUGH = 6
 
         /**
          * The reward for an [IntentTag.CAST_BAN] cast where it denies an opponent a whole turn

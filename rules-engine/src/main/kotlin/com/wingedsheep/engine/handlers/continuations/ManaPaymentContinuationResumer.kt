@@ -1,4 +1,9 @@
 package com.wingedsheep.engine.handlers.continuations
+
+import com.wingedsheep.engine.mechanics.mana.floatingMana
+import com.wingedsheep.engine.mechanics.mana.PickedManaSources
+import com.wingedsheep.engine.mechanics.mana.withTapProduction
+import com.wingedsheep.engine.mechanics.mana.pickOptions
 import com.wingedsheep.engine.mechanics.mana.SpellPaymentContext
 import com.wingedsheep.engine.mechanics.mana.ManaAbilityLifeCost
 import com.wingedsheep.sdk.dsl.Patterns
@@ -8,29 +13,36 @@ import com.wingedsheep.engine.mechanics.mana.withSpendingColors
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.effects.stack.ChangeTargetExecutor
 import com.wingedsheep.engine.handlers.effects.stack.ContestedRetargetLogic
+import com.wingedsheep.engine.handlers.effects.stack.StackRetargeting
 import com.wingedsheep.engine.handlers.costs.CollectEvidenceResolver
 import com.wingedsheep.engine.handlers.effects.BattlefieldFilterUtils
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
 import com.wingedsheep.engine.handlers.effects.life.LifePaymentService
-import com.wingedsheep.engine.mechanics.mana.isSatisfiedBy
+import com.wingedsheep.engine.mechanics.mana.sourcesForPicking
 import com.wingedsheep.engine.mechanics.mana.ManaPool
 import com.wingedsheep.engine.mechanics.mana.ManaSolver
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.activeManaSpendingScope
 import com.wingedsheep.engine.state.forcedPlayFor
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
-import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.player.ManaPoolComponent
 import com.wingedsheep.engine.state.components.stack.ChosenTarget
 import com.wingedsheep.engine.state.components.stack.TargetsComponent
 import com.wingedsheep.sdk.core.ManaCost
+import com.wingedsheep.sdk.core.CounterType
+import com.wingedsheep.sdk.scripting.effects.AddCountersEffect
+import com.wingedsheep.sdk.scripting.targets.EffectTarget
+import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.effects.CounterDestination
+import com.wingedsheep.sdk.scripting.effects.ForEachEffect
+import com.wingedsheep.sdk.scripting.effects.IterationSpace
+import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.engine.handlers.effects.stack.counterSpellToLibrary
 import com.wingedsheep.engine.handlers.effects.stack.counteredThisWay
 import com.wingedsheep.engine.handlers.PredicateContext
+import com.wingedsheep.engine.handlers.outputsFoldedInto
 import com.wingedsheep.engine.handlers.effects.composite.payManaCostFromPool
 
 class ManaPaymentContinuationResumer(
@@ -73,14 +85,13 @@ class ManaPaymentContinuationResumer(
             val strategy = if (response.autoPay) PaymentStrategy.AutoPay
                 else PaymentStrategy.Explicit(response.selectedSources)
             return services.castSpellHandler.executeWithLockedManaCost(state.withPriority(player),
-                cast.copy(paymentStrategy = strategy), continuation.lockedCastCost, continuation.lockedAdditionalCosts)
+                cast.copy(paymentStrategy = strategy), continuation.lockedCastCost, continuation.lockedAdditionalCosts,
+                continuation.assist?.let { assistPayment(services, it, cast.cardId) }, continuation.selfGrantsAsTargeted,
+                continuation.lockedReplicateSources)
         }
-        val decision = services.manaSolver.findAvailableManaSources(state, player, continuation.paymentContext)
-            .filter { it.entityId !in continuation.excludedSources && it.tapPermanentsSubCost == null &&
-                (continuation.paymentContext == null || it.restriction?.isSatisfiedBy(continuation.paymentContext) != false) }.map { source ->
-            ManaSourceOption(source.entityId, source.name, source.producesColors, source.producesColorless,
-                requiresSacrifice = source.requiresSacrifice, manaAmount = source.manaAmount)
-        }
+        val decision = services.manaSolver.sourcesForPicking(state, player, continuation.paymentContext)
+            .filter { it.entityId !in continuation.excludedSources && it.tapPermanentsSubCost == null }
+            .pickOptions()
         val floated = com.wingedsheep.engine.mechanics.mana.ManaPaymentWindow.floatSelectedMana(
             services.zones, state, player, continuation.cost, response, decision, services,
             excludeSources = continuation.excludedSources, spellContext = continuation.paymentContext,
@@ -88,9 +99,12 @@ class ManaPaymentContinuationResumer(
         if (!floated.paid) return ExecutionResult.error(state, "Selected sources cannot pay the announced cost")
         val current = floated.state.withPriority(player)
         val result = when (val action = continuation.action) {
-            is CastSpell -> services.castSpellHandler.executeWithLockedManaCost(current, action, continuation.lockedCastCost, continuation.lockedAdditionalCosts)
+            is CastSpell -> services.castSpellHandler.executeWithLockedManaCost(current, action, continuation.lockedCastCost,
+                continuation.lockedAdditionalCosts, continuation.assist?.let { assistPayment(services, it, action.cardId) },
+                continuation.selfGrantsAsTargeted, continuation.lockedReplicateSources)
             is ActivateAbility -> com.wingedsheep.engine.handlers.actions.ability.ActivateAbilityHandler.create(services).executeWithLockedCost(current, action,
-                continuation.lockedAbilityCost ?: return ExecutionResult.error(state, "Missing locked ability cost"), continuation.lockedAbilityX)
+                continuation.lockedAbilityCost ?: return ExecutionResult.error(state, "Missing locked ability cost"), continuation.lockedAbilityX,
+                continuation.selfGrantsAsTargeted)
             else -> return ExecutionResult.error(state, "Unsupported mana-payment action")
         }
         return result.copy(events = floated.events + result.events)
@@ -130,7 +144,7 @@ class ManaPaymentContinuationResumer(
 
         val paid = payManaCostFromPool(
             state, continuation.playerId, continuation.cost * times, services.cardRegistry,
-            predicateEvaluator = predicateEvaluator
+            predicateEvaluator = predicateEvaluator, effectExecutor = services.effectExecutorRegistry::execute
         )
         if (paid.error != null) return paid.toExecutionResult()
 
@@ -167,11 +181,12 @@ class ManaPaymentContinuationResumer(
                 manaUnits = manaPoolComponent.manaUnits,
                 snowColorless = manaPoolComponent.snowColorless
             ).withSpendingColors(state, playerId)
-            val partialResult = manaPool.payPartial(continuation.manaCost)
+            val paymentContext = SpellPaymentContext.forResolutionCost(continuation.manaCost)
+            val partialResult = manaPool.payPartial(continuation.manaCost, paymentContext)
 
             if (partialResult.remainingCost.isEmpty()) {
                 // Floating mana covers the cost — pay immediately
-                val newPool = manaPool.pay(continuation.manaCost)
+                val newPool = manaPool.pay(continuation.manaCost, paymentContext)
                     ?: return ExecutionResult.error(state, "Cannot pay mana cost from floating mana")
                 val currentState = state.updateEntity(playerId) { container ->
                     container.with(
@@ -198,20 +213,9 @@ class ManaPaymentContinuationResumer(
 
             // Need to tap sources — show mana source selection UI
             val manaSolver = services.manaSolver
-            val sources = manaSolver.findAvailableManaSources(state, playerId)
-            val sourceOptions = sources.map { source ->
-                ManaSourceOption(
-                    entityId = source.entityId,
-                    name = source.name,
-                    producesColors = source.producesColors,
-                    producesColorless = source.producesColorless,
-                    requiresSacrifice = source.requiresSacrifice,
-                    manaAmount = source.manaAmount,
-                    requiresTappingAnotherPermanent = source.tapPermanentsSubCost != null
-                )
-            }
+            val sourceOptions = manaSolver.sourcesForPicking(state, playerId, paymentContext).pickOptions()
 
-            val solution = manaSolver.solve(state, playerId, partialResult.remainingCost)
+            val solution = manaSolver.solve(state, playerId, partialResult.remainingCost, spellContext = paymentContext)
             val autoPaySuggestion = solution?.sources?.map { it.entityId } ?: emptyList()
 
             val question = { decisionId: String -> SelectManaSourcesDecision(
@@ -479,7 +483,10 @@ class ManaPaymentContinuationResumer(
             state, continuation.filter.youControl(), PredicateContext(controllerId = continuation.payingPlayerId),
             predicateEvaluator = predicateEvaluator
         ).toSet()
-        val selectedPermanents = response.selectedCards.filter { it in valid }
+        val selectedPermanents = response.selectedCards.filter {
+            it in valid && (continuation.blightAmount == null ||
+                state.projectedState.canReceiveCounters(it, CounterType.MINUS_ONE_MINUS_ONE))
+        }
 
         // Declined / underpaid → counter the spell.
         if (selectedPermanents.size < continuation.count) {
@@ -487,6 +494,29 @@ class ManaPaymentContinuationResumer(
                 state, continuation.spellEntityId, exileOrGraveyard(continuation.exileOnCounter),
                 continuation.controllerId ?: continuation.payingPlayerId, checkForMore
             )
+        }
+
+        continuation.blightAmount?.let { amount ->
+            val context = EffectContext(
+                sourceId = continuation.wardSourceId,
+                controllerId = continuation.payingPlayerId,
+                targets = listOf(ChosenTarget.Permanent(selectedPermanents.first()))
+            )
+            val placement = services.effectExecutorRegistry.execute(
+                state, AddCountersEffect(CounterType.MINUS_ONE_MINUS_ONE, amount, EffectTarget.ContextTarget(0)), context
+            ).toExecutionResult()
+            if (placement.error != null) return placement
+            if (placement.outcome is Outcome.Paused) {
+                // As for a counter part below: a pause would carry no unpaid parts with it.
+                if (continuation.remainingWardParts.isEmpty()) return placement
+                return ExecutionResult.error(state, "Ward blight paused with unpaid ward cost components remaining")
+            }
+            return chargeNextWardPartOrNull(
+                placement.newState, placement.events.toList(),
+                continuation.remainingWardParts, continuation.spellEntityId,
+                continuation.payingPlayerId, continuation.wardSourceId, continuation.controllerId,
+                checkForMore
+            ) ?: checkForMore(placement.newState, placement.events)
         }
 
         // Paid — sacrifice the chosen permanents and let the spell resolve.
@@ -499,11 +529,9 @@ class ManaPaymentContinuationResumer(
         events.add(PermanentsSacrificedEvent(continuation.payingPlayerId, selectedPermanents, permanentNames))
         newState = ZoneTransitionService.trackPermanentSacrifice(newState, selectedPermanents, continuation.payingPlayerId)
 
-        for (permanentId in selectedPermanents) {
-            val transitionResult = services.zones.moveToZone(newState, permanentId, Zone.GRAVEYARD)
-            newState = transitionResult.state
-            events.addAll(transitionResult.events)
-        }
+        val transitionResult = services.zones.moveToZoneBatch(newState, selectedPermanents, Zone.GRAVEYARD)
+        newState = transitionResult.state
+        events.addAll(transitionResult.events)
 
         chargeNextWardPartOrNull(
             newState, events.toList(),
@@ -717,6 +745,9 @@ class ManaPaymentContinuationResumer(
                 state, spellEntityId, grantFreeCast = false, controllerId = controllerId,
                 counteringSourceId = counteringSourceId
             )
+            CounterDestination.Battlefield -> services.spellCounterer.counterSpellToBattlefield(
+                state, spellEntityId, controllerId, counteringSourceId, services.effectExecutorRegistry::execute
+            )
             CounterDestination.Hand -> services.stackResolver.counterSpellToHand(
                 state, spellEntityId, countererId = controllerId, counteringSourceId = counteringSourceId
             )
@@ -778,7 +809,7 @@ class ManaPaymentContinuationResumer(
 
         // If the player declined (no mana sources, no auto-pay, no Ward—Waterbend taps to help,
         // and nothing floating that already covers the cost), counter the spell.
-        if (response.isDecline(floatingCovers(state, continuation.payingPlayerId, continuation.manaCost))) {
+        if (response.isDecline(floatingCovers(state, continuation.payingPlayerId, continuation.manaCost, SpellPaymentContext.forResolutionCost(continuation.manaCost)))) {
             if (continuation.deferCounter) return deferUnpaidToBatch(state, continuation.spellEntityId, checkForMore)
             return counterForUnpaidCost(
                 state, continuation.spellEntityId, continuation.counterDestination,
@@ -826,47 +857,45 @@ class ManaPaymentContinuationResumer(
             snowColorless = manaPoolComponent.snowColorless
         ).withSpendingColors(currentState, playerId)
 
-        val partialResult = manaPool.payPartial(effectiveCost)
+        val paymentContext = SpellPaymentContext.forResolutionCost(effectiveCost)
+        val partialResult = manaPool.payPartial(effectiveCost, paymentContext)
         val remainingCost = partialResult.remainingCost
         var currentPool = manaPool
 
         if (!remainingCost.isEmpty()) {
             if (response.autoPay) {
                 val manaSolver = services.manaSolver
-                val solution = manaSolver.solve(currentState, playerId, remainingCost)
+                val solution = manaSolver.solve(currentState, playerId, remainingCost, spellContext = paymentContext)
                     ?: return ExecutionResult.error(state, "Cannot pay mana cost with auto-pay")
 
                 for (source in solution.sources) {
-                    val (tappedState, tapEvents) = ManaAbilityLifeCost.tapForManaPayingLife(services.zones, currentState, source.entityId, playerId, solution.manaProduced[source.entityId])
+                    val (tappedState, tapEvents) = services.manaAbilitySideEffectExecutor.tapForManaPayingLife(currentState, source.entityId, playerId, solution.manaProduced[source.entityId])
                     currentState = tappedState
                     events.addAll(tapEvents)
                 }
-                for ((_, production) in solution.manaProduced) {
-                    currentPool = currentPool.addProduction(production)
-                }
-                // A composite tap's extra fixed colors (Timeless Lotus) aren't in manaProduced.
-                for (source in solution.sources) {
-                    for ((color, amount) in source.compositeBonusMana) currentPool = currentPool.add(color, amount)
-                }
+                currentPool = currentPool.withTapProduction(state, solution)
             } else {
                 when (val manual = tapManualSelection(
-                    currentState, currentPool, continuation.availableSources, response.selectedSources,
+                    currentState, remainingCost, paymentContext, continuation.availableSources, response.selectedSources,
                     playerId, events,
                     resume = continuation.copy(manaCost = effectiveCost, waterbend = false)
                 )) {
                     null -> return ExecutionResult.error(state, "Selected source is not a valid mana source")
                     is ManualSelection.AwaitingSubCost -> return manual.pause
                     is ManualSelection.Tapped -> {
-                        currentState = manual.result.state
-                        currentPool = manual.result.pool
-                        events.addAll(manual.result.events)
+                        currentState = manual.state
+                        currentPool = currentState.floatingMana(playerId)
+                        events.addAll(manual.events)
                     }
                 }
             }
         }
 
-        val newPool = currentPool.pay(effectiveCost)
+        val newPool = currentPool.pay(effectiveCost, paymentContext)
         if (newPool == null) {
+            if (com.wingedsheep.engine.mechanics.mana.ManaPaymentWindow.isHandPicked(response)) {
+                return ExecutionResult.error(state, "Selected sources cannot pay the cost")
+            }
             // Payment failed — counter the spell
             if (continuation.deferCounter) return deferUnpaidToBatch(state, continuation.spellEntityId, checkForMore)
             return counterForUnpaidCost(
@@ -967,7 +996,7 @@ class ManaPaymentContinuationResumer(
      * The rider executes with [riderController] as `controllerId` (the controller of the
      * counter effect, i.e. "you" in "you create a Lander token"). If the rider pauses
      * for a sub-decision we surface that
-     * pause directly; on error we also propagate it. Otherwise events from the prior
+     * pause directly. Otherwise events from the prior
      * payment phase are concatenated with the rider's events.
      */
     private fun runOnPaidThenCheckForMore(
@@ -988,8 +1017,8 @@ class ManaPaymentContinuationResumer(
         )
         val riderResult = services.effectExecutorRegistry
             .execute(state, onPaid, riderContext)
+            .orNothing()
             .toExecutionResult()
-        if (riderResult.error != null) return riderResult
         if (riderResult.outcome is Outcome.Paused) {
             return ExecutionResult.propagatePause(
                 riderResult.state,
@@ -1029,25 +1058,17 @@ class ManaPaymentContinuationResumer(
                 targetsComponent.targets.getOrNull(slot)
                     ?.let { ContestedRetargetLogic.entityIdOf(it) } == selectedEntityId
             } ?: return checkForMore(state, emptyList())
-            return checkForMore(
-                ChangeTargetExecutor.replaceTargetSlot(state, continuation.spellEntityId, slot, fixed),
-                emptyList()
-            )
+            val redirected =
+                ChangeTargetExecutor.replaceTargetSlots(state, continuation.spellEntityId, listOf(slot), fixed)
+            return checkForMore(redirected.state, redirected.events)
         }
 
-        // Determine the appropriate ChosenTarget type based on the selected entity
-        val newTarget = if (state.turnOrder.contains(selectedEntityId)) {
-            ChosenTarget.Player(selectedEntityId)
-        } else {
-            ChosenTarget.Permanent(selectedEntityId)
-        }
+        // One target, or — "targets only" — several that all named the same object: each becomes
+        // the chosen one.
+        val newTargets = targetsComponent.targets.map { entityIdToChosenTarget(state, selectedEntityId) }
+        val retargeted = StackRetargeting.replaceTargets(state, continuation.spellEntityId, newTargets)
 
-        val newTargets = listOf(newTarget)
-        val updatedState = state.updateEntity(continuation.spellEntityId) { container ->
-            container.with(targetsComponent.retargeted(state, newTargets))
-        }
-
-        return checkForMore(updatedState, emptyList())
+        return checkForMore(retargeted.state, retargeted.events)
     }
 
     /**
@@ -1106,27 +1127,19 @@ class ManaPaymentContinuationResumer(
                 )
             }
 
-            val effectResult = services.effectExecutorRegistry.execute(currentState, continuation.effect, continuation.effectContext).toExecutionResult()
-            if (effectResult.error != null) return effectResult
+            val branchResult = services.effectExecutorRegistry
+                .execute(currentState, continuation.effect, continuation.effectContext).orNothing()
+            val effectResult = branchResult.toExecutionResult()
             if (effectResult.outcome is Outcome.Paused) return effectResult
-            return checkForMore(effectResult.state, effectResult.events)
+            return checkForMore(
+                exposeOutputsToNextFrame(effectResult.state, branchResult.outputsFoldedInto(continuation.effectContext)),
+                effectResult.events
+            )
         }
 
         // Need to tap sources — show mana source selection UI
         val manaSolver = services.manaSolver
-        val sources = manaSolver.findAvailableManaSources(state, playerId, paymentContext)
-            .filter { it.restriction?.isSatisfiedBy(paymentContext) != false }
-        val sourceOptions = sources.map { source ->
-            ManaSourceOption(
-                entityId = source.entityId,
-                name = source.name,
-                producesColors = source.producesColors,
-                producesColorless = source.producesColorless,
-                requiresSacrifice = source.requiresSacrifice,
-                manaAmount = source.manaAmount,
-                requiresTappingAnotherPermanent = source.tapPermanentsSubCost != null
-            )
-        }
+        val sourceOptions = manaSolver.sourcesForPicking(state, playerId, paymentContext).pickOptions()
 
         val solution = manaSolver.solve(state, playerId, partialResult.remainingCost, spellContext = paymentContext)
         val autoPaySuggestion = solution?.sources?.map { it.entityId } ?: emptyList()
@@ -1182,13 +1195,20 @@ class ManaPaymentContinuationResumer(
         // Declined — no mana sources, no auto-pay, (for a waterbend gate) no taps to help, and no
         // floating mana that already covers it. Run the "unless" branch (e.g. "discard a card") if
         // one is attached, otherwise nothing happens.
-        if (response.isDecline(floatingCovers(state, playerId, continuation.manaCost, SpellPaymentContext.forResolutionCost(continuation.manaCost)))) {
+        if (response.isDecline(floatingCovers(state, playerId, continuation.manaCost, SpellPaymentContext.forResolutionCost(continuation.manaCost, continuation.cumulativeUpkeep)))) {
             val otherwise = continuation.otherwise
                 ?: return checkForMore(state, emptyList())
-            val otherwiseResult = services.effectExecutorRegistry
-                .execute(state, otherwise, continuation.effectContext).toExecutionResult()
-            if (otherwiseResult.error != null || otherwiseResult.outcome is Outcome.Paused) return otherwiseResult
-            return checkForMore(otherwiseResult.state, otherwiseResult.events)
+            val branchResult = services.effectExecutorRegistry
+                .execute(state, otherwise, continuation.effectContext).orNothing()
+            val otherwiseResult = branchResult.toExecutionResult()
+            if (otherwiseResult.outcome is Outcome.Paused) return otherwiseResult
+            return checkForMore(
+                exposeOutputsToNextFrame(otherwiseResult.state, branchResult.outputsFoldedInto(continuation.effectContext)),
+                otherwiseResult.events
+            )
+        }
+        if (continuation.rewardedColors.isNotEmpty()) {
+            return payRewardedMana(services, state, continuation, response, checkForMore)
         }
 
         var currentState = state
@@ -1228,7 +1248,7 @@ class ManaPaymentContinuationResumer(
             snowColorless = manaPoolComponent.snowColorless
         ).withSpendingColors(currentState, playerId)
 
-        val paymentContext = SpellPaymentContext.forResolutionCost(effectiveCost)
+        val paymentContext = SpellPaymentContext.forResolutionCost(effectiveCost, continuation.cumulativeUpkeep)
         val partialResult = manaPool.payPartial(effectiveCost, paymentContext)
         val remainingCost = partialResult.remainingCost
         var currentPool = manaPool
@@ -1240,29 +1260,23 @@ class ManaPaymentContinuationResumer(
                     ?: return ExecutionResult.error(state, "Cannot pay mana cost with auto-pay")
 
                 for (source in solution.sources) {
-                    val (tappedState, tapEvents) = ManaAbilityLifeCost.tapForManaPayingLife(services.zones, currentState, source.entityId, playerId, solution.manaProduced[source.entityId])
+                    val (tappedState, tapEvents) = services.manaAbilitySideEffectExecutor.tapForManaPayingLife(currentState, source.entityId, playerId, solution.manaProduced[source.entityId])
                     currentState = tappedState
                     events.addAll(tapEvents)
                 }
-                for ((_, production) in solution.manaProduced) {
-                    currentPool = currentPool.addProduction(production)
-                }
-                // A composite tap's extra fixed colors (Timeless Lotus) aren't in manaProduced.
-                for (source in solution.sources) {
-                    for ((color, amount) in source.compositeBonusMana) currentPool = currentPool.add(color, amount)
-                }
+                currentPool = currentPool.withTapProduction(state, solution)
             } else {
                 when (val manual = tapManualSelection(
-                    currentState, currentPool, continuation.availableSources, response.selectedSources,
+                    currentState, remainingCost, paymentContext, continuation.availableSources, response.selectedSources,
                     playerId, events,
                     resume = continuation.copy(manaCost = effectiveCost, waterbend = false)
                 )) {
                     null -> return ExecutionResult.error(state, "Selected source is not a valid mana source")
                     is ManualSelection.AwaitingSubCost -> return manual.pause
                     is ManualSelection.Tapped -> {
-                        currentState = manual.result.state
-                        currentPool = manual.result.pool
-                        events.addAll(manual.result.events)
+                        currentState = manual.state
+                        currentPool = currentState.floatingMana(playerId)
+                        events.addAll(manual.events)
                     }
                 }
             }
@@ -1284,13 +1298,17 @@ class ManaPaymentContinuationResumer(
             )
         }
 
-        // Execute the inner effect
-        val effectResult = services.effectExecutorRegistry.execute(currentState, continuation.effect, continuation.effectContext).toExecutionResult()
-        if (effectResult.error != null) return effectResult
+        // Execute the inner effect; what it stores belongs to the frame beneath.
+        val branchResult = services.effectExecutorRegistry
+            .execute(currentState, continuation.effect, continuation.effectContext).orNothing()
+        val effectResult = branchResult.toExecutionResult()
         if (effectResult.outcome is Outcome.Paused) return effectResult
 
         val allEvents = events + effectResult.events
-        return checkForMore(effectResult.state, allEvents)
+        return checkForMore(
+            exposeOutputsToNextFrame(effectResult.state, branchResult.outputsFoldedInto(continuation.effectContext)),
+            allEvents
+        )
     }
 
     /**
@@ -1305,12 +1323,17 @@ class ManaPaymentContinuationResumer(
         checkForMore: CheckForMore
     ): ExecutionResult {
         if (response is YesNoResponse && continuation.maxX == null) {
+            if (!response.choice && continuation.remainingPayers != null) {
+                return runMayPayXEffect(state, continuation, 0, emptyList(), checkForMore)
+            }
             if (!response.choice) {
                 val otherwise = continuation.otherwise ?: return checkForMore(state, emptyList())
-                val result = services.effectExecutorRegistry
-                    .execute(state, otherwise, continuation.effectContext).toExecutionResult()
-                if (result.error != null || result.outcome is Outcome.Paused) return result
-                return checkForMore(result.state, result.events.toList())
+                val branchResult = services.effectExecutorRegistry
+                    .execute(state, otherwise, continuation.effectContext).orNothing()
+                val result = branchResult.toExecutionResult()
+                if (result.outcome is Outcome.Paused) return result
+                val handedOn = exposeOutputsToNextFrame(result.state, branchResult.outputsFoldedInto(continuation.effectContext))
+                return checkForMore(handedOn, result.events.toList())
             }
             val maxX = maxAffordableX(state, continuation.playerId, continuation.additionalManaCost)
             if (maxX <= 0) return payMayPayX(state, continuation, 0, checkForMore)
@@ -1344,15 +1367,13 @@ class ManaPaymentContinuationResumer(
 
     /**
      * The largest X the payer can pay *on top of* [additionalManaCost] — the number chooser's ceiling.
-     * A bare "{X}" is the generic mana they can produce; with a fixed part, the coloured pips may
-     * consume sources a pure count would spend on X, so the ceiling is confirmed by the solver.
+     * Even with no fixed pips, some mana may be needed to activate a filter land.
      */
     private fun maxAffordableX(state: GameState, playerId: EntityId, additionalManaCost: ManaCost): Int {
         val paymentContext = SpellPaymentContext.forResolutionXCost(additionalManaCost)
         val ceiling = services.manaSolver.getAvailableManaCount(state, playerId, spellContext = paymentContext) - additionalManaCost.cmc
-        if (additionalManaCost.isEmpty()) return ceiling.coerceAtLeast(0)
         var x = ceiling
-        while (x > 0 && !services.manaSolver.canPay(state, playerId, additionalManaCost + genericMana(x), allowPhyrexianLife = false, spellContext = paymentContext)) x--
+        while (x > 0 && !services.manaSolver.canPay(state, playerId, additionalManaCost.withXAs(x) + genericMana(x), allowPhyrexianLife = false, spellContext = paymentContext)) x--
         return x.coerceAtLeast(0)
     }
 
@@ -1366,76 +1387,16 @@ class ManaPaymentContinuationResumer(
         chosenX: Int,
         checkForMore: CheckForMore
     ): ExecutionResult {
-        val xCost = genericMana(chosenX) + continuation.additionalManaCost
+        val xCost = genericMana(chosenX) + continuation.additionalManaCost.withXAs(chosenX)
         if (xCost.isEmpty()) return runMayPayXEffect(state, continuation, 0, emptyList(), checkForMore)
 
-        // Auto-tap sources for the payment
-        val playerId = continuation.playerId
-        val playerEntity = state.getEntity(playerId)
-            ?: return ExecutionResult.error(state, "Paying player not found")
-
-        val manaPoolComponent = playerEntity.get<ManaPoolComponent>()
-            ?: return ExecutionResult.error(state, "Player has no mana pool")
-
-        val manaPool = ManaPool(
-            manaPoolComponent.white,
-            manaPoolComponent.blue,
-            manaPoolComponent.black,
-            manaPoolComponent.red,
-            manaPoolComponent.green,
-            manaPoolComponent.colorless,
-            restrictedMana = manaPoolComponent.restrictedMana,
-            snowMana = manaPoolComponent.snowMana,
-            manaUnits = manaPoolComponent.manaUnits,
-            snowColorless = manaPoolComponent.snowColorless
-        ).withSpendingColors(state, playerId)
-
-        // Try to pay from floating mana first, then tap sources for the rest
-        val paymentContext = SpellPaymentContext.forResolutionXCost(continuation.additionalManaCost)
-        val partialResult = manaPool.payPartial(xCost, paymentContext)
-        val remainingCost = partialResult.remainingCost
-        var currentPool = manaPool
-        var currentState = state
-        val events = mutableListOf<GameEvent>()
-
-        if (!remainingCost.isEmpty()) {
-            val manaSolver = services.manaSolver
-            val solution = manaSolver.solve(currentState, playerId, remainingCost, spellContext = paymentContext)
-                ?: return ExecutionResult.error(state, "Cannot pay mana cost")
-
-            for (source in solution.sources) {
-                val (tappedState, tapEvents) = ManaAbilityLifeCost.tapForManaPayingLife(services.zones, currentState, source.entityId, playerId, solution.manaProduced[source.entityId])
-                currentState = tappedState
-                events.addAll(tapEvents)
-            }
-
-            for ((_, production) in solution.manaProduced) {
-                currentPool = currentPool.addProduction(production, coloredAmount = 1)
-            }
-        }
-
-        // Deduct the cost from the pool
-        val newPool = currentPool.pay(xCost, paymentContext)
-            ?: return ExecutionResult.error(state, "Cannot pay mana cost after auto-tap")
-
-        currentState = currentState.updateEntity(playerId) { container ->
-            container.with(
-                ManaPoolComponent(
-                    white = newPool.white,
-                    blue = newPool.blue,
-                    black = newPool.black,
-                    red = newPool.red,
-                    green = newPool.green,
-                    colorless = newPool.colorless,
-                    restrictedMana = newPool.restrictedMana,
-                    snowMana = newPool.snowMana,
-                    manaUnits = newPool.manaUnits,
-                    snowColorless = newPool.snowColorless
-                )
-            )
-        }
-
-        return runMayPayXEffect(currentState, continuation, chosenX, events, checkForMore)
+        val paid = payManaCostFromPool(
+            state, continuation.playerId, xCost, services.cardRegistry,
+            predicateEvaluator = predicateEvaluator, effectExecutor = services.effectExecutorRegistry::execute,
+            paymentContext = SpellPaymentContext.forResolutionXCost(continuation.additionalManaCost)
+        )
+        if (paid.error != null) return paid.toExecutionResult()
+        return runMayPayXEffect(paid.state, continuation, chosenX, paid.events, checkForMore)
     }
 
     /** Run a paid "you may pay {X}" gate's inner effect with the paid X bound into its context. */
@@ -1446,24 +1407,49 @@ class ManaPaymentContinuationResumer(
         paymentEvents: List<GameEvent>,
         checkForMore: CheckForMore
     ): ExecutionResult {
-        val context = continuation.effectContext.copy(xValue = paidX)
-        val effectResult = services.effectExecutorRegistry.execute(state, continuation.effect, context).toExecutionResult()
-
-        if (effectResult.error != null) {
-            return effectResult
+        val remaining = continuation.remainingPayers
+        if (remaining != null) {
+            val payments = if (paidX == 0) continuation.payments else
+                continuation.payments + ForEachItem.OfPlayer(continuation.playerId, paidX = paidX)
+            val next = remaining.firstOrNull()
+            if (next != null) {
+                return state.suspendForDecision(
+                    question = { id -> YesNoDecision(
+                        id, next, checkNotNull(continuation.paymentPrompt), checkNotNull(continuation.decisionContext),
+                        yesText = "Pay {X}", noText = "Don't pay"
+                    ) },
+                    answer = continuation.copy(
+                        playerId = next, remainingPayers = remaining.drop(1), payments = payments, maxX = null
+                    ),
+                    events = paymentEvents
+                )
+            }
+            if (payments.isEmpty()) return checkForMore(state, paymentEvents)
+            // The normal player loop preserves each paid amount even if a payoff pauses.
+            return checkForMore(state.pushContinuation(ForEachContinuation(
+                remainingItems = payments,
+                effect = ForEachEffect(space = IterationSpace.Players(Player.Each), body = continuation.effect),
+                effectContext = continuation.effectContext
+            )), paymentEvents)
         }
+        val context = continuation.effectContext.copy(xValue = paidX)
+        val branchResult = services.effectExecutorRegistry.execute(state, continuation.effect, context).orNothing()
+        val effectResult = branchResult.toExecutionResult()
+
         // A pause (the reflexive "when you do" picking its target) still carries the payment's taps.
         if (effectResult.outcome is Outcome.Paused) {
             return ExecutionResult.propagatePause(effectResult.state, paymentEvents + effectResult.events)
         }
 
-        return checkForMore(effectResult.state, paymentEvents + effectResult.events)
+        // The branch's pipeline storage belongs to the frame beneath, as for the yes/no gates.
+        val handedOn = exposeOutputsToNextFrame(effectResult.state, branchResult.outputsFoldedInto(context))
+        return checkForMore(handedOn, paymentEvents + effectResult.events)
     }
 
     /** Outcome of [tapManualSelection]. */
     private sealed interface ManualSelection {
-        /** Every selected source was tapped; the caller pays from [result]'s pool. */
-        data class Tapped(val result: ManualSourceTapResult) : ManualSelection
+        /** Every selected source was tapped, and its mana floats in the payer's pool. */
+        data class Tapped(val state: GameState, val events: List<GameEvent>) : ManualSelection
         /** The selection includes a tap-permanents sub-cost source; the engine paused to ask for it. */
         data class AwaitingSubCost(val pause: ExecutionResult) : ManualSelection
     }
@@ -1480,11 +1466,12 @@ class ManaPaymentContinuationResumer(
      * the pause so nothing is dropped. On [ManualSelection.Tapped] they are *not* included — the
      * caller still owns them.
      *
-     * @return null when the selection names a source that isn't on the offered menu.
+     * @return null when the selection names a source that isn't on the offered menu, or no longer pays.
      */
     private fun tapManualSelection(
         state: GameState,
-        pool: ManaPool,
+        cost: ManaCost,
+        paymentContext: SpellPaymentContext?,
         availableSources: List<ManaSourceOption>,
         selectedSourceIds: List<EntityId>,
         playerId: EntityId,
@@ -1495,18 +1482,13 @@ class ManaPaymentContinuationResumer(
         val (subCostSources, otherSources) = selectedSourceIds.partition { id ->
             sourceMap[id]?.requiresTappingAnotherPermanent == true
         }
-        val manual = applyManualSourceSelection(
-            state, pool, availableSources, otherSources, fallbackControllerId = playerId
-        ) ?: return null
-        if (subCostSources.isEmpty()) return ManualSelection.Tapped(manual)
-
-        val floated = manual.state.updateEntity(playerId) { container ->
-            container.with(manual.pool.toComponent())
-        }
+        val (tapped, tapEvents) = PickedManaSources(services, state, playerId, cost, paymentContext)
+            .tap(otherSources, availableSources) ?: return null
+        if (subCostSources.isEmpty()) return ManualSelection.Tapped(tapped, tapEvents)
         return ManualSelection.AwaitingSubCost(
             promptForTapPermanentsSubCost(
-                floated,
-                priorEvents + manual.events,
+                tapped,
+                priorEvents + tapEvents,
                 payingPlayerId = playerId,
                 pendingSubCostSources = subCostSources,
                 availableSources = availableSources,
@@ -1523,86 +1505,6 @@ class ManaPaymentContinuationResumer(
         manaUnits = manaUnits,
         snowColorless = snowColorless
     )
-
-    /**
-     * Applies a player's manual mana-source selection: taps each source (sacrificing
-     * those with [ManaSourceOption.requiresSacrifice] — e.g. Treasure tokens) and
-     * adds the produced mana to [pool]. For tap+sacrifice sources we route the zone
-     * move through [ZoneTransitionService] so dies/leaves triggers and Food trackers
-     * stay consistent with [com.wingedsheep.engine.handlers.CostHandler]'s payment of
-     * the same cost.
-     *
-     * For "any color" producers (treasures' `AddAnyColorMana`) the resumer picks the
-     * first listed color; for paying generic costs (ward {N}, may-pay {N}) any color
-     * suffices.
-     *
-     * @return null when [selectedSourceIds] references a source not in [availableSources].
-     */
-    private data class ManualSourceTapResult(
-        val state: GameState,
-        val pool: ManaPool,
-        val events: List<GameEvent>
-    )
-
-    private fun applyManualSourceSelection(
-        state: GameState,
-        pool: ManaPool,
-        availableSources: List<ManaSourceOption>,
-        selectedSourceIds: List<EntityId>,
-        fallbackControllerId: EntityId
-    ): ManualSourceTapResult? {
-        val sourceMap = availableSources.associateBy { it.entityId }
-        // A composite tap ("{T}: Add {W}{U}{B}{R}{G}") adds its extra fixed colors too; the
-        // option only carries the primary one.
-        val compositeExtras = services.manaSolver.findAvailableManaSources(state, fallbackControllerId)
-            .associate { it.entityId to it.compositeBonusMana }
-        var currentState = state
-        var currentPool = pool
-        val events = mutableListOf<GameEvent>()
-
-        for (sourceId in selectedSourceIds) {
-            val source = sourceMap[sourceId] ?: return null
-
-            if (source.requiresSacrifice) {
-                val sourceController = currentState.getEntity(sourceId)
-                    ?.get<ControllerComponent>()?.playerId
-                    ?: fallbackControllerId
-                // Emit a TappedEvent for parity with the tap sub-cost on the ability
-                // (some triggers care about "becomes tapped"), then sacrifice. The
-                // permanent is about to leave the battlefield so we skip setting
-                // TappedComponent on it.
-                events.add(
-                    TappedEvent(
-                        sourceId,
-                        source.name,
-                        firstThisTurn = isFirstTapThisTurn(currentState, sourceId)
-                    )
-                )
-                val preState = ZoneTransitionService
-                    .trackPermanentSacrifice(currentState, listOf(sourceId), sourceController)
-                val transition = services.zones.moveToZone(
-                    preState, sourceId, Zone.GRAVEYARD
-                )
-                currentState = transition.state
-                events.add(PermanentsSacrificedEvent(sourceController, listOf(sourceId)))
-                events.addAll(transition.events)
-            } else {
-                val (tappedState, tapEvents) = ManaAbilityLifeCost.tapForManaPayingLife(services.zones, currentState, sourceId, fallbackControllerId, ManaAbilityLifeCost.creditedProduction(source.producesColors, source.manaAmount))
-                currentState = tappedState
-                events.addAll(tapEvents)
-            }
-
-            if (source.producesColors.isNotEmpty()) {
-                val color = source.producesColors.first()
-                currentPool = currentPool.add(color).let { if (ManaProvenanceTracker.isSnowSource(currentState, sourceId)) it.markSnow(color, 1) else it }
-            } else if (source.producesColorless) {
-                currentPool = currentPool.addColorless(1).let { if (ManaProvenanceTracker.isSnowSource(currentState, sourceId)) it.markSnow(null, 1) else it }
-            }
-            for ((color, amount) in compositeExtras[sourceId].orEmpty()) currentPool = currentPool.add(color, amount)
-        }
-
-        return ManualSourceTapResult(currentState, currentPool, events)
-    }
 
     /**
      * Resolves the [com.wingedsheep.engine.mechanics.mana.TapPermanentsSubCost] for [sourceId]
@@ -1649,7 +1551,7 @@ class ManaPaymentContinuationResumer(
         val options = projected.getBattlefieldControlledBy(payingPlayerId)
             .filter { candidate ->
                 candidate != headSourceId &&
-                    state.getEntity(candidate)?.has<TappedComponent>() == false &&
+                    state.canTapForCost(candidate) &&
                     predicateEvaluator.matches(state, projected, candidate, subCost.filter, predicateContext)
             }
 
@@ -1723,8 +1625,8 @@ class ManaPaymentContinuationResumer(
             }
             val container = state.getEntity(chosen)
                 ?: return ExecutionResult.error(state, "Chosen permanent not found")
-            if (container.has<TappedComponent>()) {
-                return ExecutionResult.error(state, "Chosen permanent is already tapped")
+            if (!state.canTapForCost(chosen, container)) {
+                return ExecutionResult.error(state, state.tapCostError(chosen, "Chosen permanent is already tapped"))
             }
             if (!predicateEvaluator.matches(state, projected, chosen, subCost.filter, predicateContext)) {
                 return ExecutionResult.error(state, "Chosen permanent does not match ${sourceOption.name}'s tap requirement")
@@ -1734,7 +1636,7 @@ class ManaPaymentContinuationResumer(
         // Tap the source and each chosen permanent, then credit the source's mana to the pool.
         var currentState = state
         val events = mutableListOf<GameEvent>()
-        val (headTappedState, headTapEvents) = ManaAbilityLifeCost.tapForManaPayingLife(services.zones, currentState, headSourceId, continuation.payingPlayerId, ManaAbilityLifeCost.creditedProduction(sourceOption.producesColors, sourceOption.manaAmount))
+        val (headTappedState, headTapEvents) = services.manaAbilitySideEffectExecutor.tapForManaPayingLife(currentState, headSourceId, continuation.payingPlayerId, ManaAbilityLifeCost.creditedProduction(sourceOption.producesColors, sourceOption.manaAmount))
         currentState = headTappedState
         events.addAll(headTapEvents)
         for (chosen in response.selectedCards) {

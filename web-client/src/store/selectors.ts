@@ -400,7 +400,7 @@ export function useIsSharedLifeTeamGame(): boolean {
 
 /**
  * Multiplayer: how far off the viewer's next turn is, counted in living seats around the turn
- * order (`players` is the server's turn order) — "You're next" / "You in 2". Undefined on the
+ * order (`players` is the seat order, walked backwards while turns are `reversed`) — "You're next" / "You in 2". Undefined on the
  * viewer's own turn and when either seat is unknown or the viewer is out. The active seat may be
  * out (CR 800.4j). Callers skip it for shared-turn team
  * games (CR 805.4), where a per-seat count would mislead.
@@ -409,6 +409,7 @@ export function turnQueueHintFor(
   players: readonly ClientPlayer[],
   activePlayerId: EntityId | null | undefined,
   viewerId: EntityId | null | undefined,
+  reversed = false,
 ): string | undefined {
   if (!activePlayerId || !viewerId) return undefined
   const seat = players.findIndex((p) => p.playerId === activePlayerId)
@@ -419,7 +420,7 @@ export function turnQueueHintFor(
   // walk still counts from it, so the seat after them reads "You're next".
   let distance = 0
   for (let i = 1; i <= players.length; i++) {
-    const p = players[(seat + i) % players.length]!
+    const p = players[(seat + (reversed ? players.length - i : i)) % players.length]!
     if (p.hasLost) continue
     distance++
     if (p.playerId === viewerId) break
@@ -646,6 +647,14 @@ export function useHasLegalActions(cardId: EntityId | null): boolean {
     if (!cardId) return false
     return getLegalActionsIndex(state.legalActions).highlightable.has(cardId)
   })
+}
+
+/**
+ * Every object {@link useHasLegalActions} is true for, for a list that draws many of them at once
+ * (the stack). The set is rebuilt only when `legalActions` is replaced.
+ */
+export function useHighlightableIds(): ReadonlySet<EntityId> {
+  return useGameStore((state) => getLegalActionsIndex(state.legalActions).highlightable)
 }
 
 /**
@@ -948,9 +957,12 @@ export function useSplitOutTargetIds(): ReadonlySet<EntityId> {
   const stackCards = useStackCards()
   const targetingState = useGameStore(selectTargetingState)
   const decisionSubjectId = useGameStore((s) => s.pendingDecision?.context.subjectEntityId)
+  const priorPicks = useGameStore((s) =>
+    s.pendingDecision?.type === 'SelectCardsDecision' ? s.pendingDecision.previouslyChosenPermanents : undefined,
+  )
   return useMemo(() => {
     const selected = targetingState?.selectedTargets
-    if (stackCards.length === 0 && (!selected || selected.length === 0) && !decisionSubjectId) {
+    if (stackCards.length === 0 && (!selected || selected.length === 0) && !decisionSubjectId && !priorPicks?.length) {
       return EMPTY_ID_SET
     }
     const ids = new Set<EntityId>()
@@ -962,8 +974,9 @@ export function useSplitOutTargetIds(): ReadonlySet<EntityId> {
     }
     if (selected) for (const id of selected) ids.add(id)
     if (decisionSubjectId) ids.add(decisionSubjectId)
+    if (priorPicks) for (const id of priorPicks) ids.add(id)
     return ids
-  }, [stackCards, targetingState, decisionSubjectId])
+  }, [stackCards, targetingState, decisionSubjectId, priorPicks])
 }
 
 /**
@@ -1054,17 +1067,16 @@ export function useGhostCards(playerId: EntityId | null): readonly ClientCard[] 
       }
     }
 
-    // 1b. Spells castable out of *another* player's graveyard (The Great Work's "cast instant and
-    // sorcery spells from any graveyard", Jetsam) — the server only offers these when a permission
-    // reaches that graveyard, so any such CastSpell action marks a ghost card.
+    // 1b. A permission can let us play spells or lands from another player's graveyard.
+    // Several offers (e.g. the two faces of a Pathway) still give one ghost.
     for (const zone of gameState.zones) {
       if (zone.zoneId.zoneType !== ZoneType.GRAVEYARD || zoneIdEquals(zone.zoneId, gyZoneId)) continue
       if (!zone.cardIds || zone.cardIds.length === 0) continue
       const otherGyCardIds = new Set(zone.cardIds)
       for (const actionInfo of legalActions) {
         const action = actionInfo.action
-        if (action.type !== 'CastSpell' || actionInfo.sourceZone !== 'GRAVEYARD') continue
-        if (!otherGyCardIds.has(action.cardId)) continue
+        if (action.type !== 'CastSpell' && action.type !== 'PlayLand') continue
+        if (actionInfo.sourceZone !== 'GRAVEYARD' || !otherGyCardIds.has(action.cardId)) continue
         if (actionInfo.isAffordable === false) continue
         ghostCardIds.add(action.cardId)
       }

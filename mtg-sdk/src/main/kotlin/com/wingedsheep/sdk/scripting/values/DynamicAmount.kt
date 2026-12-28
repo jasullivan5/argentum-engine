@@ -1,17 +1,21 @@
 package com.wingedsheep.sdk.scripting.values
 
 import com.wingedsheep.sdk.core.Color
+import com.wingedsheep.sdk.core.ManaType
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.references.Player
+import com.wingedsheep.sdk.scripting.targets.DEFAULT_SELF_NOUN
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.conditions.Condition
+import com.wingedsheep.sdk.scripting.costs.CardMeasure
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import com.wingedsheep.sdk.dsl.station
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
 
 // Note: Player, Zone, and GameObjectFilter are in the same package (com.wingedsheep.sdk.scripting)
 
@@ -87,6 +91,7 @@ enum class TurnTracker {
     PLAYER_ATTACKED,
     /** Distinct opponents directly attacked by declared creatures this turn, across all combats. */
     OPPONENTS_ATTACKED,
+    OPPONENTS_ATTACKED_THIS_COMBAT,
     /**
      * Creatures the player declared as attackers in the **current combat** (CR 508.1) — the
      * per-combat sibling of [PLAYER_ATTACKED]. A creature counts once it is declared and keeps
@@ -146,6 +151,8 @@ enum class TurnTracker {
     COUNTERS_PUT_ON_CREATURE,
     /** Number of land cards the player played this turn (derived from `LandDropsComponent`). */
     LANDS_PLAYED,
+    /** Activations of land mana abilities with a tap cost, including automatic payments. */
+    LANDS_TAPPED_FOR_MANA,
     /**
      * Number of lands that entered the battlefield under the player's control this turn.
      * Unlike [LANDS_PLAYED] this counts *any* land ETB — land drops, Lander-token search,
@@ -198,6 +205,7 @@ enum class TurnTracker {
      * `Conditions.CreatedTokenThisTurn` — and `DynamicAmounts.tokensCreatedThisTurn` (Thalisse).
      */
     TOKENS_CREATED,
+    CARDS_CYCLED,
     /**
      * Indicator (0 or 1) that the player scried or surveilled this turn — "if you've scried or
      * surveilled this turn" (Surveillance Phantasm, Desperate Futurescribe, Proctor of Potential).
@@ -215,6 +223,7 @@ enum class TurnTracker {
     SURVEILED,
     /** Total cards that left the player's graveyard this turn (Bonecache Overseer). */
     CARDS_LEFT_GRAVEYARD,
+    CREATURE_CARDS_LEFT_GRAVEYARD,
     /**
      * Number of permanents (tokens included) put into the player's hand from the battlefield this
      * turn — bounced by any effect, keyed on the card's owner, whose hand it goes to. Turn history:
@@ -256,6 +265,8 @@ enum class TurnTracker {
      * exiles it) doesn't count. Welcome the Dead sums the two: "from your hand or library".
      */
     CARDS_PUT_INTO_GRAVEYARD_FROM_HAND,
+    /** Counts cards by origin, including spells from the stack and cards from exile. */
+    CARDS_PUT_INTO_GRAVEYARD_NOT_FROM_BATTLEFIELD,
     /**
      * Number of cards put into the player's graveyard **from anywhere** this turn — every zone
      * (battlefield, stack, hand, library, exile, command), keyed on the card's owner, tokens excluded
@@ -270,6 +281,7 @@ enum class TurnTracker {
      * Powers "equal to the number of cards you've drawn this turn" (Duelist of the Mind).
      */
     CARDS_DRAWN,
+    CARDS_DRAWN_LAST_TURN,
     /**
      * Number of cards the player has discarded this turn (CR 701.8). Backed by
      * `CardsDiscardedThisTurnComponent`, reset to an empty list for every player at the start of
@@ -306,6 +318,13 @@ enum class TurnTracker {
      * a creature that pings twice with its own ability still counts once.
      */
     DAMAGE_SOURCES,
+    /**
+     * Creatures the player controlled that dealt combat damage to a player this turn (Indulge //
+     * Excess), credited like [DAMAGE_SOURCES] to whoever controlled each one as it dealt the damage.
+     */
+    CREATURES_DEALT_COMBAT_DAMAGE_TO_PLAYER,
+    /** Largest amount dealt at once by a single source to a single recipient this turn. */
+    GREATEST_DAMAGE_DEALT,
     /**
      * Number of *distinct* elemental bending keyword actions ([com.wingedsheep.sdk.core.BendType]:
      * waterbend, earthbend, firebend, airbend) the player has performed this turn — 0 through 4.
@@ -381,6 +400,7 @@ enum class TurnTracker {
      * `Conditions.YouActivatedLoyaltyAbilityThisTurn`.
      */
     LOYALTY_ABILITIES_ACTIVATED,
+    GRAVEYARD_ABILITIES_ACTIVATED,
     /**
      * Number of dilemmas the player has faced this turn — one per time they chose one or more modes
      * for a spell or ability (casting a modal spell, activating a modal ability, putting a modal
@@ -439,6 +459,7 @@ enum class TurnTracker {
         LIFE_LOST_AMOUNT -> "the amount of life ${player.description} lost this turn"
         LIFE_LOST_LAST_TURN -> "whether ${player.description} lost life last turn"
         PLAYER_ATTACKED -> "whether ${player.description} attacked this turn"
+        OPPONENTS_ATTACKED_THIS_COMBAT -> "the number of opponents ${player.description} attacked this combat"
         OPPONENTS_ATTACKED -> "the number of opponents ${player.description} attacked this turn"
         CREATURES_ATTACKED_THIS_COMBAT -> "the number of creatures ${player.description} attacked with this combat"
         DEALT_COMBAT_DAMAGE -> "whether ${player.description} were dealt combat damage this turn"
@@ -454,13 +475,16 @@ enum class TurnTracker {
             "the number of nontoken permanents ${player.description} put onto the battlefield during ${player.possessive} last turn"
         COUNTERS_PUT_ON_CREATURE -> "whether ${player.description} put a counter on a creature this turn"
         LANDS_PLAYED -> "the number of lands ${player.description} played this turn"
+        LANDS_TAPPED_FOR_MANA -> "the number of times ${player.description} tapped a land for mana this turn"
         LANDS_ENTERED_UNDER_CONTROL -> "the number of lands that entered the battlefield under ${player.possessive} control this turn"
         NONLAND_PERMANENTS_ENTERED -> "the number of nonland permanents that entered the battlefield under ${player.possessive} control this turn"
         CREATURES_ENTERED_UNDER_CONTROL -> "the number of creatures that entered the battlefield under ${player.possessive} control this turn"
         NONTOKEN_CREATURES_ENTERED_UNDER_CONTROL -> "the number of nontoken creatures that entered the battlefield under ${player.possessive} control this turn"
+        CARDS_CYCLED -> "the number of cards ${player.description} cycled this turn"
         TOKENS_CREATED -> "the number of tokens ${player.description} created this turn"
         SCRIED_OR_SURVEILED -> "whether ${player.description} scried or surveilled this turn"
         SURVEILED -> "whether ${player.description} surveilled this turn"
+        CREATURE_CARDS_LEFT_GRAVEYARD -> "the number of creature cards that left ${player.possessive} graveyard this turn"
         CARDS_LEFT_GRAVEYARD -> "the number of cards that left ${player.possessive} graveyard this turn"
         PERMANENTS_PUT_INTO_HAND_FROM_BATTLEFIELD ->
             "the number of permanents put into ${player.possessive} hand from the battlefield this turn"
@@ -469,14 +493,20 @@ enum class TurnTracker {
             "the number of creature cards put into ${player.possessive} graveyard this turn"
         CARDS_PUT_INTO_GRAVEYARD_FROM_LIBRARY ->
             "the number of cards that were put into ${player.possessive} graveyard from their library this turn"
+        CARDS_PUT_INTO_GRAVEYARD_NOT_FROM_BATTLEFIELD ->
+            "the number of cards put into ${player.possessive} graveyard from anywhere other than the battlefield this turn"
         CARDS_PUT_INTO_GRAVEYARD_FROM_HAND ->
             "the number of cards that were put into ${player.possessive} graveyard from their hand this turn"
         CARDS_PUT_INTO_GRAVEYARD ->
             "the number of cards put into ${player.possessive} graveyard from anywhere this turn"
+        CARDS_DRAWN_LAST_TURN -> "the number of cards ${player.description} drew last turn"
         CARDS_DRAWN -> "the number of cards ${player.description} have drawn this turn"
         CARDS_DISCARDED -> "the number of cards ${player.description} have discarded this turn"
         CARDS_PUT_INTO_EXILE -> "the number of cards put into exile this turn"
         RED_NONCOMBAT_DAMAGE_DEALT -> "the noncombat damage red sources ${player.description} controlled dealt this turn"
+        GREATEST_DAMAGE_DEALT -> "the greatest amount of damage dealt to a permanent or player this turn"
+        CREATURES_DEALT_COMBAT_DAMAGE_TO_PLAYER ->
+            "the number of creatures ${player.description} controlled that dealt combat damage to a player this turn"
         DAMAGE_SOURCES -> "the number of sources ${player.description} controlled that dealt damage this turn"
         DISTINCT_BENDS -> "the number of different ways ${player.description} bent this turn"
         ARTIFACTS_DIED -> if (player == Player.Each) {
@@ -499,6 +529,8 @@ enum class TurnTracker {
         PLUS_ONE_COUNTERS_PUT_ON_YOUR_CREATURES ->
             "the number of +1/+1 counters ${player.description} put on creatures under " +
                 "${player.possessive} control this turn"
+        GRAVEYARD_ABILITIES_ACTIVATED ->
+            "the number of abilities of cards in graveyards ${player.description} activated this turn"
         LOYALTY_ABILITIES_ACTIVATED ->
             "the number of loyalty abilities ${player.description} activated this turn"
         DILEMMAS_FACED -> "the number of dilemmas ${player.description} faced this turn"
@@ -542,7 +574,9 @@ enum class ContextPropertyKey(val description: String) {
      * dealt as it reached that prevention, before any of it was prevented. Differs from
      * [PREVENTED_DAMAGE_AMOUNT] only when the damage can't be prevented (CR 615.12: the rider still
      * runs, having prevented 0) or the prevention is partial. Gloom Surgeon: "prevent that damage and
-     * exile that many cards" still exiles for damage that can't be prevented, per its ruling.
+     * exile that many cards" still exiles for damage that can't be prevented, per its ruling. Inside a
+     * [com.wingedsheep.sdk.scripting.ReplaceDamageWith] rest it is the damage replaced instead of dealt
+     * (Dralnu, Lich Lord's "sacrifice that many permanents instead").
      */
     WOULD_BE_DAMAGE_AMOUNT("the damage that would be dealt"),
     /** The amount of life gained in the current trigger payload (False Cure, Lich's Mastery). */
@@ -577,6 +611,8 @@ enum class ContextPropertyKey(val description: String) {
     DISCARDED_AS_COST_TOTAL_MANA_VALUE("the total mana value of the discarded cards"),
     /** Number of (still-legal) targets in the current effect context. */
     TARGET_COUNT("the number of targets"),
+    TRIGGERING_SPELL_TARGET_COUNT("the number of targets of that spell"),
+    TRIGGERING_SPELL_PERMANENT_OR_PLAYER_TARGET_COUNT("the number of permanents and players that spell targets"),
     /**
      * Combined mana value of the objects the current spell or ability targets — Urgent Necropsy's
      * "collect evidence X, where X is the total mana value of the permanents this spell targets".
@@ -617,6 +653,9 @@ enum class ContextPropertyKey(val description: String) {
     LAST_KNOWN_TOTAL_COUNTER_COUNT("the number of counters on it"),
     /** Total cards exiled and linked to the source permanent (Veteran Survivor). */
     LINKED_EXILE_CARD_COUNT("the number of cards exiled with this creature"),
+    /** Total power of the cards exiled with the source: "the exiled card's power" is the sum when several are (CR 607.3). */
+    LINKED_EXILE_TOTAL_POWER("the exiled card's power"),
+    MAX_NOTED_EXILE_MANA_VALUE("the greatest mana value noted for this permanent this turn"),
     /** Distinct card types among cards exiled and linked to the source permanent (Keen-Eyed Curator). */
     LINKED_EXILE_DISTINCT_CARD_TYPE_COUNT("the number of card types among cards exiled with this creature"),
     /**
@@ -706,6 +745,9 @@ enum class ContextPropertyKey(val description: String) {
      * `0` when the trigger was not a creatures-died batch.
      */
     DIED_BATCH_TOTAL_POWER("the total power of those creatures"),
+    TRIGGERING_ATTACKERS_TOTAL_POWER("the total power of those attackers"),
+    /** Last-known power of the largest permanent actually sacrificed during this resolution. */
+    GREATEST_POWER_SACRIFICED_THIS_WAY("the greatest power among permanents sacrificed this way"),
     /**
      * Number of cards discarded in the batch that fired this trigger (CR 603.2c). Read by
      * "Whenever you discard one or more cards, ... that much / that many" payoffs (Magmakin
@@ -761,17 +803,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     }
 
     /**
-     * Your current life total.
-     */
-    @SerialName("YourLifeTotal")
-    @Serializable
-    data object YourLifeTotal : DynamicAmount {
-        override val description: String = "your life total"
-    }
-
-    /**
      * Life total of a specific player.
-     * Generalizes [YourLifeTotal] to support opponent comparisons.
      *
      * Examples:
      * ```kotlin
@@ -890,18 +922,38 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     }
 
     /**
-     * The amount of unspent mana currently in a player's mana pool. With [color] null it is the
+     * A count or a yes/no result (1 or 0) from the player's draft (CR 905.2b).
+     * StartingDeckSize counts the final deck. VariableReference reads one resolution, not
+     * persistent notes shared across all copies, including those controlled by a new player.
+     */
+    @SerialName("DraftCount")
+    @Serializable
+    data class DraftCount(val ability: com.wingedsheep.sdk.model.DraftAbility) : DynamicAmount {
+        override val description: String = "the number you noted during the draft"
+    }
+
+    /** Number of cards the player began the game with, including designated commanders. */
+    @SerialName("StartingDeckSize")
+    @Serializable
+    data class StartingDeckSize(val player: Player) : DynamicAmount {
+        override val description: String = "${player.possessive} starting deck size"
+    }
+
+    /**
+     * The amount of unspent mana currently in a player's mana pool. With [manaType] null it is the
      * whole pool (all colours plus colorless plus any restricted-mana entries — the pool's
      * `total`): "as long as you have six or more unspent mana" (Ozai, the Phoenix King). With a
-     * [color] it counts only that colour's mana, restricted entries of that colour included:
-     * "gets +1/+1 for each unspent green mana you have" (Omnath, Locus of Mana).
+     * [manaType] it counts only mana of that type (CR 106.1b), restricted entries of that type
+     * included: "gets +1/+1 for each unspent green mana you have" (Omnath, Locus of Mana);
+     * [ManaType.COLORLESS] is the colorless share, which Doubling Cube's "each type of unspent
+     * mana" counts on its own.
      */
     @SerialName("UnspentMana")
     @Serializable
-    data class UnspentMana(val player: Player, val color: Color? = null) : DynamicAmount {
+    data class UnspentMana(val player: Player, val manaType: ManaType? = null) : DynamicAmount {
         override val description: String =
-            if (color == null) "${player.possessive} unspent mana"
-            else "${player.possessive} unspent ${color.displayName.lowercase()} mana"
+            if (manaType == null) "${player.possessive} unspent mana"
+            else "${player.possessive} unspent ${manaType.displayName.lowercase()} mana"
     }
 
     /**
@@ -1014,6 +1066,12 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
                 append("sources")
                 sourceFilter?.let { append(" ").append(it.description) }
             }
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
+            val newSourceFilter = sourceFilter?.applyTextReplacement(replacer)
+            return if (newSourceFilter === sourceFilter) this
+            else copy(sourceFilter = newSourceFilter)
         }
     }
 
@@ -1140,14 +1198,19 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
         val subtype: com.wingedsheep.sdk.core.Subtype,
         val payment: ManaPayment = ManaPayment.CAST,
     ) : DynamicAmount {
-        override val description: String = "the amount of mana from a ${subtype.value} spent to ${if (payment == ManaPayment.CAST) "cast this" else "activate this ability"}"
+        override val description: String = "the amount of mana from a ${subtype.value} spent ${payment.describe(cast = "to cast this")}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
+            val newSubtype = replacer.replaceSubtype(subtype)
+            return if (newSubtype != subtype) copy(subtype = newSubtype) else this
+        }
     }
 
     /**
      * The amount of mana of [color] spent to cast the current spell — across the *whole* cost,
      * generic and `{X}` included (the mana solver folds those into the same per-color buckets).
      * The Brothers' War "for each {U}{U} spent to cast it" is this divided by two, rounded down:
-     * `manaOfColorSpent(Color.BLUE) / 2` (Bladecoil Serpent, Clay Champion).
+     * `manaOfColorSpent(Color.BLUE, fixedColor = true) / 2` (Bladecoil Serpent, Clay Champion).
      *
      * Neither neighbour takes the axis: [ManaSpentOnX] reads only the `{X}` portion (and from the
      * resolution context, so it also covers activated abilities), and [SnowManaSpent] /
@@ -1155,11 +1218,29 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      * source entity's recorded payment (a cast trigger's own snapshot first), so it resolves while
      * the spell is on the stack, as the permanent enters, and in its enters trigger; a permanent put
      * onto the battlefield without being cast spent no mana, so this is 0 for it.
+     *
+     * [payment] reads another recorded payment instead: "for each {B} or {R} spent this way" on a
+     * "whenever this creature's cumulative upkeep is paid" trigger (Balduvian Fallen) is
+     * [ManaPayment.KEYWORD_COST], once per color.
+     *
+     * [color] is a word a text change reaches ("three white mana was spent", Ardenvale Paladin) unless
+     * [fixedColor]: set it when the card prints the mana symbol ("for each {U}{U} spent") or names no
+     * color ("three mana of the same color", asked once per color by Henge Walker) (CR 612.2).
      */
     @SerialName("ManaOfColorSpent")
     @Serializable
-    data class ManaOfColorSpent(val color: Color) : DynamicAmount {
-        override val description: String = "the amount of {${color.symbol}} spent to cast this"
+    data class ManaOfColorSpent(
+        val color: Color,
+        val payment: ManaPayment = ManaPayment.CAST,
+        val fixedColor: Boolean = false,
+    ) : DynamicAmount {
+        override val description: String = (if (fixedColor) "the amount of {${color.symbol}}"
+            else "the amount of ${color.displayName.lowercase()} mana") + " spent ${payment.describe(cast = "to cast this")}"
+
+        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
+            val newColor = if (fixedColor) color else replacer.replaceColor(color)
+            return if (newColor != color) copy(color = newColor) else this
+        }
     }
 
     /**
@@ -1202,7 +1283,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     data class DistinctColorsManaSpent(
         val payment: ManaPayment = ManaPayment.CAST,
     ) : DynamicAmount {
-        override val description: String = "the number of colors of mana spent to ${if (payment == ManaPayment.CAST) "cast this spell" else "activate this ability"}"
+        override val description: String = "the number of colors of mana spent ${payment.describe(cast = "to cast this spell")}"
     }
 
     /**
@@ -1242,6 +1323,11 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
             val names = colors.map { it.displayName.lowercase() } + listOfNotNull("that color".takeIf { ofChosenColor })
             append(names.joinToString(" and "))
         }
+
+        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
+            val newColors = colors.replaceColorWords(replacer)
+            return if (newColors != colors) copy(colors = newColors) else this
+        }
     }
 
     /**
@@ -1263,6 +1349,30 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     data class CommanderColorIdentityCount(val player: Player = Player.You) : DynamicAmount {
         override val description: String =
             "the number of colors in ${player.possessive} commanders' color identity"
+    }
+
+    /** A commander remains designated in every zone (CR 903.3). Neither the command zone
+     * nor a battlefield maximum includes all of a player's commanders. */
+    @SerialName("CommanderMaxManaValue")
+    @Serializable
+    data class CommanderMaxManaValue(val player: Player = Player.You) : DynamicAmount {
+        override val description: String = "the greatest mana value among ${player.possessive} commanders"
+    }
+
+    /**
+     * The sum of all of [player]'s command-zone casts across their commanders. Neither
+     * CommanderColorIdentityCount (a pregame characteristic) nor a turn-limited spell
+     * tally reads the per-card history used for commander tax.
+     */
+    @Serializable
+    @SerialName("CommanderCastCount")
+    data class CommanderCastCount(
+        val player: Player = Player.You,
+        val commander: EffectTarget.SingleEntity? = null,
+    ) : DynamicAmount {
+        override val description: String = if (commander == null)
+            "the number of times ${player.description} cast a commander from the command zone this game"
+        else "the number of times ${commander.description} has been cast from the command zone this game"
     }
 
     /**
@@ -1344,18 +1454,64 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     }
 
     /**
-     * Sum of the mana values of *every* card in a named pipeline collection.
+     * How many times [player] is recorded in the pipeline collection [collectionName] — the read
+     * side of a tally kept by [com.wingedsheep.sdk.scripting.effects.StorePlayerEffect] with `times`
+     * set, which appends a player once per unit ("for each 1 life they paid this way"). Inside a
+     * per-player loop the default [Player.You] is the iterated player, so the pipeline verb
+     * `forEachPlayer(Each) { run(CreateToken(count = tallyIn(paid))) }` gives every player their own
+     * count (Plague of Vermin). The loop must keep the tally readable — `forEachPlayer { }` names
+     * every pre-loop collection in `IterationSpace.Players.readsCollections`; a bare `ForEachPlayer`
+     * wipes them, and the count reads 0. 0 when the collection is missing or never names the player.
      *
-     * Unlike [StoredCardManaValue] (which reads only the first card), this totals the mana value
-     * of all cards stored under [collectionName]. Cards are read by entity id, so the value is
+     * Siblings: `VariableReference("<name>_count")` is the collection's whole size, whoever it names,
+     * and [DistinctEntitiesInCollections] collapses the duplicates a tally is made of.
+     */
+    @SerialName("TallyInCollection")
+    @Serializable
+    data class TallyInCollection(
+        val collectionName: String,
+        val player: Player = Player.You
+    ) : DynamicAmount {
+        override val description: String = "the number of times ${player.description} was noted"
+    }
+
+    /**
+     * Sum of a per-card [measure] over *every* card in a named pipeline collection — by default
+     * their mana values (CR 202.3).
+     *
+     * Unlike [StoredCardManaValue] (which reads only the first card), this totals [measure] over
+     * all cards stored under [collectionName]. Cards are read by entity id, so the value is
      * correct even after the collection has been moved to another zone (e.g. milled into the
      * graveyard). Used for "you mill X cards… that player loses life equal to the total mana value
-     * of those cards" (Palantír of Orthanc).
+     * of those cards" (Palantír of Orthanc), and with [CardMeasure.ColoredManaSymbols] for chroma
+     * over a chosen pile — "you gain 2 life for each green mana symbol in those cards' mana costs"
+     * (Phosphorescent Feast), "for each blue mana symbol in the mana costs of the revealed cards"
+     * (Sanity Grinding).
+     *
+     * The measure is the same per-card rule every other [CardMeasure] reader uses, so it sums;
+     * [CardMeasure.DistinctCardTypes] summed is a per-card total, not the union — "card types among
+     * them" is [DistinctCardTypesInCollections].
      */
-    @SerialName("ManaValueSumOfCollection")
+    @SerialName("SumOfCollection")
     @Serializable
-    data class ManaValueSumOfCollection(val collectionName: String) : DynamicAmount {
-        override val description: String = "the total mana value of the $collectionName cards"
+    data class SumOfCollection(
+        val collectionName: String,
+        val measure: CardMeasure = CardMeasure.ManaValue,
+    ) : DynamicAmount {
+        override val description: String = when (measure) {
+            CardMeasure.ManaValue -> "the total mana value of the $collectionName cards"
+            CardMeasure.Power -> "the total power of the $collectionName cards"
+            CardMeasure.Toughness -> "the total toughness of the $collectionName cards"
+            is CardMeasure.ColoredManaSymbols ->
+                "the number of ${measure.unitLabel} in the mana costs of the $collectionName cards"
+            CardMeasure.DistinctCardTypes ->
+                "the sum of each $collectionName card's number of card types"
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
+            val newMeasure = measure.applyTextReplacement(replacer)
+            return if (newMeasure !== measure) copy(measure = newMeasure) else this
+        }
     }
 
     // =========================================================================
@@ -1421,27 +1577,16 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     }
 
     /**
-     * Take the maximum of zero and the amount (clamp negative to zero).
-     * Useful for difference calculations that should not go negative.
-     * Example: IfPositive(Subtract(Count(Player.TargetOpponent, Zone.HAND), Count(Player.You, Zone.HAND)))
-     */
-    @SerialName("IfPositive")
-    @Serializable
-    data class IfPositive(val amount: DynamicAmount) : DynamicAmount {
-        override val description: String = "${amount.description} (if positive)"
-        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
-            val newAmount = amount.applyTextReplacement(replacer)
-            return if (newAmount !== amount) copy(amount = newAmount) else this
-        }
-    }
-
-    /**
      * Maximum of two amounts.
      */
     @SerialName("Max")
     @Serializable
     data class Max(val left: DynamicAmount, val right: DynamicAmount) : DynamicAmount {
-        override val description: String = "max(${left.description}, ${right.description})"
+        override val description: String = when {
+            left is Fixed && left.amount == 0 -> "${right.description} (if positive)"
+            right is Fixed && right.amount == 0 -> "${left.description} (if positive)"
+            else -> "max(${left.description}, ${right.description})"
+        }
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
             val newLeft = left.applyTextReplacement(replacer)
             val newRight = right.applyTextReplacement(replacer)
@@ -1476,7 +1621,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     ) : DynamicAmount {
         override val description: String = "${ifTrue.description} ${condition.description}, otherwise ${ifFalse.description}"
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
-            val newCondition = (condition as? TextReplaceable<*>)?.applyTextReplacement(replacer) as? Condition ?: condition
+            val newCondition = condition.applyTextReplacement(replacer)
             val newIfTrue = ifTrue.applyTextReplacement(replacer)
             val newIfFalse = ifFalse.applyTextReplacement(replacer)
             return if (newCondition !== condition || newIfTrue !== ifTrue || newIfFalse !== ifFalse)
@@ -1502,11 +1647,12 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      */
     @SerialName("PlayerCount")
     @Serializable
-    data class PlayerCount(val scope: Player = Player.EachOpponent) : DynamicAmount {
-        override val description: String = when (scope) {
+    data class PlayerCount(val scope: Player = Player.EachOpponent, val lost: Boolean = false) : DynamicAmount {
+        override val description: String = if (lost) "the number of players who lost the game" else when (scope) {
             Player.EachOpponent -> "the number of opponents"
             Player.Each -> "the number of players"
             Player.EachOtherPlayer -> "the number of other players"
+            Player.EachTeammate -> "the number of your teammates"
             else -> "the number of ${scope.description}"
         }
     }
@@ -1527,7 +1673,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     ) : DynamicAmount {
         override val description: String = "the number of ${scope.description} for whom ${condition.description}"
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
-            val newCondition = (condition as? TextReplaceable<*>)?.applyTextReplacement(replacer) as? Condition ?: condition
+            val newCondition = condition.applyTextReplacement(replacer)
             return if (newCondition !== condition) copy(condition = newCondition) else this
         }
     }
@@ -1551,58 +1697,14 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
         }
     }
 
-    /**
-     * Count game objects in a zone matching a unified filter.
-     * This is the preferred counting primitive using the new unified filter system.
-     *
-     * Examples:
-     * ```kotlin
-     * // Cards in your graveyard
-     * Count(Player.You, Zone.GRAVEYARD)
-     *
-     * // Creature cards in your graveyard
-     * Count(Player.You, Zone.GRAVEYARD, GameObjectFilter.Creature)
-     *
-     * // Cards in target opponent's hand
-     * Count(Player.TargetOpponent, Zone.HAND)
-     * ```
-     *
-     * @param player Whose zone to count in
-     * @param zone Which zone to count
-     * @param filter Filter for what to count (default: any)
-     */
-    @SerialName("Count")
+    /** Common inputs for counting or measuring objects. The battlefield uses projected control. */
     @Serializable
-    data class Count(
-        val player: Player,
-        val zone: Zone,
-        val filter: GameObjectFilter = GameObjectFilter.Companion.Any
-    ) : DynamicAmount {
-        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
-            val newFilter = filter.applyTextReplacement(replacer)
-            return if (newFilter !== filter) copy(filter = newFilter) else this
-        }
-        override val description: String = buildString {
-            append("the number of ")
-            append(pluralize(filter.description))
-            append(" ")
-            when (zone) {
-                Zone.BATTLEFIELD -> {
-                    when (player) {
-                        Player.You -> append("you control")
-                        Player.TargetOpponent -> append("${player.description} controls")
-                        Player.Each -> append("on the battlefield")
-                        else -> append("${player.description} controls")
-                    }
-                }
-                else -> {
-                    append("in ")
-                    append(player.possessive)
-                    append(" ")
-                    append(zone.noun)
-                }
-            }
-        }
+    sealed interface Aggregate : DynamicAmount {
+        val player: Player
+        val filter: GameObjectFilter
+        val aggregation: Aggregation
+        val property: CardNumericProperty?
+        val measure: CardMeasure?
     }
 
     /**
@@ -1613,7 +1715,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      * With [distinctNames] = true, counts the distinct printed names among those unlocked
      * door faces instead of the raw total — the "different names among unlocked doors" shape
      * (Promising Stairs). This reads per-face door state, which no entity-level aggregate
-     * ([AggregateBattlefield]/[Count]) can see, since a single Room entity carries two faces.
+     * ([AggregateBattlefield]) can see, since a single Room entity carries two faces.
      *
      * Feeds the standard [Compare] machinery: pair with `ComparisonOperator.GTE` for
      * "two or more unlocked doors" gating (Rampaging Soulrager) or a [WinGameEffect]-gated
@@ -1669,21 +1771,33 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      *   the source isn't the thing that triggered it. Counting the whole group against one more
      *   is not equivalent: it breaks once the entering permanent leaves (or stops matching) before
      *   the intervening "if" is rechecked on resolution. Has no effect outside a trigger context.
+     * @param measure A printed per-permanent measure that takes its own parameters, which the
+     *   [CardNumericProperty] enum can't carry — the battlefield twin of [AggregateZone.measure].
+     *   **Chroma over permanents** — "the number of green mana symbols in the mana costs of
+     *   permanents you control" (Primalcrux) — is `SUM` over [CardMeasure.ColoredManaSymbols].
+     *   A face-down permanent has no mana cost and weighs 0. Unlike [DevotionTo] it never adds a
+     *   devotion bonus (Altar of the Pantheon raises devotion, not chroma). When set it replaces
+     *   [property] for `SUM` / `MAX` / `MIN` ([counterType] still wins); other aggregations ignore it.
      */
     @SerialName("AggregateBattlefield")
     @Serializable
     data class AggregateBattlefield(
-        val player: Player,
-        val filter: GameObjectFilter = GameObjectFilter.Companion.Any,
-        val aggregation: Aggregation = Aggregation.COUNT,
-        val property: CardNumericProperty? = null,
+        override val player: Player,
+        override val filter: GameObjectFilter = GameObjectFilter.Companion.Any,
+        override val aggregation: Aggregation = Aggregation.COUNT,
+        override val property: CardNumericProperty? = null,
         val excludeSelf: Boolean = false,
         val counterType: CounterType? = null,
-        val excludeTriggeringEntity: Boolean = false
-    ) : DynamicAmount {
+        val excludeTriggeringEntity: Boolean = false,
+        override val measure: CardMeasure? = null,
+        /** Limit the aggregation to selected permanents, before a move changes their characteristics. */
+        val withinCollection: String? = null
+    ) : Aggregate {
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
             val newFilter = filter.applyTextReplacement(replacer)
-            return if (newFilter !== filter) copy(filter = newFilter) else this
+            val newMeasure = measure?.applyTextReplacement(replacer)
+            return if (newFilter !== filter || newMeasure !== measure)
+                copy(filter = newFilter, measure = newMeasure) else this
         }
         override val description: String = buildString {
             when (aggregation) {
@@ -1693,17 +1807,24 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
                     append(pluralize(filter.description))
                 }
                 Aggregation.MAX -> {
-                    append("the greatest ${property?.description ?: "value"} among ")
+                    append("the greatest ${measure?.unitLabel ?: property?.description ?: "value"} among ")
                     if (excludeSelf || excludeTriggeringEntity) append("other ")
                     append(pluralize(filter.description))
                 }
                 Aggregation.MIN -> {
-                    append("the least ${property?.description ?: "value"} among ")
+                    append("the least ${measure?.unitLabel ?: property?.description ?: "value"} among ")
                     if (excludeSelf || excludeTriggeringEntity) append("other ")
                     append(pluralize(filter.description))
                 }
-                Aggregation.SUM -> {
-                    val what = counterType?.let { "${it.printed} counters" } ?: (property?.description ?: "value")
+                Aggregation.SUM -> if (counterType == null && measure is CardMeasure.ColoredManaSymbols) {
+                    append("the number of ${measure.unitLabel} in the mana costs of ")
+                    if (excludeSelf || excludeTriggeringEntity) append("other ")
+                    // A bare Any filter on the battlefield is "permanents", chroma's printed noun.
+                    val noun = pluralize(filter.description)
+                    append(if (filter == GameObjectFilter.Companion.Any) noun.replaceFirst("cards", "permanents") else noun)
+                } else {
+                    val what = counterType?.let { "${it.printed} counters" }
+                        ?: measure?.unitLabel ?: (property?.description ?: "value")
                     append("the total $what ")
                     append(if (counterType != null) "among " else "of ")
                     if (excludeSelf || excludeTriggeringEntity) append("other ")
@@ -1890,19 +2011,32 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      * @param filter Filter for which cards to include
      * @param aggregation How to aggregate (COUNT, MAX, MIN, SUM)
      * @param property Which numeric property to aggregate (ignored for COUNT)
+     * @param measure A printed per-card measure that takes its own parameters, which the
+     *   [CardNumericProperty] enum can't carry — "the number of black mana symbols in the mana
+     *   costs of cards in your graveyard" (Umbra Stalker's chroma) is `SUM` over
+     *   [CardMeasure.ColoredManaSymbols]. Read off each card's printed characteristics by the same
+     *   rule the graveyard-total costs use, so a hybrid or Phyrexian pip counts for its colour(s).
+     *   When set it replaces [property] for `SUM` / `MAX` / `MIN`; the other aggregations ignore it.
      */
     @SerialName("AggregateZone")
     @Serializable
     data class AggregateZone(
-        val player: Player,
+        override val player: Player,
         val zone: Zone,
-        val filter: GameObjectFilter = GameObjectFilter.Companion.Any,
-        val aggregation: Aggregation = Aggregation.COUNT,
-        val property: CardNumericProperty? = null
-    ) : DynamicAmount {
+        override val filter: GameObjectFilter = GameObjectFilter.Companion.Any,
+        override val aggregation: Aggregation = Aggregation.COUNT,
+        override val property: CardNumericProperty? = null,
+        override val measure: CardMeasure? = null
+    ) : Aggregate {
+        init {
+            require(zone != Zone.BATTLEFIELD) { "Use AggregateBattlefield for battlefield objects" }
+        }
+
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
             val newFilter = filter.applyTextReplacement(replacer)
-            return if (newFilter !== filter) copy(filter = newFilter) else this
+            val newMeasure = measure?.applyTextReplacement(replacer)
+            return if (newFilter !== filter || newMeasure !== measure)
+                copy(filter = newFilter, measure = newMeasure) else this
         }
         override val description: String = buildString {
             when (aggregation) {
@@ -1918,7 +2052,13 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
                     append("the least ${property?.description ?: "value"} among ")
                     append(pluralize(filter.description))
                 }
-                Aggregation.SUM -> {
+                Aggregation.SUM -> if (measure is CardMeasure.ColoredManaSymbols) {
+                    append("the number of ${measure.unitLabel} in the mana costs of ")
+                    append(pluralize(filter.description))
+                } else if (measure != null) {
+                    append("the total ${measure.unitLabel} of ")
+                    append(pluralize(filter.description))
+                } else {
                     append("the total ${property?.description ?: "value"} of ")
                     append(pluralize(filter.description))
                 }
@@ -2001,7 +2141,18 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
         val entity: EffectTarget.SingleEntity,
         val numericProperty: EntityNumericProperty
     ) : DynamicAmount {
-        override val description: String = "${entity.description}'s ${numericProperty.description}"
+        override val description: String = when (numericProperty) {
+            // Any permanent can carry counters, so its own aren't "on this creature".
+            is EntityNumericProperty.CounterCount, EntityNumericProperty.CounterKindCount ->
+                "${numericProperty.description} on " +
+                    if (entity == EffectTarget.Self) DEFAULT_SELF_NOUN else entity.description
+            else -> "${entity.description}'s ${numericProperty.description}"
+        }
+
+        override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
+            val newNumericProperty = numericProperty.applyTextReplacement(replacer)
+            return if (newNumericProperty !== numericProperty) copy(numericProperty = newNumericProperty) else this
+        }
     }
 
     // =========================================================================
@@ -2116,6 +2267,10 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      *   [excludeSelf] (which keys off the resolving *source*, so it is inert for a permanent's
      *   triggered ability) this keys off the triggering entity. A player whose history
      *   holds no record for the triggering spell contributes nothing.
+     * @param aggregation What to work out from the matching spells, as on [AggregateZone]: their number
+     *   ([Aggregation.COUNT]), or the total, greatest or least [property] among them (0 for no spells).
+     *   Card types have [countDistinctCardTypes] instead.
+     * @param property What a non-count [aggregation] reads. A cast record keeps only the mana value.
      */
     @SerialName("SpellsCastThisTurn")
     @Serializable
@@ -2125,14 +2280,32 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
         val excludeSelf: Boolean = false,
         val fromZone: Zone? = null,
         val countDistinctCardTypes: Boolean = false,
-        val beforeTriggeringSpell: Boolean = false
+        val beforeTriggeringSpell: Boolean = false,
+        val aggregation: Aggregation = Aggregation.COUNT,
+        val property: CardNumericProperty? = null
     ) : DynamicAmount {
+        init {
+            require(aggregation in setOf(Aggregation.COUNT, Aggregation.SUM, Aggregation.MAX, Aggregation.MIN)) {
+                "SpellsCastThisTurn supports COUNT, SUM, MAX and MIN, not $aggregation"
+            }
+            if (aggregation == Aggregation.COUNT) require(property == null) { "A count reads no property" }
+            else {
+                require(property == CardNumericProperty.MANA_VALUE) { "Cast records keep only the mana value, not $property" }
+                require(!countDistinctCardTypes) { "countDistinctCardTypes is a count of its own; leave aggregation at COUNT" }
+            }
+        }
+
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
             val newFilter = filter.applyTextReplacement(replacer)
             return if (newFilter !== filter) copy(filter = newFilter) else this
         }
         override val description: String = buildString {
-            append("the number of ")
+            append(when (aggregation) {
+                Aggregation.MAX -> "the greatest ${property?.description} among "
+                Aggregation.MIN -> "the least ${property?.description} among "
+                Aggregation.SUM -> "the total ${property?.description} of "
+                else -> "the number of "
+            })
             if (countDistinctCardTypes) {
                 append("card types among ")
                 if (excludeSelf || beforeTriggeringSpell) append("other ")
@@ -2167,7 +2340,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      * that dealt combat damage more than once (double strike) counts once. The damage-time record
      * holds the source's controller, creature-ness, card types, legendary-ness, subtypes and name, so
      * [sourceFilter] may use `youControl()` / `opponentControls()`, `Creature`, `legendary()`,
-     * `withSubtype(...)`, `named(...)` and `or` unions of them; anything else fails closed. "You" in
+     * `withSubtype(...)`, `named(...)`, `sourceItself()` and `or` unions of them; anything else fails closed. "You" in
      * the filter is the evaluating context's controller. Summed when [player] resolves to several
      * players.
      *
@@ -2212,6 +2385,8 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     data class PermanentsSacrificedThisTurn(
         val player: Player = Player.You,
         val filter: GameObjectFilter = GameObjectFilter.Any,
+        /** Union of card types across the matching permanents in their last-known state. */
+        val countDistinctCardTypes: Boolean = false,
     ) : DynamicAmount {
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
             val newFilter = filter.applyTextReplacement(replacer)
@@ -2219,6 +2394,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
         }
         override val description: String = buildString {
             append("the number of ")
+            if (countDistinctCardTypes) append("card types among ")
             append(filter.pluralPermanentDescription)
             append(" ${player.description} sacrificed this turn")
         }
@@ -2350,7 +2526,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      * returns the size of the recorded set. The set retains contributors that have since left the
      * battlefield, so this counts every creature that crewed/saddled it this turn even if some are
      * no longer present as the ability resolves (per the Luxurious Locomotive ruling). A plain
-     * battlefield-filter count ([Count] over [CrewedOrSaddledSourceThisTurn]) cannot express that,
+     * battlefield-filter count ([AggregateBattlefield] over [CrewedOrSaddledSourceThisTurn]) cannot express that,
      * which is why this reads the record directly. Evaluates to zero with no source / no component.
      *
      * Used by "for each creature that crewed it this turn" (Luxurious Locomotive).
@@ -2383,14 +2559,15 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     @Serializable
     data class PermanentsEnteredUnderControlThisTurn(
         val player: Player,
-        val filter: GameObjectFilter
+        val filter: GameObjectFilter,
+        val excludeSource: Boolean = false
     ) : DynamicAmount {
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
             val new = filter.applyTextReplacement(replacer)
             return if (new === filter) this else copy(filter = new)
         }
         override val description: String =
-            "the number of ${filter.description} permanents that entered the battlefield under " +
+            "the number of ${if (excludeSource) "other " else ""}${filter.description} permanents that entered the battlefield under " +
                 "${player.possessive} control this turn"
     }
 
@@ -2479,14 +2656,19 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
     @Serializable
     data class CreaturesDiedThisTurnMatching(
         val filter: GameObjectFilter,
-        val player: Player = Player.Each
+        val player: Player = Player.Each,
+        val sum: CardNumericProperty? = null,
     ) : DynamicAmount {
+        init {
+            require(sum == null || sum == CardNumericProperty.POWER || sum == CardNumericProperty.TOUGHNESS)
+        }
         override fun applyTextReplacement(replacer: TextReplacer): DynamicAmount {
             val new = filter.applyTextReplacement(replacer)
             return if (new === filter) this else copy(filter = new)
         }
         override val description: String = buildString {
-            append("the number of times ${filter.indefiniteArticle} ${filter.description} died this turn")
+            if (sum == null) append("the number of times ${filter.indefiniteArticle} ${filter.description} died this turn")
+            else append("the total ${sum.name.lowercase()} of ${filter.description} creatures that died this turn")
             if (player != Player.Each) append(" under ${player.possessive} control")
         }
     }
@@ -2549,7 +2731,7 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
      * Reads projected subtypes, so type-changing effects are honored.
      *
      * Closest types: [LargestSharedCreatureTypeCount] tallies each tribe separately and lets one
-     * creature feed several tribes, and [Count] over a subtype filter counts creatures, not slots —
+     * creature feed several tribes, and [AggregateBattlefield] over a subtype filter counts creatures, not slots —
      * neither can express the one-creature-per-slot matching party needs.
      */
     @SerialName("PartySize")
@@ -2588,4 +2770,20 @@ sealed interface DynamicAmount : TextReplaceable<DynamicAmount> {
 
 /** Which independently recorded cost supplies a mana provenance amount. */
 @Serializable
-enum class ManaPayment { CAST, ACTIVATION }
+enum class ManaPayment {
+    CAST,
+    ACTIVATION,
+
+    /**
+     * "Spent this way" on a `keywordCostPaid` trigger: the payment that triggered it. Only a
+     * cumulative upkeep paid in mana records one; anywhere else this reads 0.
+     */
+    KEYWORD_COST;
+
+    /** Completes "mana spent …". */
+    internal fun describe(cast: String): String = when (this) {
+        CAST -> cast
+        ACTIVATION -> "to activate this ability"
+        KEYWORD_COST -> "this way"
+    }
+}

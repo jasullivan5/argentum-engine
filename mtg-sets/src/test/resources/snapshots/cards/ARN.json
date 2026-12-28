@@ -684,18 +684,20 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsPermanent",
-                                        "IsNontoken",
-                                        {
-                                            "type": "OriginallyPrintedInSet",
-                                            "setCode": "ARN"
-                                        }
-                                    ]
-                                },
-                                "excludeSelf": true,
-                                "excludeTriggering": true
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsPermanent",
+                                            "IsNontoken",
+                                            {
+                                                "type": "OriginallyPrintedInSet",
+                                                "setCode": "ARN"
+                                            }
+                                        ]
+                                    },
+                                    "excludeSelf": true,
+                                    "excludeTriggeringEntity": true
+                                }
                             },
                             "storeAs": "sacrificeAll_gathered"
                         },
@@ -915,7 +917,7 @@
                                             "counterType": "WIND"
                                         }
                                     },
-                                    "color": "GREEN"
+                                    "costPerUnit": "{G}"
                                 }
                             },
                             "then": {
@@ -1277,13 +1279,19 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        "HasLeastPowerAmongAllCreatures"
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "NotKeyword",
+                                                "keyword": "INDESTRUCTIBLE"
+                                            }
+                                        ],
+                                        "statePredicates": [
+                                            "HasLeastPowerAmongAllCreatures"
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "leastPower_gathered"
@@ -2807,7 +2815,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Hand"
                                     },
@@ -2823,7 +2831,7 @@
                                 "condition": {
                                     "type": "Compare",
                                     "left": {
-                                        "type": "Count",
+                                        "type": "AggregateZone",
                                         "player": "You",
                                         "zone": "Hand"
                                     },
@@ -3358,14 +3366,6 @@
                     },
                     "id": "t0"
                 }
-            },
-            {
-                "id": "Oubliette:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": "PhaseInLinkedToSource"
             }
         ]
     },
@@ -3822,8 +3822,9 @@
                             "gate": {
                                 "type": "Gate.WhenCondition",
                                 "condition": {
-                                    "type": "SacrificedPermanentHadSubtype",
-                                    "subtype": "Island"
+                                    "type": "EntityMatches",
+                                    "entity": "SacrificedAsCost",
+                                    "filter": "Island"
                                 }
                             },
                             "then": {

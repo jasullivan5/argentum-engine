@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useEffect } from 'react'
 import { useGameStore, type DeckBuildingState } from '@/store/gameStore.ts'
-import type { SealedCardInfo } from '@/types'
+import type { DraftSelections, SealedCardInfo } from '@/types'
+import { useDraftSelections } from './DraftSelections'
 import { useResponsive } from '@/hooks/useResponsive.ts'
 import { getCardImageUrl } from '@/utils/cardImages.ts'
 import { playableWithinColors } from '@/utils/manaCost.ts'
@@ -14,7 +15,7 @@ import { poolCardCommanderView, poolCardToSummary } from './poolCardSummary'
 import {
   canCrown,
   canPairAsCommanders,
-  commanderIdentityOf,
+  deckIdentityOf,
   isWithinIdentity,
   toggleCommanderDesignation,
 } from '../deckbuilder/commanderPairing'
@@ -148,6 +149,7 @@ function DeckBuilder({ state }: { state: DeckBuildingState }) {
   const clearDeck = useGameStore((s) => s.clearDeck)
   const setLandCount = useGameStore((s) => s.setLandCount)
   const setCommanders = useGameStore((s) => s.setCommanders)
+  const setDraftSelections = useGameStore((s) => s.setDraftSelections)
   const submitSealedDeck = useGameStore((s) => s.submitSealedDeck)
   const unsubmitDeck = useGameStore((s) => s.unsubmitDeck)
   const leaveLobby = useGameStore((s) => s.leaveLobby)
@@ -233,8 +235,19 @@ function DeckBuilder({ state }: { state: DeckBuildingState }) {
     ? commanders.filter((name) => !state.deck.includes(name)).length
     : 0
   const totalCount = state.deck.length + basicLandCount + commanderInTotal
-  const requiredSize = isCommanderShape ? commanderMinDeckSize : 40
-  const isValidDeck = totalCount >= requiredSize && (!isCommanderShape || state.commander != null)
+  const draftDeck = useMemo(() => {
+    const counts: Record<string, number> = { ...state.landCounts }
+    for (const name of state.deck) counts[name] = (counts[name] ?? 0) + 1
+    return counts
+  }, [state.deck, state.landCounts])
+  const draft = useDraftSelections(state.cardPool, draftDeck, state.draftSelections)
+  // The overlay unmounts once the deck is in, so the choices are kept in the store for Edit Deck.
+  const selectionsJson = draft.selections ? JSON.stringify(draft.selections) : null
+  useEffect(() => {
+    setDraftSelections(selectionsJson ? (JSON.parse(selectionsJson) as DraftSelections) : undefined)
+  }, [selectionsJson, setDraftSelections])
+  const requiredSize = isCommanderShape ? commanderMinDeckSize : Math.max(0, 40 - draft.reduction)
+  const isValidDeck = !draft.error && totalCount >= requiredSize && (!isCommanderShape || state.commander != null)
 
   // Commander-pairing view of each pool card, by name — the same crown helpers the constructed
   // deckbuilder uses (`commanderPairing.ts`), fed the server's `canBeCommander` / `partnerAbilities`.
@@ -275,8 +288,9 @@ function DeckBuilder({ state }: { state: DeckBuildingState }) {
   // Null = no commander chosen. Used to decide which deck rows are off-identity.
   const commanderIdentity = useMemo<ReadonlySet<string> | null>(() => {
     if (!isCommanderShape || commanders.length === 0) return null
-    return commanderIdentityOf(commanders.flatMap((name) => state.cardPool.find((c) => c.name === name) ?? []))
-  }, [state.cardPool, commanders, isCommanderShape])
+    const inPool = (name: string) => state.cardPool.find((c) => c.name === name) ?? []
+    return deckIdentityOf(commanders.flatMap(inPool), state.deck.flatMap(inPool))
+  }, [state.cardPool, state.deck, commanders, isCommanderShape])
 
   // Reset the identity filter to ON whenever a new commander is designated, so picking a
   // commander immediately restricts the pool view. Clearing the commander leaves the toggle's
@@ -436,6 +450,7 @@ function DeckBuilder({ state }: { state: DeckBuildingState }) {
 
     const poolCardCounts: Record<string, { card: SealedCardInfo; totalCount: number }> = {}
     for (const card of state.cardPool) {
+      if (card.conspiracy) continue
       const existing = poolCardCounts[card.name]
       if (existing) {
         existing.totalCount++
@@ -610,6 +625,7 @@ function DeckBuilder({ state }: { state: DeckBuildingState }) {
         </div>
 
         <div className={ls.headerGroup}>
+          {!isSubmitted && draft.control}
           {state.opponentReady && (
             <span className={ls.pill} data-tone="good">Opponent ready</span>
           )}
@@ -619,7 +635,7 @@ function DeckBuilder({ state }: { state: DeckBuildingState }) {
           </span>
           {isCommanderShape && !isSubmitted && state.commander == null && (
             <div
-              title="Click the crown next to a legendary creature in your deck to designate it as your commander."
+              title="Click the crown next to a legendary creature, Vehicle or Spacecraft in your deck to designate it as your commander."
               style={{
                 padding: responsive.isMobile ? '4px 10px' : '6px 14px',
                 fontSize: responsive.isMobile ? 11 : 12,
@@ -660,14 +676,14 @@ function DeckBuilder({ state }: { state: DeckBuildingState }) {
             </button>
           ) : (
             <button
-              onClick={submitSealedDeck}
+              onClick={() => submitSealedDeck(draft.selections)}
               disabled={!isValidDeck}
               title={
                 isValidDeck
                   ? undefined
                   : isCommanderShape && state.commander == null
-                  ? 'Designate a commander first — click the crown ♛ on a legendary creature in your deck'
-                  : `Deck needs at least ${requiredSize} cards`
+                  ? 'Designate a commander first — click the crown ♛ on a legendary creature, Vehicle or Spacecraft in your deck'
+                  : draft.error ?? `Deck needs at least ${requiredSize} cards`
               }
               className={ls.primary}
             >
@@ -2119,7 +2135,7 @@ function DeckListRow({
           aria-label={isCommander ? `Unset ${card.name} as commander` : `Set ${card.name} as commander`}
           title={
             !canBeCommander
-              ? 'Only a legendary creature (or a card that says so) can be a commander; a Background only beside a "Choose a Background" commander'
+              ? 'Only a legendary creature, Vehicle or Spacecraft with power and toughness (or a card that says so) can be a commander; a Background only beside a "Choose a Background" commander'
               : isCommander
               ? 'Commander — click to unset'
               : 'Set as commander'

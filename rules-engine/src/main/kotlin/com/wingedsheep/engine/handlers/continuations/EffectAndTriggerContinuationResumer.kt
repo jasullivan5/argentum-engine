@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.continuations
 
+import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.engine.mechanics.targeting.withTargetConstraints
 
 import com.wingedsheep.engine.handlers.effects.composite.asMayDecide
@@ -73,6 +74,8 @@ class EffectAndTriggerContinuationResumer(
                 val context = com.wingedsheep.engine.handlers.PredicateContext(
                     controllerId = continuation.controllerId,
                     sourceId = continuation.sourceId,
+                    objectReferences = continuation.objectReferences,
+                    lastKnownSourceSnapshot = continuation.lastKnownSourceSnapshot,
                     triggeringEntityId = continuation.triggerContext?.triggeringEntityId,
                     triggeringPlayerId = continuation.triggerContext?.triggeringPlayerId,
                     triggerContext = continuation.triggerContext,
@@ -146,23 +149,7 @@ class EffectAndTriggerContinuationResumer(
         //    (e.g. Samwise's "Then the Ring tempts you" sibling) MUST still execute.
         //    Fall through to the regular put-on-stack path with `selectedTargets = []`.
         if (selectedTargets.isEmpty() && continuation.elseEffect != null) {
-            val elseComponent = TriggeredAbilityOnStackComponent(
-                resolvingTriggeredAbility = continuation.resolvingTriggeredAbility,
-                sourceId = continuation.sourceId,
-                sourceName = continuation.sourceName,
-                sourceBattlefieldTimestamp = continuation.sourceBattlefieldTimestamp,
-                lastKnownSourceSnapshot = continuation.lastKnownSourceSnapshot,
-                objectReferences = continuation.objectReferences,
-                controllerId = continuation.controllerId,
-                effect = continuation.elseEffect,
-                description = continuation.description,
-                abilityIdentity = continuation.abilityIdentity,
-                triggerContext = continuation.triggerContext,
-                xValue = continuation.triggerContext?.xValue,
-                carriedPipeline = continuation.carriedPipeline,
-                interveningIf = continuation.interveningIf,
-                isBackup = continuation.isBackup
-            )
+            val elseComponent = continuation.onStack(continuation.elseEffect)
             val stackResult = services.stackResolver.putTriggeredAbility(
                 state, elseComponent, emptyList(), triggerCause = continuation.triggerContext?.abilityTriggerCause
             )
@@ -170,57 +157,32 @@ class EffectAndTriggerContinuationResumer(
             return checkForMore(stackResult.newState, stackResult.events.toList())
         }
 
+        val abilityComponent = continuation.onStack()
+
         // A divided effect with two or more targets announces its division now, as the ability goes
         // on the stack (CR 603.3d applies CR 601.2d to triggered abilities). A dynamic total (Ureni —
         // "X = lands you control") is evaluated here so the player divides the correct amount. An
         // "up to" division (Lathiel) is announced for a single target too: how many it gets is
-        // still the controller's choice.
+        // still the controller's choice. A lone target's share needs no asking — the stack resolver
+        // records it.
         val division = AnnouncedDivision.of(continuation.effect)
-        if (division != null && (selectedTargets.size > 1 || (selectedTargets.size == 1 && AnnouncedDivision.isPartial(division)))) {
-            val amountContext = com.wingedsheep.engine.handlers.EffectContext(
-                sourceId = continuation.sourceId,
-                objectReferences = continuation.objectReferences,
-                controllerId = continuation.controllerId,
-                // A last-known total (Quirion Beastcaller's counters) reads the trigger context.
-                triggeringEntityId = continuation.triggerContext?.triggeringEntityId,
-                triggeringPlayerId = continuation.triggerContext?.triggeringPlayerId,
-                triggerContext = continuation.triggerContext,
-                xValue = continuation.triggerContext?.xValue,
-                pipeline = continuation.carriedPipeline ?: com.wingedsheep.engine.handlers.PipelineState.EMPTY,
-            )
-            val total = AnnouncedDivision.total(state, division, amountContext, amountEvaluator)
+        if (division != null && selectedTargets.isNotEmpty()) {
+            val amountContext = EffectContext.forTriggeredAbility(abilityComponent, selectedTargets, alignedRequirements)
+                .forAbilityResolution(state)
+            val recipients = AnnouncedDivision.recipients(division, amountContext)
             val partial = AnnouncedDivision.isPartial(division)
-            val among = if (selectedTargets.size == 1) "1 target" else "${selectedTargets.size} targets"
-            val prompt = when (val unit = AnnouncedDivision.counterUnit(division)) {
-                null -> "Divide $total damage among $among"
-                else -> "Distribute ${if (partial) "up to " else ""}$total $unit${if (total != 1) "s" else ""} among $among"
+            if (recipients.size > 1 || (recipients.size == 1 && partial)) {
+                val total = AnnouncedDivision.total(state, division, amountContext, amountEvaluator)
+                return createTriggerDistributionDecision(
+                    state, continuation, selectedTargets, recipients, alignedRequirements, total,
+                    prompt = AnnouncedDivision.prompt(division, total, recipients.size),
+                    minPerTarget = AnnouncedDivision.minPerTarget(division),
+                    allowPartial = partial,
+                    preventsDamage = AnnouncedDivision.preventsDamage(division),
+                    dealsDamage = AnnouncedDivision.dealsDamage(division)
+                )
             }
-            val minPerTarget = AnnouncedDivision.minPerTarget(division)
-            return createTriggerDistributionDecision(
-                state, continuation, selectedTargets, alignedRequirements, total, prompt, minPerTarget, partial
-            )
         }
-
-        val abilityComponent = TriggeredAbilityOnStackComponent(
-            resolvingTriggeredAbility = continuation.resolvingTriggeredAbility,
-            sourceId = continuation.sourceId,
-            sourceName = continuation.sourceName,
-            sourceBattlefieldTimestamp = continuation.sourceBattlefieldTimestamp,
-            lastKnownSourceSnapshot = continuation.lastKnownSourceSnapshot,
-            objectReferences = continuation.objectReferences,
-            controllerId = continuation.controllerId,
-            effect = continuation.effect,
-            description = continuation.description,
-            abilityIdentity = continuation.abilityIdentity,
-            // The whole record survives the target-selection pause — including a batch trigger's
-            // captured objects, so a payoff that says "from among them" still finds them
-            // (CR 603.2c; Kaya, Spirits' Justice is a batch trigger that also targets).
-            triggerContext = continuation.triggerContext,
-            xValue = continuation.triggerContext?.xValue,
-            carriedPipeline = continuation.carriedPipeline,
-            interveningIf = continuation.interveningIf,
-            isBackup = continuation.isBackup
-        )
 
         val stackResult = services.stackResolver.putTriggeredAbility(
             state, abilityComponent, selectedTargets, alignedRequirements, triggerCause = continuation.triggerContext?.abilityTriggerCause
@@ -234,24 +196,27 @@ class EffectAndTriggerContinuationResumer(
     }
 
     /**
-     * After targets are selected for a triggered ability with a divided effect (damage or
-     * counters), pause to ask how to divide it among the chosen targets.
+     * After targets are selected for a triggered ability with a divided effect (damage, counters
+     * or damage prevention), pause to ask how to divide it among the chosen targets.
      */
     private fun createTriggerDistributionDecision(
         state: GameState,
         continuation: TriggeredAbilityContinuation,
-        selectedTargets: List<com.wingedsheep.engine.state.components.stack.ChosenTarget>,
+        selectedTargets: List<ChosenTarget>,
+        recipients: List<ChosenTarget>,
         alignedRequirements: List<TargetRequirement>,
         total: Int,
         prompt: String,
         minPerTarget: Int,
         allowPartial: Boolean = false,
+        preventsDamage: Boolean = false,
+        dealsDamage: Boolean = false,
     ): ExecutionResult {
         val sourceName = continuation.sourceId.let { sourceId ->
             state.getEntity(sourceId)?.get<CardComponent>()?.name
         } ?: continuation.sourceName
 
-        val targetEntityIds = selectedTargets.map { target ->
+        val targetEntityIds = recipients.map { target ->
             when (target) {
                 is com.wingedsheep.engine.state.components.stack.ChosenTarget.Player -> target.playerId
                 is com.wingedsheep.engine.state.components.stack.ChosenTarget.Permanent -> target.entityId
@@ -271,7 +236,9 @@ class EffectAndTriggerContinuationResumer(
             totalAmount = total,
             targets = targetEntityIds,
             minPerTarget = minPerTarget,
-            allowPartial = allowPartial
+            allowPartial = allowPartial,
+            preventsDamage = preventsDamage,
+            dealsDamage = dealsDamage
         ) }
 
         val distributionContinuation = TriggerDamageDistributionContinuation(
@@ -291,7 +258,11 @@ class EffectAndTriggerContinuationResumer(
             totalDamage = total,
             interveningIf = continuation.interveningIf,
             isBackup = continuation.isBackup,
-                    )
+            carriedPipeline = continuation.carriedPipeline,
+            sagaChapterInfo = continuation.sagaChapterInfo,
+            granterId = continuation.granterId,
+            sourceFaceChanges = continuation.sourceFaceChanges,
+        )
 
         return state.suspendForDecision(question, distributionContinuation, emptyList())
     }
@@ -312,6 +283,9 @@ class EffectAndTriggerContinuationResumer(
 
         val abilityComponent = TriggeredAbilityOnStackComponent(
             resolvingTriggeredAbility = continuation.resolvingTriggeredAbility,
+            stateTriggerAbilityId = continuation.resolvingTriggeredAbility?.takeIf {
+                it.trigger == com.wingedsheep.sdk.scripting.EventPattern.StateConditionMetEvent
+            }?.id,
             sourceId = continuation.sourceId,
             sourceName = continuation.sourceName,
             sourceBattlefieldTimestamp = continuation.sourceBattlefieldTimestamp,
@@ -325,7 +299,11 @@ class EffectAndTriggerContinuationResumer(
             xValue = continuation.triggerContext?.xValue,
             damageDistribution = response.distribution,
             interveningIf = continuation.interveningIf,
-            isBackup = continuation.isBackup
+            isBackup = continuation.isBackup,
+            carriedPipeline = continuation.carriedPipeline,
+            sagaChapterInfo = continuation.sagaChapterInfo,
+            granterId = continuation.granterId,
+            sourceFaceChanges = continuation.sourceFaceChanges
         )
 
         val stackResult = services.stackResolver.putTriggeredAbility(
@@ -471,6 +449,7 @@ class EffectAndTriggerContinuationResumer(
         } else if (response !is YesNoResponse) {
             return ExecutionResult.error(state, "Expected yes/no response for gated effect")
         } else if (response.choice) {
+            openRewardedManaPayment(services, state, continuation)?.let { return it }
             when (val gate = continuation.gate) {
                 is Gate.MayDecide -> continuation.then
                 is Gate.MayPay ->

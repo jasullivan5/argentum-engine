@@ -4,11 +4,11 @@ import com.wingedsheep.engine.core.CreatureDestroyedEvent
 import com.wingedsheep.engine.core.ExecutionResult
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.ZoneChangeEvent
+import com.wingedsheep.engine.event.LookBackGrants
 import com.wingedsheep.engine.handlers.effects.ZoneMovementUtils
 import com.wingedsheep.engine.handlers.effects.ZoneTransitionService
-import com.wingedsheep.engine.mechanics.layers.SerializableModification
+import com.wingedsheep.engine.handlers.effects.captureDeparture
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.sdk.core.Zone
@@ -29,15 +29,14 @@ import com.wingedsheep.sdk.model.EntityId
  * 7. stripBattlefieldComponents()
  * 8. removeFloatingEffectsTargeting() (Rule 400.7 — the previously missing step)
  * 9. Apply additional replacement effects
- * 10. Handle ExileControllerGraveyardOnDeath if applicable
- * 11. Emit events
+ * 10. Emit events
  */
 object SbaZoneMovementHelper {
 
     /**
      * Move a creature to graveyard via SBA (zero toughness, lethal damage).
      * Emits both CreatureDestroyedEvent and ZoneChangeEvent.
-     * Respects ExileOnDeath, zone change redirects, and ExileControllerGraveyardOnDeath.
+     * Respects ExileOnDeath and zone change redirects.
      *
      * @param passStartState The state as it stood when the SBA check pass began, before any
      *        creature in this batch was moved. CR 704.3 performs all applicable state-based
@@ -58,13 +57,10 @@ object SbaZoneMovementHelper {
         passStartState: GameState = state
     ): ExecutionResult {
         val container = state.getEntity(entityId) ?: return ExecutionResult.success(state)
-        val controllerId = container.get<ControllerComponent>()?.playerId
+        val controllerId = passStartState.controllerOf(entityId)
+            ?: container.get<ControllerComponent>()?.playerId
             ?: cardComponent.ownerId
             ?: return ExecutionResult.success(state)
-
-        // Check for ExileOnDeath replacement effect
-        val exileOnDeathIndex = ZoneMovementUtils.exileOnDeathMarkIndex(state, entityId)
-        val exileInstead = exileOnDeathIndex != -1
 
         // Check for RedirectZoneChange replacement effects. Battlefield-sourced shields are read
         // off the pass-start snapshot so a shield dying in the same SBA batch still applies.
@@ -73,36 +69,9 @@ object SbaZoneMovementHelper {
             battlefieldSourceState = passStartState,
             predicateEvaluator = zones.predicateEvaluator
         )
-        val destinationZone = if (exileInstead) Zone.EXILE else redirectResult.destinationZone
+        val destinationZone = redirectResult.destinationZone
 
         var newState = state
-
-        // Consume the ExileOnDeath floating effect if used
-        if (exileInstead) {
-            val updatedEffects = state.floatingEffects.toMutableList()
-            updatedEffects.removeAt(exileOnDeathIndex)
-            newState = newState.copy(floatingEffects = updatedEffects)
-        }
-
-        // Check for ExileControllerGraveyardOnDeath marker
-        val exileGraveyardIndex = newState.floatingEffects.indexOfFirst { effect ->
-            effect.effect.modification is SerializableModification.ExileControllerGraveyardOnDeath &&
-                entityId in effect.effect.affectedEntities
-        }
-        val exileGraveyard = exileGraveyardIndex != -1
-
-        // Consume the ExileControllerGraveyardOnDeath floating effect if present
-        if (exileGraveyard) {
-            val updatedEffects = newState.floatingEffects.toMutableList()
-            val currentIndex = updatedEffects.indexOfFirst { effect ->
-                effect.effect.modification is SerializableModification.ExileControllerGraveyardOnDeath &&
-                    entityId in effect.effect.affectedEntities
-            }
-            if (currentIndex != -1) {
-                updatedEffects.removeAt(currentIndex)
-                newState = newState.copy(floatingEffects = updatedEffects)
-            }
-        }
 
         // Delegate zone movement to ZoneTransitionService for full cleanup. A redirect into the
         // library shuffles the card in (Darksteel Colossus, Progenitus) or puts it on the bottom
@@ -117,52 +86,20 @@ object SbaZoneMovementHelper {
                 libraryPlacement = deathLibraryPlacement,
                 // The whole SBA pass is one simultaneous event (CR 704.3), so its dies triggers
                 // look back to the pass start, not to the partly-moved state (CR 603.10a).
-                lookBackGrants = com.wingedsheep.engine.event.LookBackGrants.of(
-                    passStartState, entityId, zones.cardRegistry, zones.predicateEvaluator.conditions
-                )
+                lookBackGrants = passStartLookBack(zones, state, passStartState, entityId)
             )
         )
-        newState = transitionResult.state
+        // The redirect was checked here, not by the move: record an optional replacement's
+        // unasked question or accepted arrival for the action processor (OptionalReplacements).
+        newState = com.wingedsheep.engine.replacement.OptionalReplacements.note(
+            transitionResult.state, entityId, redirectResult,
+            event = passStartState.nextObjectGeneration
+        )
 
         val events = mutableListOf<GameEvent>(
             CreatureDestroyedEvent(entityId, cardComponent.name, reason, controllerId)
         )
         events.addAll(transitionResult.events)
-
-        // If ExileControllerGraveyardOnDeath was triggered, exile the controller's graveyard
-        if (exileGraveyard) {
-            val graveyardZone = ZoneKey(controllerId, Zone.GRAVEYARD)
-            val exileZone = ZoneKey(controllerId, Zone.EXILE)
-            val graveyardCardIds = newState.getZone(graveyardZone).toList()
-            for (cardId in graveyardCardIds) {
-                val cardComp = newState.getEntity(cardId)?.get<CardComponent>()
-                val cardOwnerId = cardComp?.ownerId ?: controllerId
-                val ownerExileZone = ZoneKey(cardOwnerId, Zone.EXILE)
-                newState = newState.removeFromZone(graveyardZone, cardId)
-                val oldObjectRef = newState.objectRef(cardId)
-                newState = newState.addToZone(ownerExileZone, cardId)
-                // Same stamp ZoneTransitionService writes on an effect-driven exile — these cards
-                // came from a graveyard, so a later CR 610.3 "return it to its previous zone"
-                // (CardDestination.ToZoneExiledFrom) must not reanimate them via the fallback.
-                newState = newState.updateEntity(cardId) { c ->
-                    c.with(
-                        com.wingedsheep.engine.state.components.identity
-                            .ExiledFromZoneComponent(Zone.GRAVEYARD)
-                    )
-                }
-                events.add(
-                    ZoneChangeEvent(
-                        cardId,
-                        cardComp?.name ?: "Unknown",
-                        Zone.GRAVEYARD,
-                        Zone.EXILE,
-                        cardOwnerId,
-                        oldObject = oldObjectRef,
-                        newObject = newState.objectRef(cardId)
-                    )
-                )
-            }
-        }
 
         // Link the exiled card to a RedirectZoneChange(linkToSource) source (Valgavoth) — the
         // move above ran with skipZoneChangeRedirect=true, so the link is applied here.
@@ -174,7 +111,7 @@ object SbaZoneMovementHelper {
         // list on a card in the graveyard that nothing cleans up (removeFromLinkedExiles only walks
         // the battlefield). Returning to the battlefield makes it a new object with no memory of
         // what the old one exiled (CR 400.7), so the link must not survive the source's death.
-        if (!exileInstead && destinationZone == Zone.EXILE && redirectResult.linkSourceId != null &&
+        if (destinationZone == Zone.EXILE && redirectResult.linkSourceId != null &&
             redirectResult.linkSourceId in newState.getBattlefield()
         ) {
             newState = ZoneMovementUtils.linkExiledToSource(newState, entityId, redirectResult.linkSourceId)
@@ -201,24 +138,42 @@ object SbaZoneMovementHelper {
      * unattached aura, legend rule). Emits ZoneChangeEvent only (no CreatureDestroyedEvent).
      * Respects zone change redirects and an ExileOnDeath mark — "dies" covers any permanent, so a
      * planeswalker hit by Fanged Flames that falls to 0 loyalty is exiled instead.
+     *
+     * @param passStartState As for [putCreatureInGraveyard]: what the permanent is remembered as, so
+     *        a creature that left earlier in the same pass still counts for it.
+     * @param lookBack That memory itself, for a caller that froze it while the pass-start state was
+     *        still at hand: the legend rule waits for a choice in the middle of a pass.
      */
     fun putPermanentInGraveyard(
         zones: ZoneTransitionService,
         state: GameState,
         entityId: EntityId,
         cardComponent: CardComponent,
-        lastKnownAttachedTo: EntityId? = null
+        passStartState: GameState,
+        lastKnownAttachedTo: EntityId? = null,
+        lookBack: LookBackGrants? = null
     ): ExecutionResult {
-        val exiledState = ZoneMovementUtils.consumeExileOnDeath(state, entityId)
-        val newState = exiledState ?: state
-        val destinationZone = if (exiledState != null) Zone.EXILE else Zone.GRAVEYARD
-
         // Delegate zone movement to ZoneTransitionService for full cleanup
         val transitionResult = zones.moveToZone(
-            newState, entityId, destinationZone,
-            com.wingedsheep.engine.handlers.effects.ZoneEntryOptions(lastKnownAttachedTo = lastKnownAttachedTo)
+            state, entityId, Zone.GRAVEYARD,
+            com.wingedsheep.engine.handlers.effects.ZoneEntryOptions(
+                lastKnownAttachedTo = lastKnownAttachedTo,
+                lookBackGrants = lookBack ?: passStartLookBack(zones, state, passStartState, entityId)
+            )
         )
 
         return ExecutionResult.success(transitionResult.state, transitionResult.events)
     }
+
+    /** What [entityId], about to leave [state], was as the pass that takes it began (CR 603.10a, 704.3). */
+    private fun passStartLookBack(
+        zones: ZoneTransitionService,
+        state: GameState,
+        passStartState: GameState,
+        entityId: EntityId
+    ): LookBackGrants = LookBackGrants.of(
+        passStartState, entityId, zones.cardRegistry, zones.predicateEvaluator.conditions
+    ).copy(permanent = if (passStartState === state) null else captureDeparture(
+        passStartState, entityId, zones.cardRegistry, zones.predicateEvaluator
+    ))
 }

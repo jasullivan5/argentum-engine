@@ -38,7 +38,7 @@ import com.wingedsheep.engine.handlers.effects.permanent.control.GiveControlToTa
 import com.wingedsheep.engine.handlers.effects.permanent.counters.AddCountersExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.counters.AddCountersToCollectionExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.counters.AddDynamicCountersExecutor
-import com.wingedsheep.engine.handlers.effects.permanent.counters.MoveAllLastKnownCountersExecutor
+import com.wingedsheep.engine.handlers.effects.permanent.counters.PutSameCountersExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.counters.MoveCountersEachKindMissingExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.counters.MoveCountersExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.counters.MoveChosenCountersToTargetExecutor
@@ -62,6 +62,7 @@ import com.wingedsheep.engine.handlers.effects.permanent.protection.GrantProtect
 import com.wingedsheep.engine.handlers.effects.permanent.stats.ModifyStatsExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.stats.SwitchPowerToughnessExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.stats.SetBaseStatsExecutor
+import com.wingedsheep.engine.handlers.effects.permanent.phasing.PerformPhasingExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.phasing.PhaseOutExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.phasing.PhaseOutUntilLeavesExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.phasing.PhaseInLinkedToSourceExecutor
@@ -85,6 +86,7 @@ import com.wingedsheep.engine.handlers.effects.permanent.types.BecomeSaddledExec
 import com.wingedsheep.engine.handlers.effects.permanent.types.BecomeCrewedExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.types.BecomeMonstrousExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.types.BecomeRenownedExecutor
+import com.wingedsheep.engine.handlers.effects.permanent.types.EmitKeywordCostPaidEventExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.types.BecomeSolvedExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.types.ChangeCreatureTypeTextExecutor
 import com.wingedsheep.engine.handlers.effects.permanent.types.ChangeWordInTextExecutor
@@ -153,7 +155,7 @@ class PermanentExecutors(
         com.wingedsheep.engine.handlers.effects.permanent.counters.AddCountersUpToExecutor(amountEvaluator = amountEvaluator),
         com.wingedsheep.engine.handlers.effects.permanent.counters.AddCountersOfChosenKindExecutor(predicateEvaluator = zones.predicateEvaluator),
         com.wingedsheep.engine.handlers.effects.permanent.counters.RemoveCountersOfIteratedKindExecutor(amountEvaluator = amountEvaluator),
-        MoveAllLastKnownCountersExecutor(predicateEvaluator = zones.predicateEvaluator),
+        PutSameCountersExecutor(predicateEvaluator = zones.predicateEvaluator),
         AddCountersToCollectionExecutor(amountEvaluator = amountEvaluator),
         DoubleCountersExecutor(predicateEvaluator = zones.predicateEvaluator),
         GrantCounterPlacementModifierExecutor(),
@@ -187,12 +189,13 @@ class PermanentExecutors(
         AddSubtypeExecutor(),
         SetLandTypeExecutor(),
         AnimateLandExecutor(),
-        BecomeArtifactExecutor(staticAbilityHandler),
+        BecomeArtifactExecutor(),
         BecomeChosenManaColorExecutor(),
         BecomeCreatureExecutor(amountEvaluator = amountEvaluator),
         BecomeSaddledExecutor(),
         BecomeCrewedExecutor(),
         BecomeRenownedExecutor(),
+        EmitKeywordCostPaidEventExecutor(),
         BecomeMonstrousExecutor(amountEvaluator),
         BecomeSolvedExecutor(),
         BecomePreparedExecutor(cardRegistry),
@@ -217,7 +220,7 @@ class PermanentExecutors(
         ReturnSelfFromZoneTransformedExecutor(zones, cardRegistry),
         ExileAndReturnTransformedExecutor(zones, cardRegistry),
         MeldEffectExecutor(zones, cardRegistry),
-        TurnFaceDownExecutor(),
+        TurnFaceDownExecutor(cardRegistry),
         TurnFaceUpExecutor(cardRegistry),
         RevealFaceDownPermanentExecutor(),
         // attachments
@@ -242,7 +245,7 @@ class PermanentExecutors(
         GrantHarmonizeExecutor(),
         GrantKeywordExecutor(),
         GrantStaticAbilityExecutor(),
-        GrantReplacementEffectExecutor(cardRegistry),
+        GrantReplacementEffectExecutor(cardRegistry, amountEvaluator),
         RemoveKeywordExecutor(),
         GrantToEnchantedCreatureTypeGroupExecutor(),
         GrantStateTriggeredAbilityExecutor(),
@@ -269,6 +272,7 @@ class PermanentExecutors(
         // planeswalkers
         AllowLoyaltyActivationsThisTurnExecutor(),
         // phasing
+        PerformPhasingExecutor(cardRegistry, zones.predicateEvaluator),
         PhaseOutExecutor(),
         PhaseOutUntilLeavesExecutor(),
         PhaseInLinkedToSourceExecutor(cardRegistry, zones.predicateEvaluator),

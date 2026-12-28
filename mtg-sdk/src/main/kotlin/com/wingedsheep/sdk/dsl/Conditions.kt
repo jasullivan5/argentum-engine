@@ -19,10 +19,9 @@ import com.wingedsheep.sdk.scripting.conditions.NotCondition
 import com.wingedsheep.sdk.scripting.conditions.NumberMatches
 import com.wingedsheep.sdk.scripting.conditions.NumberProperty
 import com.wingedsheep.sdk.scripting.conditions.WasCast as WasCastCondition
+import com.wingedsheep.sdk.scripting.conditions.hasOwner
 import com.wingedsheep.sdk.scripting.conditions.NoManaSpentToCast as NoManaSpentToCastCondition
 import com.wingedsheep.sdk.scripting.conditions.NoManaSpentToCastEntered as NoManaSpentToCastEnteredCondition
-import com.wingedsheep.sdk.scripting.conditions.WasCastFromHand as WasCastFromHandCondition
-import com.wingedsheep.sdk.scripting.conditions.WasCastFromZone as WasCastFromZoneCondition
 import com.wingedsheep.sdk.scripting.conditions.SourceInZone as SourceInZoneCondition
 import com.wingedsheep.sdk.scripting.conditions.WasKicked as WasKickedCondition
 import com.wingedsheep.sdk.scripting.conditions.BlightWasPaid as BlightWasPaidCondition
@@ -225,16 +224,18 @@ object Conditions {
         )
 
     /**
-     * If an opponent has more cards in hand than you.
-     *
-     * Compares opponents' hand size to yours (CR — "an opponent has more cards in hand than you").
+     * If an opponent has more cards in hand than you — any single opponent, so it compares against
+     * the largest hand among opponents, not their hands together.
      * Used by Beza, the Bounding Spring and Joined Researchers (Secrets of Strixhaven).
      */
     val OpponentHasMoreCardsInHand: ConditionInterface =
         Compare(
-            DynamicAmount.Count(Player.EachOpponent, Zone.HAND),
+            DynamicAmount.GreatestAmongPlayers(
+                Player.EachOpponent,
+                DynamicAmount.AggregateZone(Player.You, Zone.HAND)
+            ),
             ComparisonOperator.GT,
-            DynamicAmount.Count(Player.You, Zone.HAND)
+            DynamicAmount.AggregateZone(Player.You, Zone.HAND)
         )
 
     /**
@@ -521,10 +522,10 @@ object Conditions {
         )
 
     /**
-     * If you control a creature with a specific keyword.
+     * If you control a creature with a specific keyword. [fixedWord]: the card doesn't print the word in it.
      */
-    fun ControlCreatureWithKeyword(keyword: Keyword): ConditionInterface =
-        Exists(Player.You, Zone.BATTLEFIELD, GameObjectFilter.Creature.withKeyword(keyword))
+    fun ControlCreatureWithKeyword(keyword: Keyword, fixedWord: Boolean = false): ConditionInterface =
+        Exists(Player.You, Zone.BATTLEFIELD, GameObjectFilter.Creature.withKeyword(keyword, fixedWord))
 
     /**
      * If you control a creature of a specific type.
@@ -637,10 +638,14 @@ object Conditions {
     fun PlayerIs(subject: Player, player: Player): ConditionInterface =
         com.wingedsheep.sdk.scripting.conditions.PlayerIs(subject, player)
 
+    /** Opponent relation between two players, including the player bound by a player loop. */
+    fun PlayerIsOpponentOf(subject: Player, player: Player = Player.You): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.PlayerIs(subject, player, opponentOf = true)
+
     /**
      * [player] has the most of [amount] among the players still in the game. [amount] is measured
      * once per player with `Player.You` rebound to that player, so write it from the measured
-     * player's side (`DynamicAmount.LifeTotal(Player.You)`, `DynamicAmount.Count(Player.You,
+     * player's side (`DynamicAmount.LifeTotal(Player.You)`, `DynamicAmount.AggregateZone(Player.You,
      * Zone.HAND)`). [includeTies] `true` is "has the most … or is tied for the most"; `false` is
      * "has more … than each other player" — see [PlayerHasMoreThanEachOtherPlayer].
      */
@@ -651,7 +656,7 @@ object Conditions {
      * [player] has strictly more of [amount] than each other player still in the game — a tie for
      * the top fails. Battle Angels of Tyr: "draw a card if that player has more cards in hand than
      * each other player" is `PlayerHasMoreThanEachOtherPlayer(Player.TriggeringPlayer,
-     * DynamicAmount.Count(Player.You, Zone.HAND))`. Same per-player rebinding as [PlayerHasMost].
+     * DynamicAmount.AggregateZone(Player.You, Zone.HAND))`. Same per-player rebinding as [PlayerHasMost].
      */
     fun PlayerHasMoreThanEachOtherPlayer(player: Player, amount: DynamicAmount): ConditionInterface =
         com.wingedsheep.sdk.scripting.conditions.PlayerHasMost(player, amount, includeTies = false)
@@ -676,7 +681,7 @@ object Conditions {
         player: Player,
         filter: GameObjectFilter = GameObjectFilter.Creature,
     ): ConditionInterface =
-        PlayerHasMost(player, DynamicAmount.Count(Player.You, Zone.BATTLEFIELD, filter))
+        PlayerHasMost(player, DynamicAmount.AggregateBattlefield(Player.You, filter))
 
     /**
      * If the context target at [targetIndex] is a tapped battlefield permanent. Branch on a
@@ -730,16 +735,10 @@ object Conditions {
     /**
      * If [color] is the most common color among all permanents on the battlefield, or is tied
      * for most common. Board-derived, so it works as a `ConditionalStaticAbility` gate. Used by
-     * the Invasion djinn cycle (Goham/Halam/Ruham/Sulam/Zanam).
+     * the Invasion djinn cycle (Goham/Halam/Ruham/Sulam/Zanam). [fixedColor]: the card doesn't print [color].
      */
-    fun ColorIsMostCommon(color: Color): ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.ColorIsMostCommon(color)
-
-    /**
-     * If the creature enchanted by the source Aura is legendary.
-     */
-    fun EnchantedCreatureIsLegendary(): ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.EnchantedCreatureIsLegendary
+    fun ColorIsMostCommon(color: Color, fixedColor: Boolean = false): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.ColorIsMostCommon(color, fixedColor = fixedColor)
 
     /**
      * If the permanent enchanted by the source Aura matches [filter] (color, type, etc.).
@@ -758,6 +757,14 @@ object Conditions {
      */
     fun LifeAtMost(threshold: Int): ConditionInterface =
         Compare(DynamicAmount.LifeTotal(Player.You), ComparisonOperator.LTE, DynamicAmount.Fixed(threshold))
+
+    /**
+     * If [player] can gain life — for a cost that has a player gain life (CR 119.7). Existential for a
+     * plural [player]: `PlayerCanGainLife(Player.AnOpponent)` is "some opponent can". With
+     * `Player.Candidate` it restricts who may be chosen (Wall of Shards).
+     */
+    fun PlayerCanGainLife(player: Player = Player.You): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.PlayerCanGainLife(player)
 
     /**
      * If *some* player in the game has [threshold] or less life (Razortrap Gorge: "enters tapped
@@ -921,19 +928,19 @@ object Conditions {
      * If you have N or more cards in hand.
      */
     fun CardsInHandAtLeast(count: Int): ConditionInterface =
-        Compare(DynamicAmount.Count(Player.You, Zone.HAND), ComparisonOperator.GTE, DynamicAmount.Fixed(count))
+        Compare(DynamicAmount.AggregateZone(Player.You, Zone.HAND), ComparisonOperator.GTE, DynamicAmount.Fixed(count))
 
     /**
      * If you have N or fewer cards in hand.
      */
     fun CardsInHandAtMost(count: Int): ConditionInterface =
-        Compare(DynamicAmount.Count(Player.You, Zone.HAND), ComparisonOperator.LTE, DynamicAmount.Fixed(count))
+        Compare(DynamicAmount.AggregateZone(Player.You, Zone.HAND), ComparisonOperator.LTE, DynamicAmount.Fixed(count))
 
     /**
      * If an opponent has N or fewer cards in hand.
      */
     fun OpponentCardsInHandAtMost(count: Int): ConditionInterface =
-        Compare(DynamicAmount.Count(Player.EachOpponent, Zone.HAND), ComparisonOperator.LTE, DynamicAmount.Fixed(count))
+        Compare(DynamicAmount.AggregateZone(Player.EachOpponent, Zone.HAND), ComparisonOperator.LTE, DynamicAmount.Fixed(count))
 
     // =========================================================================
     // Graveyard Conditions (via Compare / Exists)
@@ -948,7 +955,7 @@ object Conditions {
      */
     fun CardsInGraveyardMatchingAtLeast(count: Int, filter: GameObjectFilter): ConditionInterface =
         Compare(
-            DynamicAmount.Count(Player.You, Zone.GRAVEYARD, filter),
+            DynamicAmount.AggregateZone(Player.You, Zone.GRAVEYARD, filter),
             ComparisonOperator.GTE,
             DynamicAmount.Fixed(count)
         )
@@ -963,7 +970,7 @@ object Conditions {
      * If there are N or more cards in your graveyard.
      */
     fun CardsInGraveyardAtLeast(count: Int): ConditionInterface =
-        Compare(DynamicAmount.Count(Player.You, Zone.GRAVEYARD), ComparisonOperator.GTE, DynamicAmount.Fixed(count))
+        Compare(DynamicAmount.AggregateZone(Player.You, Zone.GRAVEYARD), ComparisonOperator.GTE, DynamicAmount.Fixed(count))
 
     /**
      * If there is a card of a specific subtype in your graveyard.
@@ -1038,12 +1045,26 @@ object Conditions {
     // =========================================================================
 
     /**
-     * If you cast this permanent (from any zone). False if it was put onto the
-     * battlefield by another effect (reanimation, tokens, "put onto the battlefield").
-     * Used for ETB triggers gated on "if you cast it" (e.g., Sunderflock).
+     * "If it was cast", by anyone and from anywhere (The Tarrasque, Doomsday Excruciator). False if it
+     * was put onto the battlefield by another effect (reanimation, tokens), and for a copy of a spell.
+     * Printed "if **you** cast it" is [YouCastIt].
      */
     val WasCast: ConditionInterface =
-        WasCastCondition
+        WasCastCondition()
+
+    /**
+     * "If you cast it" about the source (Sunderflock), or "if you cast it from your [zone]" when one is
+     * given: `YouCastIt(Zone.HAND)` is Phage the Untouchable's clause, negated. "You" is the source's
+     * controller, so it's false for a player who gained control of the spell on the stack, and a card
+     * cast from an opponent's hand isn't from yours. Also "if you cast this spell" on an instant or
+     * sorcery (addendum). About a separate permanent that entered it is [YouCastTriggeringEntity].
+     */
+    fun YouCastIt(zone: Zone? = null): ConditionInterface =
+        WasCastCondition(zone = zone, caster = Player.You, zoneOwner = yoursIfOwned(zone))
+
+    /** [Player.You] for a zone each player has their own of; null for a shared one ("cast it from exile"). */
+    private fun yoursIfOwned(zone: Zone?): Player? =
+        Player.You.takeIf { zone?.hasOwner == true }
 
     /**
      * "if it wasn't cast or no mana was spent to cast it" — the free-cast payoff clause.
@@ -1086,18 +1107,20 @@ object Conditions {
         com.wingedsheep.sdk.scripting.conditions.AnyEnteredOrWasCastFrom(Zone.GRAVEYARD)
 
     /**
-     * If this permanent was cast from your hand.
-     * Used for Phage the Untouchable.
+     * "If this spell was cast from your hand" (Approach of the Second Sun): whoever cast it, the card
+     * came from the hand of the player who controls it now. "If **you** cast it from your hand" is
+     * `YouCastIt(Zone.HAND)`.
      */
     val WasCastFromHand: ConditionInterface =
-        WasCastFromHandCondition
+        WasCastCondition(zone = Zone.HAND, zoneOwner = Player.You)
 
-    /**
-     * If this spell was cast from the specified zone.
-     * Used for flashback spells and other zone-dependent effects.
-     */
+    /** "If it was cast from your graveyard" (Rocket-Powered Goblin Glider). */
+    val WasCastFromYourGraveyard: ConditionInterface =
+        WasCastCondition(zone = Zone.GRAVEYARD, zoneOwner = Player.You)
+
+    /** "If this spell was cast from a [zone]", whoever cast it and whoever's zone it was. */
     fun WasCastFromZone(zone: Zone): ConditionInterface =
-        WasCastFromZoneCondition(zone)
+        WasCastCondition(zone = zone)
 
     /**
      * If the ability's source is *currently* in one of [zones] — a live lookup, unlike
@@ -1110,12 +1133,15 @@ object Conditions {
     fun SourceInZone(vararg zones: Zone): ConditionInterface =
         SourceInZoneCondition(zones.toSet())
 
+    /** Death Spark and Krovikan Horror check adjacency both on triggering and on resolution. */
+    fun SourceInGraveyardWithAbove(filter: GameObjectFilter): ConditionInterface =
+        SourceInZoneCondition(setOf(Zone.GRAVEYARD), directlyAbove = filter)
+
     /**
-     * If this spell was cast from a graveyard.
-     * Used for flashback bonus effects.
+     * "If this spell was cast from a graveyard" — flashback bonus effects (Increasing Devotion).
      */
     val WasCastFromGraveyard: ConditionInterface =
-        WasCastFromZoneCondition(Zone.GRAVEYARD)
+        WasCastCondition(zone = Zone.GRAVEYARD)
 
     /**
      * "If tribute wasn't paid" (CR 702.104b) — the intervening-if of a Tribute creature's enters
@@ -1226,6 +1252,19 @@ object Conditions {
      */
     val SurgeCostWasPaid: ConditionInterface =
         CastChoiceMadeCondition(com.wingedsheep.sdk.scripting.ChoiceSlot.SURGE_CAST)
+
+    /**
+     * "If its prowl cost was paid" / "If this spell's prowl cost was paid" (CR 702.76, Morningtide)
+     * — the spell was cast for its [Prowl][com.wingedsheep.sdk.scripting.KeywordAbility.Prowl] cost
+     * rather than its mana cost. False for any other cast of the same card.
+     *
+     * A facade over the durable choice-slot read ([com.wingedsheep.sdk.scripting.ChoiceSlot.PROWL_CAST]),
+     * stamped by the engine as the spell is cast: read from the spell while it resolves (Morsel
+     * Theft's draw) and from the permanent a permanent spell becomes (Latchkey Faerie's enters
+     * trigger).
+     */
+    val ProwlCostWasPaid: ConditionInterface =
+        CastChoiceMadeCondition(com.wingedsheep.sdk.scripting.ChoiceSlot.PROWL_CAST)
 
     /**
      * "If you do" after "You may cast this card from your graveyard by paying {W}{U}{B}{R}{G} rather
@@ -1401,6 +1440,10 @@ object Conditions {
      */
     fun CastChoiceMade(slot: com.wingedsheep.sdk.scripting.ChoiceSlot): ConditionInterface =
         CastChoiceMadeCondition(slot)
+
+    /** Test a spell's announced cost at resolution without restricting which spells may be targeted. */
+    fun CastChoiceMade(slot: com.wingedsheep.sdk.scripting.ChoiceSlot, spell: EffectTarget.SingleEntity): ConditionInterface =
+        CastChoiceMadeCondition(slot, spell)
 
     /**
      * If the value locked in for [slot] equals [value] (text compare; color uses the enum name).
@@ -1604,8 +1647,12 @@ object Conditions {
      * [Player.You] to ask it of each iterated player — Angel of Destiny's "each player this
      * creature attacked this turn loses the game".
      */
-    fun SourceAttackedPlayerThisTurn(player: Player = Player.You): ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.SourceAttackedPlayerThisTurn(player)
+    fun SourceAttackedPlayer(player: Player = Player.You): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.SourceAttackedPlayer(player)
+
+    /** Whether this permanent attacked [player] during [attacker]'s previous combat. */
+    fun SourceAttackedDuringLastCombat(player: Player, attacker: Player = Player.You): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.SourceAttackedPlayer(player, lastCombatOf = attacker)
 
     /**
      * If any of the creatures this "whenever [player] attack(s) with …" trigger counted were
@@ -1751,11 +1798,29 @@ object Conditions {
         )
 
     /**
-     * If a permanent with the given subtype was sacrificed as part of the cost.
-     * Used for cards like Thallid Omnivore: "If a Saproling was sacrificed this way, you gain 2 life."
+     * If the permanent sacrificed to pay this spell's or ability's cost — or by an earlier instruction
+     * of the same resolution ("sacrifice a land. If you sacrifice an Island this way, …") — matched
+     * [filter] as it was sacrificed: "if the sacrificed creature was red".
+     *
+     * The filter is checked against last-known information (CR 608.2h), so a color or type the
+     * permanent had only through an effect counts, and a sacrificed token is read like a card.
+     * Resolution-only; false when nothing was sacrificed at [index]. The `CardLinter` rejects a
+     * filter predicate that information can't answer.
+     *
+     * Permanents sacrificed to cast the spell come first, a casualty creature included. For the one a
+     * spell's own instruction sacrifices, use [PipelineBuilder.sacrificing] instead of an index.
+     *
+     * @param index Which sacrificed permanent to test (defaults to the first/only one).
      */
-    fun SacrificedHadSubtype(subtype: String): ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.SacrificedPermanentHadSubtype(subtype)
+    fun SacrificedPermanentMatches(
+        filter: com.wingedsheep.sdk.scripting.GameObjectFilter,
+        index: Int = 0
+    ): ConditionInterface =
+        EntityMatches(EffectTarget.SacrificedAsCost(index), filter)
+
+    /** [SacrificedPermanentMatches] for a subtype: "if the sacrificed creature was a Human", "if a Saproling was sacrificed this way". */
+    fun SacrificedHadSubtype(subtype: String, fixedWord: Boolean = false): ConditionInterface =
+        SacrificedPermanentMatches(com.wingedsheep.sdk.scripting.GameObjectFilter.Any.withSubtype(subtype, fixedWord))
 
     /**
      * A permanent exiled to pay this spell or ability's cost had [subtype] — the exile counterpart
@@ -1771,19 +1836,13 @@ object Conditions {
     fun ThisAbilityActivatedThisTurnAtLeast(count: Int): ConditionInterface =
         com.wingedsheep.sdk.scripting.conditions.ThisAbilityActivatedThisTurnAtLeast(count)
 
-    /**
-     * If at least one permanent sacrificed as part of the cost was legendary at the
-     * moment of sacrifice. Used by LTR cards like Nasty End and Gríma Wormtongue.
-     */
+    /** [SacrificedPermanentMatches]: "if the sacrificed creature was legendary" (Nasty End, Gríma Wormtongue). */
     val SacrificedWasLegendary: ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.SacrificedPermanentWasLegendary
+        SacrificedPermanentMatches(com.wingedsheep.sdk.scripting.GameObjectFilter.Any.legendary())
 
-    /**
-     * If at least one permanent sacrificed as part of the cost was suspected (CR 701.60a) at the
-     * moment of sacrifice. Used by MKM's Agency Coroner.
-     */
+    /** [SacrificedPermanentMatches]: "if the sacrificed creature was suspected" (CR 701.60a; Agency Coroner). */
     val SacrificedWasSuspected: ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.SacrificedPermanentWasSuspected
+        SacrificedPermanentMatches(com.wingedsheep.sdk.scripting.GameObjectFilter.Any.suspected())
 
     /**
      * If at least one permanent sacrificed "this way" was controlled by the source's
@@ -1885,12 +1944,21 @@ object Conditions {
      * Whether [attacker] attacked [defender] this turn (CR 508.6) — declared one or more
      * attackers whose defending player was [defender]. Defaults [defender] to [Player.You].
      * Negate with [Not] for "didn't attack you that turn" (Faramir, Prince of Ithilien).
+     * [orTheirPlaneswalker] adds attacks on planeswalkers [defender] controlled.
      */
-    fun PlayerAttackedPlayerThisTurn(
+    fun PlayerAttackedPlayer(
         attacker: Player,
-        defender: Player = Player.You
+        defender: Player = Player.You,
+        attackerFilter: GameObjectFilter? = null,
+        orTheirPlaneswalker: Boolean = false
     ): ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.PlayerAttackedPlayerThisTurn(attacker, defender)
+        com.wingedsheep.sdk.scripting.conditions.PlayerAttackedPlayer(
+            attacker, defender, attackerFilter = attackerFilter, orTheirPlaneswalker = orTheirPlaneswalker
+        )
+
+    /** During the attacker's most recent completed turn, including any extra combats. */
+    fun PlayerAttackedDuringLastTurn(attacker: Player, defender: Player = Player.You): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.PlayerAttackedPlayer(attacker, defender, lastOwnTurn = true)
 
     /**
      * As long as you've cast [atLeast] or more spells matching [filter] this turn.
@@ -1923,6 +1991,10 @@ object Conditions {
      */
     fun YouActivatedExhaustAbilitiesThisTurn(atLeast: Int = 1): ConditionInterface =
         com.wingedsheep.sdk.scripting.conditions.PlayerActivatedExhaustAbilitiesThisTurn(Player.You, atLeast)
+
+    /** "If you activated an ability of a card in your graveyard this turn." */
+    val YouActivatedGraveyardAbilityThisTurn: ConditionInterface =
+        trackerAtLeast(com.wingedsheep.sdk.scripting.values.TurnTracker.GRAVEYARD_ABILITIES_ACTIVATED)
 
     /**
      * "If you've activated a loyalty ability this turn" (CR 606) — Kiora of Salt and Sand. Turn
@@ -2333,7 +2405,17 @@ object Conditions {
         damageType: com.wingedsheep.sdk.scripting.events.DamageType =
             com.wingedsheep.sdk.scripting.events.DamageType.Any
     ): ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.SourceDealtDamageToPlayerThisTurn(Player.Candidate, damageType)
+        com.wingedsheep.sdk.scripting.conditions.SourceDealtDamageToPlayer(Player.Candidate, damageType)
+
+    /** "If [player] was dealt combat damage by a creature named [name] this game." */
+    fun CombatDamageByCreatureNamedThisGame(name: String, player: Player = Player.You): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.SourceDealtDamageToPlayer(
+            player, com.wingedsheep.sdk.scripting.events.DamageType.Combat, thisTurnOnly = false, creatureName = name
+        )
+
+    /** Any damage dealt by this object, even in an earlier turn. */
+    fun candidateWasDealtDamageBySource(): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.SourceDealtDamageToPlayer(Player.Candidate, thisTurnOnly = false)
 
     /**
      * Candidate restriction: the player being considered has the most life or is tied for the
@@ -2343,6 +2425,10 @@ object Conditions {
      */
     fun candidateHasMostLife(): ConditionInterface =
         PlayerHasMostLife(Player.Candidate)
+
+    /** Candidate restriction: the player being considered is an opponent of [player]. */
+    fun candidateIsOpponentOf(player: Player): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.PlayerIs(Player.Candidate, player, opponentOf = true)
 
     /**
      * Candidate restriction: the player being considered is [player]. Wrapped in [Not] it backs
@@ -2529,14 +2615,16 @@ object Conditions {
      *
      * Kami of Transience (NEO): "if an enchantment was put into your graveyard from the battlefield
      * this turn". Miles O'Brien, Transporter Ops (TRK): "if a permanent was returned to your hand from
-     * the battlefield this turn".
+     * the battlefield this turn". [byController] counts what the player controlled instead: "if a land
+     * you controlled was put into a graveyard from the battlefield this turn" (The Lady of Otaria).
      */
     fun PermanentPutIntoZoneFromBattlefieldThisTurn(
         toZone: Zone,
         cardType: CardType? = null,
-        player: Player = Player.You
+        player: Player = Player.You,
+        byController: Boolean = false
     ): ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.PermanentPutIntoZoneFromBattlefieldThisTurn(toZone, cardType, player)
+        com.wingedsheep.sdk.scripting.conditions.PermanentPutIntoZoneFromBattlefieldThisTurn(toZone, cardType, player, byController)
 
     /**
      * "If you've scried or surveilled this turn" — Surveillance Phantasm, Desperate Futurescribe,
@@ -2827,6 +2915,9 @@ object Conditions {
     val YouAreTheMonarch: ConditionInterface =
         PlayerHasDesignation(Player.You, PlayerDesignation.MONARCH)
 
+    val YouWereMonarchAsTurnBegan: ConditionInterface =
+        PlayerHasDesignation(Player.You, PlayerDesignation.MONARCH, atTurnStart = true)
+
     /**
      * If an opponent is the monarch (CR 725) — any opponent, not just the first (Queen Marchesa's
      * upkeep Assassin). False while the game has no monarch.
@@ -2908,21 +2999,28 @@ object Conditions {
         com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWasHistoric
 
     /**
-     * If you cast the triggering entity (the entering permanent), as opposed to it being put
-     * onto the battlefield by another effect. Sibling of [WasCast] for triggers whose source is
-     * a separate permanent (e.g. "whenever a creature you control enters, if you cast it" on
-     * The Sibsig Ceremony).
+     * If the triggering entity (the entering permanent) was cast, by anyone, as opposed to being put
+     * onto the battlefield by another effect. Negate it for "if it wasn't cast" (Preston, the
+     * Vanisher). "If **you** cast it" is [YouCastTriggeringEntity].
      */
     val TriggeringEntityWasCast: ConditionInterface =
         com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWasCast()
 
+    /** "If it emerged" checks the entering permanent's actual cast, including a granted emerge. */
+    val TriggeringEntityEmerged: ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWasCast(castUsing = Keyword.EMERGE)
+
     /**
-     * If you cast the triggering entity from [zone] — `TriggeringEntityWasCastFrom(Zone.HAND)` is
-     * "if you cast it from your hand". Negate it for "if you didn't cast it from your hand"
-     * (Chainer, Nightmare Adept), which also holds when the permanent wasn't cast at all.
+     * "If you cast it" about the triggering entity (The Sibsig Ceremony), or "if you cast it from
+     * your [zone]" when one is given — `YouCastTriggeringEntity(Zone.HAND)` is "if you cast it from
+     * your hand" (Wild Pair). Negate it for "if you didn't cast it from your hand" (Chainer,
+     * Nightmare Adept), which also holds when the permanent wasn't cast at all. Sibling of [YouCastIt]
+     * for triggers whose source is a separate permanent.
      */
-    fun TriggeringEntityWasCastFrom(zone: Zone): ConditionInterface =
-        com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWasCast(zone = zone)
+    fun YouCastTriggeringEntity(zone: Zone? = null): ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWasCast(
+            zone = zone, caster = Player.You, zoneOwner = yoursIfOwned(zone)
+        )
 
     /**
      * Intervening-if: "if no mana was spent to cast it" about the triggering spell (Boromir, Warden
@@ -3023,6 +3121,14 @@ object Conditions {
      */
     val TriggeringEntityWasNotPutByThisSource: ConditionInterface =
         com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWasNotPutByThisSource
+
+    /** Whether this source exploited the creature whose death or departure triggered this ability. */
+    val TriggeringEntityWasExploitedBySource: ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.TriggeringEntityWasExploitedBySource
+
+    /** If the triggering card was played using a permission this ability's source granted. */
+    val TriggeringCardPlayedWithSourcePermission: ConditionInterface =
+        com.wingedsheep.sdk.scripting.conditions.TriggeringCardPlayedWithSourcePermission
 
     /**
      * If the triggering spell or ability has exactly one target.

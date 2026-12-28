@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.effects.permanent.attachments
 
+import com.wingedsheep.engine.state.components.identity.withTextChangesOf
 import com.wingedsheep.engine.core.GameEvent
 import com.wingedsheep.engine.core.PermanentAttachedEvent
 import com.wingedsheep.engine.handlers.EffectContext
@@ -16,15 +17,16 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
 import com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
-import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
+import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.Keyword
+import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.Duration
 import com.wingedsheep.sdk.scripting.EquipmentAttachRestriction
 
 /**
- * The one "attach an Aura or Equipment that is already on the battlefield to a permanent" operation
+ * The one "attach an Aura or Equipment that is already on the battlefield to another host" operation
  * (CR 701.3a), shared by every effect that moves an attachment between hosts.
  */
 object AttachmentMover {
@@ -38,8 +40,9 @@ object AttachmentMover {
      * creature without reconfigure (CR 301.5c), not a creature with protection from one of its
      * colors (CR 702.16d), and not one its own [EquipmentAttachRestriction] rules out. A Fortification
      * can only fortify a land, and not while it is itself a creature (CR 301.6). Anything else
-     * can't be attached at all (CR 701.3b). Reads the projected state so layer-4 type and control
-     * changes are seen.
+     * can't be attached at all (CR 701.3b). A host off the battlefield is a card, which
+     * only an Aura whose enchant ability names cards in that zone can enchant (CR 702.5a;
+     * Spellweaver Volute). Reads the projected state so layer-4 type and control changes are seen.
      */
     fun canAttach(
         state: GameState,
@@ -50,21 +53,24 @@ object AttachmentMover {
     ): Boolean {
         if (attachmentId == hostId) return false
         val battlefield = state.getBattlefield()
-        if (attachmentId !in battlefield || hostId !in battlefield) return false
+        if (attachmentId !in battlefield) return false
+        // EnchantRestriction checks player protection and enchant player/opponent separately.
+        val hostZone = if (hostId in state.activePlayers) Zone.BATTLEFIELD
+            else EnchantRestriction.zoneOf(state, hostId) ?: return false
         val card = state.getEntity(attachmentId)?.get<CardComponent>() ?: return false
         val projected = state.projectedState
         if (projected.isBattle(attachmentId)) return false
+        if (hostZone != Zone.BATTLEFIELD && !projected.hasSubtype(attachmentId, "Aura")) return false
         return when {
             projected.hasSubtype(attachmentId, "Aura") -> {
                 if (projected.isCreature(attachmentId)) return false
                 val controllerId = projected.getController(attachmentId) ?: return false
                 EnchantRestriction.couldAttach(
-                    state, projected, predicateEvaluator, cardRegistry, attachmentId, card, hostId, controllerId
+                    state, projected, predicateEvaluator, cardRegistry, attachmentId, card, hostId, controllerId, hostZone
                 )
             }
             projected.hasSubtype(attachmentId, "Equipment") ->
                 projected.isCreature(hostId) &&
-                    !(projected.isCreature(attachmentId) && !projected.hasKeyword(attachmentId, Keyword.RECONFIGURE)) &&
                     !EnchantRestriction.hostProtectedFromAttachment(
                         state, projected, attachmentId, card, hostId
                     ) &&
@@ -121,9 +127,9 @@ object AttachmentMover {
     }
 
     /**
-     * Whether the Equipment [equipmentId]'s own "can be attached only to …" restrictions
-     * ([EquipmentAttachRestriction]) admit [hostId]. True when it has none — including when it is
-     * face down or has lost all abilities, since the restriction is a static ability of the Equipment.
+     * Whether the host allows Equipment and [equipmentId]'s "can be attached only to …" restrictions
+     * ([EquipmentAttachRestriction]) admit [hostId]. A face-down Equipment or one that has lost all
+     * abilities has no restrictions of its own, but the host may still forbid it.
      * The host is matched on the projected state with the Equipment as predicate source and its
      * controller as "you" — or [controllerId], for an Equipment card that isn't on the battlefield
      * yet ([couldAttachCard]). Shared by [canAttach], [couldAttachCard], the equip ability's
@@ -137,12 +143,16 @@ object AttachmentMover {
         hostId: EntityId,
         controllerId: EntityId? = null
     ): Boolean {
+        val projected = state.projectedState
+        if (equipmentId == hostId) return false
+        if (projected.isCreature(equipmentId) && !projected.hasKeyword(equipmentId, Keyword.RECONFIGURE)) return false
+        if (projected.hasKeyword(hostId, AbilityFlag.CANT_BE_EQUIPPED)) return false
         val container = state.getEntity(equipmentId) ?: return true
         if (container.has<FaceDownComponent>()) return true
-        val projected = state.projectedState
         if (projected.hasLostAllAbilities(equipmentId)) return true
         val card = container.get<CardComponent>() ?: return true
         val restrictions = cardRegistry.getCard(card.cardDefinitionId)?.staticAbilities
+            ?.withTextChangesOf(state, equipmentId)
             ?.filterIsInstance<EquipmentAttachRestriction>()
             .orEmpty()
         if (restrictions.isEmpty()) return true
@@ -195,12 +205,29 @@ object AttachmentMover {
             newState = stopBeingACreatureWhileAttached(newState, attachmentId, hostId, fallbackControllerId)
         }
 
+        // An as-attached choice belongs to the move, before state-based checks and
+        // trigger processing. Reaffirming the current host already returned above.
+        val riders = state.activeReplacementSource(attachmentId)?.replacementEffects.orEmpty()
+            .filterIsInstance<com.wingedsheep.sdk.scripting.OnEnterRun>()
+            .filter { it.appliesTo is com.wingedsheep.sdk.scripting.EventPattern.BecomesAttachedEvent }
+            .map {
+                com.wingedsheep.engine.replacement.PendingReplacementRider(
+                    effect = it.effect,
+                    hostId = attachmentId,
+                    controllerId = state.projectedState.getController(attachmentId) ?: fallbackControllerId,
+                    subjectId = hostId,
+                    asAttachedSource = newState.objectRef(attachmentId),
+                )
+            }
+        if (riders.isNotEmpty()) {
+            newState = newState.copy(pendingReplacementRiders = newState.pendingReplacementRiders + riders)
+        }
         val container = newState.getEntity(attachmentId)
         events += PermanentAttachedEvent(
             attachmentId = attachmentId,
             attachmentName = container?.get<CardComponent>()?.name ?: "",
             attachedToId = hostId,
-            controllerId = container?.get<ControllerComponent>()?.playerId ?: fallbackControllerId,
+            controllerId = newState.controllerOf(attachmentId) ?: fallbackControllerId,
         )
         return newState to events
     }

@@ -391,7 +391,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "nonland permanent",
+                                "group": {
+                                    "baseFilter": "nonland permanent"
+                                },
                                 "player": "You"
                             },
                             "storeAs": "gathered0"
@@ -1266,9 +1268,8 @@
             {
                 "type": "EntersWithDynamicCounters",
                 "count": {
-                    "type": "Count",
+                    "type": "AggregateBattlefield",
                     "player": "You",
-                    "zone": "Battlefield",
                     "filter": {
                         "cardPredicates": [
                             "IsCreature"
@@ -2881,16 +2882,18 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature"
-                                    ],
-                                    "statePredicates": [
-                                        {
-                                            "type": "StateNot",
-                                            "predicate": "IsSource"
-                                        }
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature"
+                                        ],
+                                        "statePredicates": [
+                                            {
+                                                "type": "StateNot",
+                                                "predicate": "IsSource"
+                                            }
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "destroyAll_gathered"
@@ -2909,7 +2912,12 @@
                 "interveningIf": {
                     "type": "All",
                     "conditions": [
-                        "WasCastFromHand",
+                        {
+                            "type": "WasCast",
+                            "zone": "Hand",
+                            "caster": "You",
+                            "zoneOwner": "You"
+                        },
                         {
                             "type": "Compare",
                             "left": {
@@ -3537,7 +3545,7 @@
     "script": {
         "staticAbilities": [
             {
-                "type": "CanBlockAsThoughHadReach",
+                "type": "CanBlockAsThough",
                 "attackers": {
                     "cardPredicates": [
                         "IsCreature",
@@ -3546,6 +3554,10 @@
                             "subtype": "Dragon"
                         }
                     ]
+                },
+                "assumption": {
+                    "type": "BlockerHas",
+                    "keyword": "REACH"
                 }
             }
         ]
@@ -4726,7 +4738,15 @@
                         {
                             "type": "TargetObject",
                             "filter": {
-                                "baseFilter": "creature ctrl:opponent"
+                                "baseFilter": {
+                                    "cardPredicates": [
+                                        "IsCreature"
+                                    ],
+                                    "controllerPredicate": {
+                                        "type": "ControllerNot",
+                                        "predicate": "ControlledByYou"
+                                    }
+                                }
                             },
                             "id": "t4"
                         }
@@ -5406,7 +5426,15 @@
                 "targetRequirement": {
                     "type": "TargetObject",
                     "filter": {
-                        "baseFilter": "creature ctrl:opponent"
+                        "baseFilter": {
+                            "cardPredicates": [
+                                "IsCreature"
+                            ],
+                            "controllerPredicate": {
+                                "type": "ControllerNot",
+                                "predicate": "ControlledByYou"
+                            }
+                        }
                     },
                     "id": "t0"
                 }
@@ -7106,10 +7134,12 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "statePredicates": [
-                                        "IsTriggeringEntity"
-                                    ]
+                                "group": {
+                                    "baseFilter": {
+                                        "statePredicates": [
+                                            "IsTriggeringEntity"
+                                        ]
+                                    }
                                 }
                             },
                             "storeAs": "gathered0"
@@ -10099,21 +10129,23 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": {
-                                            "cardPredicates": [
-                                                "IsCreature",
-                                                {
-                                                    "type": "CompareNumericProperty",
-                                                    "property": "TOUGHNESS",
-                                                    "operator": "LT",
-                                                    "amount": {
-                                                        "type": "EntityProperty",
-                                                        "entity": "SacrificedAsCost",
-                                                        "numericProperty": "Toughness"
+                                        "group": {
+                                            "baseFilter": {
+                                                "cardPredicates": [
+                                                    "IsCreature",
+                                                    {
+                                                        "type": "CompareNumericProperty",
+                                                        "property": "TOUGHNESS",
+                                                        "operator": "LT",
+                                                        "amount": {
+                                                            "type": "EntityProperty",
+                                                            "entity": "SacrificedAsCost",
+                                                            "numericProperty": "Toughness"
+                                                        }
                                                     }
-                                                }
-                                            ],
-                                            "controllerPredicate": "ControlledByOpponent"
+                                                ],
+                                                "controllerPredicate": "ControlledByOpponent"
+                                            }
                                         }
                                     },
                                     "storeAs": "returnAllToHand_gathered"
@@ -10826,7 +10858,7 @@
                     "source": {
                         "type": "Dynamic",
                         "amount": {
-                            "type": "Count",
+                            "type": "AggregateZone",
                             "player": "You",
                             "zone": "Graveyard",
                             "filter": {
@@ -12104,7 +12136,7 @@
                     "to": "Graveyard"
                 },
                 "effect": {
-                    "type": "MoveAllLastKnownCounters",
+                    "type": "PutSameCounters",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
@@ -13071,11 +13103,12 @@
                     "to": "Battlefield"
                 },
                 "effect": {
-                    "type": "ExileUntilLeaves",
+                    "type": "MoveUntilSourceLeaves",
                     "target": {
                         "type": "BoundVariable",
                         "name": "t0"
-                    }
+                    },
+                    "destination": "Exile"
                 },
                 "targetRequirement": {
                     "type": "TargetObject",
@@ -13083,32 +13116,6 @@
                         "baseFilter": "creature mv<=3 ctrl:opponent"
                     },
                     "id": "t0"
-                }
-            },
-            {
-                "id": "Silkwrap:2",
-                "trigger": {
-                    "type": "ZoneChangeEvent",
-                    "from": "Battlefield"
-                },
-                "effect": {
-                    "type": "Composite",
-                    "effects": [
-                        {
-                            "type": "GatherCards",
-                            "source": "FromLinkedExile",
-                            "storeAs": "linked_return"
-                        },
-                        {
-                            "type": "MoveCollection",
-                            "from": "linked_return",
-                            "destination": {
-                                "type": "ToZone",
-                                "zone": "Battlefield"
-                            },
-                            "underOwnersControl": true
-                        }
-                    ]
                 }
             }
         ]
@@ -14349,7 +14356,7 @@
                     "collectionName": "bolstered",
                     "counterType": "PLUS_ONE_PLUS_ONE",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateZone",
                         "player": "You",
                         "zone": "Hand"
                     }
@@ -14824,7 +14831,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t1"
             }

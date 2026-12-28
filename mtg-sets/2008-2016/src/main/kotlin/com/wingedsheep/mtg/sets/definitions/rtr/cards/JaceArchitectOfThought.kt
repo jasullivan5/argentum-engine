@@ -77,7 +77,7 @@ val JaceArchitectOfThought = card("Jace, Architect of Thought") {
 
     loyaltyAbility(-8) {
         effect = Effects.Pipeline {
-            val (exiled) = forEachPlayerCollecting(Player.Each) {
+            val exiled = collectFrom(Player.Each) {
                 val nonlands = gather(
                     CardSource.FromZone(Zone.LIBRARY, Player.You, GameObjectFilter.Nonland),
                     search = true,
@@ -93,9 +93,9 @@ val JaceArchitectOfThought = card("Jace, Architect of Thought") {
                 )
                 exile(found)
                 run(Effects.ShuffleLibrary())
-                listOf(found)
+                found
             }
-            run(Effects.CastAnyNumberFromCollectionWithoutPayingCost(exiled))
+            castSpellsForFree(exiled)
         }
         description = "For each player, search that player's library for a nonland card and exile it, " +
             "then that player shuffles. You may cast those cards without paying their mana costs."

@@ -73,23 +73,25 @@ class GainAllActivatedAbilitiesOfExecutor(
         val donorDef = cardRegistry.getCard(donorCard.cardDefinitionId)
         val donorClassLevel = donorEntity.get<ClassLevelComponent>()?.currentLevel
 
-        val gained = com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(donorCard, donorDef, donorClassLevel)
+        val gained = com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(state, donorId, donorCard, donorDef, donorClassLevel)
             .filter { it.activateFromZone == Zone.BATTLEFIELD }
             .map { ability ->
                 GrantedActivatedAbility(
                     entityId = receiverId,
                     ability = ability.copy(
-                        id = AbilityId("gained_${donorId.value}_${ability.id.value}")
+                        id = AbilityId("gained_${donorId.value}_${state.timestamp}_${ability.id.value}")
                     ),
                     duration = effect.duration,
                     sourceId = context.sourceId,
-                    controllerId = context.effectControllerId ?: context.controllerId
+                    controllerId = context.effectControllerId ?: context.controllerId,
+                    timestamp = state.timestamp,
+                    substituteColor = effect.substituteColor,
                 )
             }
         if (gained.isEmpty()) return EffectResult.success(state)
 
         return EffectResult.success(
-            state.copy(grantedActivatedAbilities = state.grantedActivatedAbilities + gained)
+            state.copy(grantedActivatedAbilities = state.grantedActivatedAbilities + gained).tick()
         )
     }
 }

@@ -451,7 +451,11 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     section: 'modes',
     title: 'Jump In',
     summary: 'Choose two themed 20-card Jumpstart packs and play their combined deck. Lands are included, so there is nothing to build.',
-    body: [{ kind: 'p', text: 'Choose which Jumpstart packs to play under Packs from: Foundations Jumpstart (the default), Jumpstart 2022 or the original Jumpstart. The lobby can switch between them until you start. Each pick offers three different themes, with a published pack variant behind each. Explore any pack card by card before choosing. On your second pick your first pack stays on screen, and hovering an offer shows the colors and curve of the deck the two would make — you can still swap your first pack until you choose the second. After two picks, your exact 40-card deck is submitted automatically. Play a bracket with friends or AI opponents, or sit everyone down at one Free-for-All table; only complete, implemented packs without banned cards are offered.' }],
+    body: [
+      { kind: 'p', text: 'Under Packs from, choose Foundations Jumpstart (the default), Jumpstart 2022 or the original Jumpstart. The lobby can switch between them until you start.' },
+      { kind: 'p', text: 'Choose one theme from each of two groups. Open “Explore this pack” to inspect its cards. On a touch screen, tap a card to enlarge it. The deck summary shows the combined colors and mana curve. Change either choice until you tap Play to submit both packs together.' },
+      { kind: 'p', text: 'Play a bracket with friends or AI opponents, or sit everyone down at one Free-for-All table. Only complete, implemented packs without banned cards are offered.' },
+    ],
     related: ['roster-solo', 'roster-friend', 'event-round-robin', 'table-free-for-all'],
   },
   {
@@ -558,7 +562,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       { kind: 'p', text: 'That is also why the commander legalities aren’t offered at a Two-Headed Giant table: not a separate rule, just the one above arriving by a different route.' },
       { kind: 'p', text: 'A deck with two partner commanders starts with both in the command zone. Each is taxed separately for its own casts, and commander damage is tracked per commander: 21 from one of them knocks a player out, damage from the two never adds up.' },
     ],
-    related: ['rules-standard', 'axes', 'axis-limits', 'cards-bring-a-deck', 'commander-decks'],
+    related: ['rules-standard', 'axes', 'axis-limits', 'cards-bring-a-deck', 'commander-decks', 'variant-decks'],
   },
   {
     id: 'table-1v1',
@@ -637,6 +641,30 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       { kind: 'p', text: 'Cards that only work with ante — Contract from Below, Darkpact, Demonic Attorney, Jeweled Bird and Bronze Tablet — are legal only in a game played for ante. A deck holding one is refused in any other lobby. When one of them targets a card in the ante (Darkpact), you pick it from a browser of every player’s ante.' },
     ],
     related: ['ranked', 'profile', 'tournament-flow', 'lobby-screen', 'game-over'],
+  },
+  {
+    id: 'variant-decks',
+    section: 'modes',
+    title: 'Planechase and Archenemy',
+    summary:
+      'Add a deck of planes or schemes to a casual 1v1 Commander quick game. The host picks it with the Variant deck row in the lobby’s Rules settings.',
+    body: [
+      { kind: 'p', text: 'The row is there whenever an unranked quick game uses Commander rules, against another player or the AI. Changing it un-readies everyone, so nobody starts a game they haven’t agreed to. Nobody brings these cards: the app shuffles the whole product for you, and Rematch keeps your choice.' },
+      { kind: 'h', text: 'Planechase: March of the Machine or Doctor Who' },
+      { kind: 'ul', items: [
+        'Both players share one planar deck. The current plane sits beside the active player’s commander and moves to the other side each turn.',
+        'Roll the planar die from the actions offered in your main phase while the stack is empty. The first roll each turn is free, the next costs {1}, then {2}, and so on.',
+        'One face planeswalks you to the next plane, one makes chaos ensue, and four are blank. The game log shows every roll.',
+      ] },
+      { kind: 'h', text: 'Archenemy: Duskmourn' },
+      { kind: 'ul', items: [
+        'The host is the archenemy and takes the first turn. Both players start at 60 life.',
+        'A scheme is set in motion at the start of each of the host’s first main phases. It appears beside their commander.',
+        'Most schemes leave once they have resolved. An ongoing scheme stays until something abandons it.',
+      ] },
+      { kind: 'p', text: 'Planes, phenomena and schemes can’t go into an ordinary deck or sideboard, and they never appear in draft or sealed pools.' },
+    ],
+    related: ['rules-commander', 'lobby-screen', 'game-log'],
   },
   {
     id: 'ranked',
@@ -875,9 +903,9 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       ] },
       { kind: 'p', text: 'In a lobby, + Add AI adds a seat and the host removes one with ×. Each AI seat has its own deck chooser: Auto (the server rolls a deck, or the AI builds from its pool), From sets, or Pick a deck — any saved, example or pasted deck. Commander needs a picked Commander deck, so the AI’s commander can start in the command zone.' },
       { kind: 'p', text: 'Want a different timer, pack count or deck size, or AI seats with chosen decks? Under the launch panel’s Play button, “Open a lobby to change them” opens the same game as a lobby instead of starting it. Change what you like, then press Start.' },
-      { kind: 'p', text: 'On Auto, the AI matches the deck you bring. Play a starter deck or your own list and the AI plays from the same set or sets: another starter deck from them when there is one — Boros Mice meets one of the other Bloomburrow tribes — otherwise a deck built from those sets, 60 cards against a 60-card deck and a sealed pool against a 40-card one. Bring a constructed deck drawn from many sets — a Standard deck, say — and the AI builds a fresh deck for the format yours was built for, so a Standard deck meets a different Standard deck each game. That is the format your saved deck or starter deck names (a Highlander deck meets a Highlander deck); a pasted list is matched to the narrowest of Standard, Pioneer, Modern, Legacy and Vintage it is legal in. The AI seat’s row in the lobby names the sets or the format it will use. Choose From sets or Pick a deck to decide yourself.' },
+      { kind: 'p', text: 'On Auto, the AI matches the deck you bring. Play a starter deck or your own list and the AI plays from the same set or sets: another starter deck from them when there is one — Boros Mice meets one of the other Bloomburrow tribes — otherwise a deck built from those sets, 60 cards against a 60-card deck and a sealed pool against a 40-card one. Bring a constructed deck drawn from many sets — a Standard deck, say — and the AI builds a fresh deck for the format yours was built for, so a Standard deck meets a different Standard deck each new game (Play Again keeps the one it just played). That is the format your saved deck or starter deck names (a Highlander deck meets a Highlander deck); a pasted list is matched to the narrowest of Standard, Pioneer, Modern, Legacy and Vintage it is legal in. The AI seat’s row in the lobby names the sets or the format it will use. Choose From sets or Pick a deck to decide yourself.' },
       { kind: 'p', text: 'There is a single AI strength; it is not adjustable. In a draft or sealed event the AI drafts and builds its own deck from what it is dealt.' },
-      { kind: 'tip', text: 'Against the AI, the game-over screen offers Play Again, which rebuilds the same game in one click.' },
+      { kind: 'tip', text: 'Against the AI, the game-over screen offers Play Again: the same game in one click, with the same two decks — a random pool or a deck the AI rolled is dealt again, not re-rolled.' },
     ],
     related: ['axis-limits', 'cards-draft', 'event-round-robin', 'learn-to-play'],
   },
@@ -931,16 +959,18 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     section: 'limited',
     title: 'The draft screen',
     summary:
-      'Each pick shows the pack in front of you, the pick timer, the pass direction and your pool so far. Click a card, then press “Pick <card>”. When the timer runs out a card is picked for you.',
+      'Each pick shows the pack in front of you, the pick timer, the pass direction and your pool so far. Click a card, then press “Pick <card>”. Confirm before the timer runs out. At zero the server takes the first cards in the pack for you.',
     body: [
       { kind: 'ul', items: [
         'The header shows the pack and pick number, an arrow for which way packs pass, the timer, and how many cards you have.',
         'The timer turns red in its last ten seconds; ∞ means the lobby has no time limit.',
-        'With two cards per pick, choose both and press “Select 2 cards”.',
+        'With two cards per pick, choose both and press the Pick button showing their names.',
         'The Card Pool sidebar counts creatures and spells, shows your colours and your top creature types. On a phone the pack and the pool are two tabs.',
         'Between packs you see “Waiting for next pack…” while slower drafters finish.',
       ] },
-      { kind: 'p', text: 'Hover any card for the full-size preview. The host can stop the draft; anyone else can Leave.' },
+      { kind: 'p', text: 'In a Conspiracy booster draft, actions above the pack let you use face-up cards before picking. Follow any prompts after picking, including choices for your neighbours. Expand Draft table to review reveals, face-up cards and your private peeks.' },
+      { kind: 'p', text: 'When another player has to answer a draft ability, a banner names them. Your pack stays on screen, but nobody can pick until they have chosen.' },
+      { kind: 'p', text: 'Hover to read a card. On a touch screen, hold a pack card or tap its magnifier to inspect it without selecting it. Tap anywhere to close the preview. A quick tap on the card toggles your selection. Tap a pool card to read it. The pick timer keeps running.' },
     ],
     related: ['cards-draft', 'draft-formats', 'draft-assist', 'draft-archetypes'],
   },
@@ -1005,10 +1035,11 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         'Sort by colour, mana value or rarity. Filter by colour (Includes, Exactly or At most), type and Legendary, or type a query in the Scryfall-style search box.',
         'Your Deck shows the spell and land counts, the mana curve, colour pips against your mana sources, and your top creature types.',
         'Basic Lands has + / − per type and a Suggest button that fills the land count from your colours.',
-        'In a Commander pool, the crown on a legendary creature (or a card that says it can be your commander) makes it your commander, and the ♛ Identity toggle restricts the pool to its colour identity. With one commander crowned, crowning a legal partner — another Partner card, a Background for a “Choose a Background” commander, and so on — adds it as a second commander; the identity is then both commanders’ combined.',
+        'In a Commander pool, the crown on a legendary creature, Vehicle or Spacecraft (or a card that says it can be your commander) makes it your commander, and the ♛ Identity toggle restricts the pool to its colour identity. With one commander crowned, crowning a legal partner — another Partner card, a Background for a “Choose a Background” commander, and so on — adds it as a second commander; the identity is then both commanders’ combined.',
       ] },
       { kind: 'p', text: 'You can play every copy of a card you opened or drafted — five Shocks in your pool means up to five Shocks in your deck. The host can turn on Copy limit → Max 4 under Rules in the lobby to cap every card except basic lands at 4 copies, as in constructed. Cube Pool Play always caps at 4.' },
       { kind: 'p', text: 'Submit Deck stays disabled until the deck is big enough, and says how many cards it still needs. After submitting you can still press Edit Deck until the first round begins. Export gives an MTG Arena-format list to copy or download.' },
+      { kind: 'p', text: 'Conspiracies you drafted don’t go in the deck. Open Conspiracies at the top to tick the ones that start in your command zone, and to enter the secret card names a hidden agenda asks for; some of them lower the 40-card minimum. The same menu lets a card such as Arcane Savant exile a card from your sideboard before the game. If exiles are all you have to choose, the button reads Pregame exile.' },
       { kind: 'p', text: 'The cards you leave out become your sideboard — the “outside the game” cards that wish-style effects can fetch. It also holds ten of each basic land (Plains, Island, Swamp, Mountain, Forest), as Limited rules let you add basics to your sideboard, so Living Wish or The Holodeck can fetch one. There is no sideboarding between games: the deck you submit plays every round.' },
       { kind: 'p', text: 'Save Deck on the standings screen keeps the deck in My Decks, with the exact printings you opened or drafted.' },
     ],
@@ -1044,6 +1075,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       { kind: 'p', text: 'The host picks Match: Best of 1 or Best of 3 in the lobby’s event settings. A best-of-three ends as soon as someone has two game wins; a drawn game doesn’t count toward them, and if three games pass without a second win, more game wins takes the match (equal is a draw).' },
       { kind: 'p', text: 'When a game ends and the match isn’t over, the game-over card lets you go straight on with the deck you just played: Ready for game 2, or — if you choose who goes first — Play first or Draw first. Sideboard first opens the sideboarding screen instead.' },
       { kind: 'p', text: 'On the sideboarding screen, your sideboard is everything in your pool you didn’t put in your deck. Click a sideboard card to bring it in, click a card in your deck list to take it out, and use + / − for basic lands. The footer lists what you changed against your registered deck; Reset puts it back.' },
+      { kind: 'p', text: 'After a Conspiracy draft, the Conspiracies button on this screen lets you change which ones you use, their secret names and your pregame exiles for the next game.' },
       { kind: 'p', text: 'If you lost the last game you choose Play first or Draw first. After a drawn game, whoever chose last time chooses again. Press Ready for game 2 — the game starts when both players are ready, and Keep editing takes your Ready back until then, even if you readied from the game-over card.' },
       { kind: 'p', text: 'Sideboard changes last for the rest of that match. Your next match starts from the deck you registered; to change that, use Edit Deck on the standings screen between matches.' },
       { kind: 'p', text: 'Jumpstart and Commander decks stay as registered between games, and brought decks can only swap with the sideboard they were submitted with.' },
@@ -1095,6 +1127,9 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       'Every game opens on your seven-card hand with Keep Hand and Mulligan. Mulligans are London-style: you always draw seven, and after keeping you choose which cards go to the bottom.',
     body: [
       { kind: 'p', text: 'The badge says whether you are on the play or on the draw. After a mulligan the screen tells you how many cards you will bottom; once you keep, click that many cards and press Confirm. View Battlefield hides the screen so you can look at the table first.' },
+      { kind: 'p', text: 'By default, the first mulligan is free with three or more players. In a duel, it costs one card. In casual Commander, the host can choose Free mulligans under Rules. Choose 0 to count every mulligan, enter a number for each player, or choose Unlimited to keep a full hand after any number of redraws.' },
+      { kind: 'p', text: 'With a card like Serum Powder in hand you also get “Exile hand and redraw”: your whole hand is exiled and you draw that many cards, and it doesn’t count as a mulligan. If you have already taken a mulligan, you put cards on the bottom before that choice instead of after keeping, so you redraw only as many cards as you had left.' },
+      { kind: 'p', text: 'The conspiracy Backup Plan deals you more than one opening hand. Switch between them with Hand 1, Hand 2 and so on; Keep Hand keeps the one you are looking at and shuffles the others into your library.' },
       { kind: 'p', text: 'In a bracket the round number and both players’ records are shown above your hand. While your opponent decides, you see “Waiting for your opponent”.' },
     ],
     related: ['game-table', 'pass-button', 'subgames'],
@@ -1122,9 +1157,9 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       { kind: 'ul', items: [
         'The phase bar across the top, with the turn number and whose turn it is.',
         'Day / Night — a ☀ or ☾ badge beside it once a day/night card has started the cycle.',
-        'Command — the command zone, holding your commander; its cost badge already includes commander tax. A dungeon you are venturing through shows there too.',
+        'Command — the command zone, holding your commander; its cost badge already includes commander tax. A dungeon you are venturing through shows there too. After a Conspiracy draft it also holds each player’s conspiracies: a hidden agenda stays face down, with its secret name shown only to you, until you press Reveal under it. Draft notes lists what a player’s cards noted during the draft.',
         'Deck, Graveyard and Exile piles, plus Plotted, Suspended and similar piles when a card uses one.',
-        'Stack (N) — what is waiting to resolve, newest on top. Identical items can be collapsed.',
+        'Stack (N) — what is waiting to resolve, newest on top. Identical items can be collapsed. A spell that glows has an ability you can use while it waits: click it.',
         'An eye badge, top left, counts spectators; hover it for their names.',
       ] },
       { kind: 'p', text: 'Opponent decisions are shown as they happen — “<name> is choosing…”, with the card that asked.' },
@@ -1195,7 +1230,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     section: 'playing',
     title: 'Emotes',
     summary:
-      'The speech-bubble button beside your life total (beside the turn tracker at a multiplayer table) sends the table a quick message — a greeting, a reaction, or a bit of table talk.',
+      'Tap the speech bubble beside Preferences on a phone, or beside your life total or the turn tracker on a larger screen. Send the table a quick message — a greeting, a reaction, or a bit of table talk.',
     body: [
       { kind: 'table', head: ['Group', 'Says'], rows: [
         ['Hello & goodbye', 'Hello! · Good luck, have fun! · Thanks! · Good game!'],
@@ -1222,7 +1257,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         ['End Turn', 'Pass priority for the rest of your turn.'],
       ] },
       { kind: 'p', text: 'Its colour helps too: orange when it resolves the stack, blue on your own turn, amber when you are responding. Above it sit Undo, the Auto/Manual Tap toggle, the priority-mode button and ? Help, which opens this wiki in a drawer without leaving the game.' },
-      { kind: 'p', text: 'During combat the button is replaced by combat controls: Attack All, Skip Attacking or Attack with N while declaring attackers; No Blocks or Confirm Blocks while declaring blockers.' },
+      { kind: 'p', text: 'During combat the button is replaced by combat controls: Attack All, Skip Attacking or Attack with N while declaring attackers; No Blocks or Confirm Blocks while declaring blockers. Skip Attacking and No Blocks ignore clicks for the first half second, so a double-click on the pass button can’t skip your combat.' },
       { kind: 'p', text: 'Space presses the button for you — whatever its label says — so you can pass through an opponent’s turn without reaching for the mouse. It does nothing while the button is greyed out or while you are typing in chat.' },
     ],
     related: ['priority-modes', 'stops', 'targeting-and-combat', 'undo'],
@@ -1231,13 +1266,15 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
   {
     id: 'priority-modes',
     section: 'playing',
-    title: 'Priority modes: Auto, Stops, Full Control',
+    title: 'Priority modes and Next response',
     summary:
-      'Auto passes for you whenever you have nothing worth doing. Stops pauses on opponent spells and abilities, on combat damage, and in a declare attackers step where nothing attacks. Full Control gives you priority at every single step.',
+      'Choose the mode beside Pass. Auto skips windows when you have little to do. Stops also pauses on opposing spells and abilities, combat damage and empty attacks. Full Control gives you every window and lets you order triggers. Fast passes optional responses even when you can act.',
     body: [
-      { kind: 'p', text: 'The button cycles Auto → Stops → Full Control. Auto is right for most games; switch to Full Control when you need a specific window, such as responding in your own upkeep. Full Control also lets you order your own simultaneous triggers. Games start in Auto unless you pick another starting mode in Preferences.' },
-      { kind: 'p', text: 'Auto never passes when you have a decision that matters — it is a convenience, not a rules shortcut.' },
-      { kind: 'p', text: 'In Auto and Stops your own spells and abilities pass straight to your opponent. To respond to one of your own — Overkill on the creature whose Jaws of Defeat trigger is waiting, say — switch that kind on under Hold priority over my own in Preferences, or play that turn in Full Control.' },
+      { kind: 'p', text: 'Games start in Auto unless you change Starting priority mode in Preferences. The in-game button opens a menu for this game only. Switching modes leaves your current prompt open.' },
+      { kind: 'p', text: 'Fast pauses in your main phases when the stack is empty, when you have attacks or blocks to declare, and for decisions. It can pass removal aimed at your creatures or even lethal damage. Mark a step before you pass if you want to respond there. Mark Blockers for a combat trick before damage.' },
+      { kind: 'p', text: 'In Fast, press Next response to pause once when you next get priority over an opposing spell or ability this turn. Armed means the server has accepted it. Press again to cancel. It expires on a turn change or leaving Fast. A prompt already on screen does not spend it.' },
+      { kind: 'p', text: 'Auto never passes when you have a decision that matters — it is a convenience, not a rules shortcut. It skips your own upkeep, for example, but stops there when you can pay for an ability that works only in that step, such as forecast.' },
+      { kind: 'p', text: 'Auto, Stops and Fast normally pass your own spells and abilities to your opponent. To respond to one of your own — Overkill on the creature whose Jaws of Defeat trigger is waiting, say — switch that kind on under Hold priority over my own in Preferences, or play that turn in Full Control.' },
     ],
     related: ['stops', 'yields', 'preferences', 'own-stack-stops', 'trigger-order'],
   },
@@ -1246,8 +1283,9 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     section: 'playing',
     title: 'Stops on the phase bar',
     summary:
-      'Hover a step on the phase bar to reveal two dots: a blue “my turn” stop and an amber “opponent turn” stop. Click one and you will always get priority at that step.',
+      'Select a step or choose Edit step stops from the priority menu. Mark your turn, opposing turns or both. With a mouse, hover a step to use its blue and amber dots.',
     body: [
+      { kind: 'p', text: 'Fast pauses every time you get priority in a marked step, even over a spell or an ability you normally yield to. A stop cannot bring back a window that has passed. Wait for Saving… to clear before relying on a change.' },
       { kind: 'p', text: 'Stops are part of your Preferences: they apply to every game you play, and follow you to other devices once you are signed in. Preferences also lists them all in one table, for both turns.' },
     ],
     related: ['priority-modes', 'phase-bar', 'preferences'],
@@ -1278,7 +1316,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     body: [
       { kind: 'h', text: 'Gameplay' },
       { kind: 'ul', items: [
-        'Starting priority mode — Auto, Stops or Full Control. Every game begins in it; the mode button still switches it for the game you are in.',
+        'Starting priority mode — Auto, Stops, Full Control or Fast. Every game begins in it; the mode button still switches it for the game you are in.',
         'Always stop at — your standing stops, for your turn and your opponents’. The phase-bar dots edit the same list.',
         'Hold priority over my own — triggered abilities, activated abilities, spells: get priority back while one of yours waits on the stack, whenever you can respond to it.',
         'Auto-tap mana, Order my triggers automatically, Choices with only one answer (answer instantly, answer for me after a short pause, or ask me every time), and Follow the action for games with three or more players.',
@@ -1322,6 +1360,8 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       'With Manual Tap — or by choosing “Choose which lands to tap” in a card’s action menu — you pay a cost yourself: click highlighted mana sources until every pip is covered, then press Pay.',
     body: [
       { kind: 'p', text: 'Each pip of the cost shows whether it is paid from your mana pool, covered by a source you selected, or not yet covered. Auto Pay hands the rest to the auto-tapper; Decline backs out. If paying would sacrifice something, a warning says so first.' },
+      { kind: 'p', text: 'When you tap a land that makes several types of mana, an effect such as Mirari’s Wake lets you choose which type to add again. A land with several tap abilities only offers types made by the ability you used. Auto Tap chooses a type that helps pay the cost.' },
+      { kind: 'p', text: 'With Assist, choose X and your targets first. Then pay on your own or ask one other player to help. They decide how much generic mana to contribute and may decline. You pay the rest, including all coloured mana.' },
       { kind: 'p', text: 'When a permanent lets you pay life for a spell discount, the card menu offers a separate cast option showing the life payment. Choose the ordinary cast option to keep your life. Each available source can contribute once.' },
       { kind: 'p', text: 'A Phyrexian pip like {G/P} gets its own Mana | 2 Life switch beside the cost, with the life total it leaves you at. A pip none of your lands can make starts on 2 Life; flip it and the selected lands adjust to cover what is still owed in mana.' },
       { kind: 'p', text: 'Alternative ways to pay — convoke, delve, tapping creatures for generic mana and the like — open their own selector, which shows the remaining cost as you choose.' },
@@ -1338,20 +1378,22 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       { kind: 'ul', items: [
         'Yes / No — choose whether to perform a “may” ability as it resolves. If it targets something, choose the target first; the ability then waits on the stack for responses before asking Yes / No.',
         'Choose mode — pick the required number of modes; escalate and similar costs are shown as you go.',
-        'Choose X — a slider with − and + buttons, capped at the most you can pay.',
+        'Choose X — a slider with − and + buttons, capped at the most you can pay. If a spell needs X cards from one graveyard, the largest eligible graveyard also limits X.',
         'Targets — click a highlighted card or a player’s life total, then Confirm. Optional targets can be declined.',
         'Any number on the battlefield — click the permanents and life totals you want, then Confirm. All picks every option at once and Clear starts over. Proliferate also offers ★ Recommended: your permanents and you unless a counter hurts them (−1/−1, stun, poison), plus opponents’ permanents and opponents carrying only counters that hurt them. It is a starting point; click to adjust before confirming.',
-        'Remove counters as a cost — use the − and + controls on highlighted battlefield permanents. You may remove several counters from one permanent or spread the payment across them; Confirm becomes available when the required total is allocated. Open Adjust allocations in the prompt for a named list when the board is crowded or an attachment is hard to reach.',
-        'Divide damage — assign amounts to each target; “Lethal” marks the point where a creature dies.',
+        'Remove counters as a cost — use the − and + controls on highlighted battlefield permanents. If a cost requires counters from a single permanent, choosing the first counter locks the payment to that permanent. Clear that allocation to switch. Confirm becomes available when you reach the required total. Open Adjust allocations in the prompt for a named list when the board is crowded or an attachment is hard to reach.',
+        'Divide damage — assign amounts to each target; “Lethal” marks the point where a creature dies. A divided prevention shield works the same way: the blue shares show how much damage each target is protected from.',
         'Damage replacements — when several effects change incoming damage, choose which applies next. The prompt returns if another choice remains. For a shared prevention shield, choose how much to prevent from each source. Damage is dealt after those choices finish.',
         'Combat damage — with trample, deathtouch or several blockers, you assign attacking damage yourself, split among the blockers however you like (only trample needs every blocker at lethal before damage reaches the player).',
-        'Order — cards going to the top of a library get arrow buttons; your own triggers can be dragged into order (see Ordering your triggers).',
+        'Order — use the arrows to arrange cards going into your library. When paying a cost, move the card you want to draw first to the leftmost position. Only you see the order. Drag your own triggers into order (see Ordering your triggers).',
+        'Ignore an Aura — if an Aura offers a payment, its effect can be ignored for the rest of the turn. For Lost in Thought, select three cards from your graveyard to exile. The Aura stays attached.',
+        'Card types — the total counts each different type across your selected cards once. An artifact creature counts for both types. For an optional choice, clear your picks to skip it.',
         'Search — pick cards from a library, or Fail to Find.',
         'Piles — split cards into two piles, or assign them randomly.',
         'Options — longer lists (a card name, a creature type) come with a search box.',
       ] },
       { kind: 'p', text: 'A strip above each prompt names the cards involved — the source, its target, what triggered it — so a long chain of triggers stays readable.' },
-      { kind: 'p', text: 'Secret choices stay private until everyone has confirmed. Pick a number in the prompt, or click a highlighted creature to vote for it; Select None submits an optional ballot without a vote. The game log reveals everyone’s choices together after the last answer.' },
+      { kind: 'p', text: 'Secret choices stay private until everyone has confirmed. Pick a number in the prompt, or click a highlighted creature to vote for it; Select None submits an optional ballot without a vote. The game log reveals everyone’s choices together after the last answer. When players vote for a permanent or a card, hover an option to see it; two with the same name are numbered.' },
     ],
     related: ['targeting-and-combat', 'yields', 'mana-payment', 'dexterity-flips', 'trigger-order', 'forced-choices'],
   },
@@ -1378,10 +1420,11 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     summary:
       'When several of your abilities trigger at once, they go on the stack in the order they triggered. Switch to Full Control for the turn that needs it, or turn off Order my triggers automatically (Preferences → Gameplay), to choose the order yourself — scry before you draw, make the token before the counters go out.',
     body: [
-      { kind: 'p', text: 'Full Control always lets you order them, whatever the preference says — the priority-mode button is the quickest way in, and switching back to Auto or Stops returns to your preference. The first time the game orders your triggers for you where the order could matter, a short notice says so; Always let me order turns the preference off.' },
+      { kind: 'p', text: 'Full Control always lets you order them, whatever the preference says — the priority-mode button is the quickest way in, and switching back to Auto, Stops or Fast returns to your preference. The first time the game orders your triggers for you where the order could matter, a short notice says so; Always let me order turns the preference off.' },
       { kind: 'p', text: 'When you order them, the game stops before your triggers go on the stack and lists them top to bottom in the order they will resolve: the top one resolves first. Drag a row, use its arrows, or press Alt+↑/↓ on it, then Put on the stack. Reset order puts them back in the suggested order.' },
       { kind: 'p', text: 'An ability that checks this turn as it resolves — Infusion’s “if you gained life this turn” — is marked checks as it resolves and starts at the bottom, so it sees the life your other triggers gain first. Automatic ordering does the same.' },
       { kind: 'p', text: 'You are only asked when the order can matter. A single trigger, or several copies of the same ability that choose no targets (two Soul Wardens seeing one creature enter), goes straight on the stack. Abilities that need targets pick them after you set the order, one by one.' },
+      { kind: 'p', text: 'When an ability like Ink-Treader Nephilim’s makes multiple copies of a spell for different targets, you choose their order. Move the target whose copy should resolve first to the leftmost position and select Confirm Order.' },
       { kind: 'p', text: 'If your opponent’s abilities triggered at the same moment, the player whose turn it is orders theirs first, so the other player’s end up on top and resolve first.' },
       { kind: 'tip', text: 'Tick Don’t ask again in the prompt to go back to automatic ordering; it takes effect straight away.' },
     ],
@@ -1424,8 +1467,10 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     summary:
       'Drag a card from your hand onto the battlefield to cast it, drag an attacker onto a defender to attack, and drag a blocker onto an attacker to block. Clicking works everywhere dragging does.',
     body: [
+      { kind: 'p', text: 'When everyone chooses permanents to keep, look for the Chosen badge on earlier players’ picks. All permanents stay on the battlefield until everyone has chosen. Choices from hands stay private.' },
       { kind: 'p', text: 'Some abilities require one card from each eligible graveyard. The target prompt shows the total required; after you select a card, the other cards from that graveyard cannot be selected. Deselect it to choose a different card there, then confirm once every required graveyard is covered.' },
-      { kind: 'p', text: 'Clicking a card with more than one way to play opens its action menu — Cast, Play, Turn Face-Up, an activated ability, or View card. A permanent’s abilities are in the same menu. A long menu — a planeswalker such as Nicol Bolas, Dragon-God that borrows other planeswalkers’ loyalty abilities — scrolls, with a fade at the edge that hides more choices; Cancel always stays in view.' },
+      { kind: 'p', text: 'Clicking a card with more than one way to play opens its action menu — Cast, Play, Turn Face-Up, an activated ability, or View card. A permanent’s abilities are in the same menu. On a phone held sideways, the actions sit beside the card. Tap “View card” for a closer look. A long menu — a planeswalker such as Nicol Bolas, Dragon-God that borrows other planeswalkers’ loyalty abilities — scrolls, with a fade at the edge that hides more choices; Cancel always stays in view.' },
+      { kind: 'p', text: 'When you promise a gift, choose its recipient while casting the spell. With only one opponent, the game fills in the recipient. In multiplayer, the Gift badge on the stack names the recipient, who can be different from the spell’s target.' },
       { kind: 'p', text: 'A split card lists each half in its action menu. When a card with Fuse is in your hand, the fused option casts both halves together. Choose and confirm the targets for the left half, then for the right half; the stack shows one spell and players can respond normally.' },
       { kind: 'p', text: 'Repeatable additional costs such as Squad appear as separate cast options: Squad ×1, Squad ×2, and so on. Choose the number of payments in the card’s action menu, then select any cards the cost asks you to discard or exile.' },
       { kind: 'p', text: 'For an activated ability that says “Choose one”, choose the mode and any targets before its costs are paid. Cancel either prompt to keep your mana and permanent untapped. The stack shows the chosen mode so other players can respond. A mode that can be chosen only once stays used even if the ability is countered.' },
@@ -1448,7 +1493,8 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       'Click a graveyard, exile or library pile to open a full browser of its contents. Press D to open the deck browser, which tracks what is left in your library.',
     body: [
       { kind: 'p', text: 'When a spell or ability on the stack targets a card in a graveyard, that card is pulled out beside its pile, marked Targeted with its name and what is targeting it, and the targeting arrow points at it. The stack’s text box names the target too. Hover the card to read it, or click it to open the graveyard, where the targeted card is highlighted.' },
-      { kind: 'p', text: 'When a graveyard card can escape, click it in the zone browser and choose its Escape action. The action shows the mana cost and prompts you for any cards to exile. If more than one escape cost is available, choose the one you want. Temporary escape grants expire at the end of the turn.' },
+      { kind: 'p', text: 'To cast a spell or play a land from a graveyard, click the translucent card beside your hand. This works for another player’s graveyard too. If you have several flashback options, check the total mana cost, extra payments and minimum value of X before choosing.' },
+      { kind: 'p', text: 'To cast a card with escape, click the translucent card beside your hand and choose its Escape action. The action shows the mana cost and prompts you for any cards to exile. If more than one escape cost is available, choose the one you want. Temporary escape grants expire at the end of the turn.' },
       { kind: 'p', text: 'A graveyard card you can beam up appears beside your hand, outlined in purple and showing its beam me up cost. Click it and choose its Beam me up action, then click the creature to return — only creatures that can pay are highlighted, so one under Marooned is not — and confirm. When a card like Scotty, Miracle Worker also grants beam me up, each source is its own action, named after the card granting it.' },
       { kind: 'p', text: 'Junk tokens have an action in their card menu during your main phase while the stack is empty. Activate it to sacrifice the token and exile your top card; the exiled card appears translucent beside your hand. Click it to play it before the turn ends, paying its normal cost and following normal timing and land-play limits.' },
       { kind: 'p', text: 'The deck browser has two views: Deck list (everything still in your library) and Library order, which shows cards whose position you know — after a scry, for instance — with the top card marked “Next draw”. When you own cards outside the game, a third view, Outside the game, shows them.' },
@@ -1521,7 +1567,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     body: [
       { kind: 'p', text: 'The confirmation says what conceding means at your table: in a 1v1 it ends the game, in a pod the others play on, and in Two-Headed Giant your whole team is out.' },
       { kind: 'ul', items: [
-        'Play Again — against the AI, rebuilds the same game in one click.',
+        'Play Again — against the AI, starts the same game again in one click, you and the AI each on the deck you just played.',
         'Keep Watching — in multiplayer, an eliminated player can stay and spectate the rest; Leave Game exits.',
         'Watch Replay — opens this game’s replay.',
         'Return to Menu — leave the game.',
@@ -1541,7 +1587,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         'In a game, an opponent who drops gets a two-minute countdown before they auto-concede.',
         'In a lobby or between bracket rounds, the grace period is five minutes; other players can add a minute, or kick them after two.',
         'Opening the same game in a second tab moves your session there; the first tab offers “Use here” to take it back.',
-        'Jump In remembers your pack choices if you reconnect mid-pick.',
+        'Jump In restores your submitted deck. If you reload before tapping Play, choose your themes again.',
         'When the server is updated, a notice says so and your game waits on the table; it reconnects on its own within a minute or two and carries on where it stopped. No one is conceded for the update.',
       ] },
       { kind: 'tip', text: 'Your seat is tied to this browser, so reconnect from the same browser you joined with.' },
@@ -1611,9 +1657,9 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     section: 'decks',
     title: 'Commander decks',
     summary:
-      'Click the crown on a legendary creature in your deck — or a card that says it can be your commander — to make it the commander. Choose the Commander, Brawl or Standard Brawl format to have singleton and colour identity checked for you.',
+      'Click the crown on a legendary creature, Vehicle or Spacecraft in your deck — or a card that says it can be your commander — to make it the commander. Choose the Commander, Brawl or Standard Brawl format to have singleton and colour identity checked for you.',
     body: [
-      { kind: 'p', text: 'Planeswalkers are not commanders by default: only the ones whose text says “can be your commander” get a working crown.' },
+      { kind: 'p', text: 'A Spacecraft needs a printed power and toughness to be a commander. Planeswalkers are not commanders by default: only the ones whose text says “can be your commander” get a working crown.' },
       { kind: 'h', text: 'Two commanders' },
       { kind: 'p', text: 'A deck can have two commanders when they are a legal pair: two cards with Partner; two with the same “Partner—” ability, such as Partner—Friends forever; a “Partner with” card and the card it names; a commander with Choose a Background and a legendary Background enchantment; or a Doctor’s companion and a legendary Time Lord Doctor. With one commander crowned, click the crown on its partner to add it as the second; clicking a crowned card un-crowns it.' },
       { kind: 'ul', items: [
@@ -1624,6 +1670,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
       ] },
       { kind: 'h', text: 'Searching inside your colours' },
       { kind: 'p', text: 'Once a commander is crowned in a Commander, Brawl or Standard Brawl deck, the card search shows only cards inside the commander’s colour identity (both commanders’ combined for a pair). The ♛ Identity chip beside the search box turns that off when you want to browse everything; crowning a different commander turns it back on.' },
+      { kind: 'p', text: 'Some commanders allow specific cards outside their colours: Seluma, Light of Aysen lets you include Angels of any colour. With one of those the search shows every colour, and the server checks the exception. A commander that takes a colour you choose, such as The Prismatic Piper, takes the first extra colour you put in the deck.' },
       { kind: 'p', text: 'Imported lists get their commander set automatically — from a `Commander` section, an Archidekt `Commander` category or a `*CMDR*` marker, and both of them when two are listed. MTGO and Moxfield exports that put the commander on the sideboard (or in a last block after a blank line) work too: in a 100-card list, a one- or two-card sideboard of cards that can lead the deck together is read as the commanders, and the import preview says so. Importing a deck with a commander switches the deckbuilder to the Commander format. A Commander deck shows up in the Commander mode’s deck picker and can be handed to an AI seat.' },
     ],
     related: ['rules-commander', 'deck-legality', 'deckbuilder', 'deck-import-export', 'companions'],
@@ -1736,6 +1783,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     body: [
       { kind: 'p', text: 'The deckbuilder only ever offers implemented cards, so a deck you build there always works. This page is the other direction: it tells you what is missing from a set you had in mind.' },
       { kind: 'p', text: 'Open a set to get its full card list, each card marked implemented or missing. A handful come back “not planned” — cards needing something the engine will never carry, like ante or physical dexterity — and those are left out of every total, so the percentage measures what there is any intention of building.' },
+      { kind: 'p', text: 'Unfinity lists only cards that are legal in at least one format and can work digitally. Commander-legal cards that use stickers or Attractions count toward completion. Acorn cards are excluded.' },
       { kind: 'ul', items: [
         'The banner counts distinct cards implemented, printings, complete sets and cards not planned; View progress charts implementation over time.',
         'Filter sets by name or code, and by All, Standard, In progress or Complete.',

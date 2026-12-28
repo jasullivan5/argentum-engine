@@ -12,12 +12,15 @@ import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.replaceColorWords
+import com.wingedsheep.sdk.scripting.text.replaceWords
 import com.wingedsheep.sdk.scripting.util.numberToWord
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import com.wingedsheep.sdk.scripting.conditions.ComparisonOperator
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import com.wingedsheep.sdk.scripting.values.CardNumericProperty
 
 /**
@@ -137,7 +140,12 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
         override val description: String = "double-faced card"
     }
 
-    /** Matches a card whose Oracle rules-text box is empty. */
+    /**
+     * Matches an object with no abilities. On the battlefield that is the object as it is now:
+     * abilities it gained count against it, and losing all of them (or being face down) qualifies it.
+     * A quality an effect merely states ("can't be blocked this turn") is no ability (CR 113.12).
+     * Reminder text is not an ability, and a land's basic land type gives it one (CR 305.6).
+     */
     @SerialName("HasNoAbilities")
     @Serializable
     data object HasNoAbilities : CardPredicate {
@@ -220,24 +228,45 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
     // Color Predicates
     // =============================================================================
 
+    /**
+     * @property fixedColor The text prints no word for [color], as one of the five that "shares a color" or
+     *   "the number of colors" asks about, so a text change leaves it (CR 612.2).
+     */
     @SerialName("HasColor")
     @Serializable
-    data class HasColor(val color: Color) : CardPredicate {
+    data class HasColor(val color: Color, val fixedColor: Boolean = false) : CardPredicate {
         override val description: String = color.displayName.lowercase()
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
+            if (fixedColor) return this
             val replaced = replacer.replaceColor(color)
             return if (replaced != color) copy(color = replaced) else this
         }
     }
 
+    /** @property fixedColor As for [HasColor]. */
     @SerialName("NotColor")
     @Serializable
-    data class NotColor(val color: Color) : CardPredicate {
+    data class NotColor(val color: Color, val fixedColor: Boolean = false) : CardPredicate {
         override val description: String = "non${color.displayName.lowercase()}"
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
+            if (fixedColor) return this
             val replaced = replacer.replaceColor(color)
             return if (replaced != color) copy(color = replaced) else this
         }
+    }
+
+    /**
+     * Match a record belonging to the player, independent of this particular source's visit.
+     * NameEqualsChosenComponent reads a single permanent. HasChosenColor reads a single
+     * resolution, not the union of colors chosen for multiple draft picks.
+     */
+    @SerialName("InDraftRecord")
+    @Serializable
+    data class InDraftRecord(
+        val ability: com.wingedsheep.sdk.model.DraftAbility,
+        val field: com.wingedsheep.sdk.model.DraftField,
+    ) : CardPredicate {
+        override val description: String = field.description
     }
 
     /**
@@ -292,13 +321,18 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
     // Subtype Predicates
     // =============================================================================
 
+    /**
+     * @property fixedWord The text doesn't print [subtype], as "the first chosen type" asked about type by type,
+     *   so a text change leaves it (CR 612.2). [HasColor.fixedColor] is the same for a color.
+     */
     @SerialName("HasSubtype")
     @Serializable
-    data class HasSubtype(val subtype: Subtype) : CardPredicate {
+    data class HasSubtype(val subtype: Subtype, val fixedWord: Boolean = false) : CardPredicate {
         override val description: String = subtype.value
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
+            if (fixedWord) return this
             val new = replacer.replaceSubtype(subtype)
-            return if (new == subtype) this else HasSubtype(new)
+            return if (new == subtype) this else copy(subtype = new)
         }
     }
 
@@ -330,7 +364,11 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
         }
     }
 
-    /** Matches basic land types: Plains, Island, Swamp, Mountain, Forest */
+    /**
+     * One of the five answers to "a basic land type" (Boseiju's "a land card with a basic land type", Global
+     * Ruin's "a land of each basic land type"). The text prints no such word, so a text change leaves
+     * [landType] (CR 612.2); a card that prints "Forest" asks for [HasSubtype].
+     */
     @SerialName("HasBasicLandType")
     @Serializable
     data class HasBasicLandType(val landType: String) : CardPredicate {
@@ -341,10 +379,29 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
     // Name Predicates
     // =============================================================================
 
+    /**
+     * Matches an object that has [name] as one of its names. A split card has both halves' names
+     * (CR 709.4a), a spell cast as one half only that half's (CR 709.3b), an Adventure or Omen on
+     * the stack only its own, a Room only its unlocked doors'; a face-down object has none. The
+     * chosen-name predicates below read names the same way.
+     */
     @SerialName("NameEquals")
     @Serializable
-    data class NameEquals(val name: String) : CardPredicate {
-        override val description: String = "named $name"
+    data class NameEquals(
+        val name: String,
+        /** An additional name counted by this spell only while that card has its printed graveyard ability. */
+        val alsoCountsInGraveyard: String? = null,
+        /**
+         * Whether [name] is a nonlegendary creature card's, so an object with "all names of
+         * nonlegendary creature cards" (Spy Kit) has it. The engine fills this in as it reads a
+         * card's static abilities, which are matched where no card registry is at hand. Cards never set it.
+         */
+        val nonlegendaryCreatureName: Boolean = false
+    ) : CardPredicate {
+        override fun applyTextReplacement(replacer: TextReplacer): CardPredicate = replacer.replaceName(this)
+
+        override val description: String =
+            "named $name" + alsoCountsInGraveyard?.let { " (counting $it cards in graveyards)" }.orEmpty()
     }
 
     /**
@@ -451,16 +508,28 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
     // Keyword Predicates
     // =============================================================================
 
+    /**
+     * @property fixedWord The text doesn't print the word in [keyword], as one of the family that "landwalk"
+     *   asks about (Concerted Effort), so a text change leaves it (CR 612.2).
+     */
     @SerialName("HasKeyword")
     @Serializable
-    data class HasKeyword(val keyword: Keyword) : CardPredicate {
+    data class HasKeyword(val keyword: Keyword, val fixedWord: Boolean = false) : CardPredicate {
         override val description: String = "with ${keyword.displayName.lowercase()}"
+        override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
+            val new = if (fixedWord) keyword else keyword.replaceWords(replacer)
+            return if (new == keyword) this else copy(keyword = new)
+        }
     }
 
     @SerialName("NotKeyword")
     @Serializable
     data class NotKeyword(val keyword: Keyword) : CardPredicate {
         override val description: String = "without ${keyword.displayName.lowercase()}"
+        override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
+            val new = keyword.replaceWords(replacer)
+            return if (new == keyword) this else copy(keyword = new)
+        }
     }
 
     // =============================================================================
@@ -753,7 +822,7 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
             "with ${numberToWord(min)} or more ${colorPhrase(colors)} mana symbols in its mana cost"
 
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
-            val replaced = colors.map { replacer.replaceColor(it) }.distinct()
+            val replaced = colors.replaceColorWords(replacer)
             return if (replaced != colors) copy(colors = replaced) else this
         }
     }
@@ -775,19 +844,28 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
      * any modification, counter or switch (7c–7e): a 1/1 with two +1/+1 counters and an anthem
      * still has base power 1, while a 3/3 turned into a 1/1 by a set-P/T effect has base power 1
      * too. Off the battlefield (no projection) it reads the printed power. An object with no
-     * power never matches.
+     * power never matches. [comparison] is [ComparisonOperator.LTE] for "base power 1 or less"
+     * (Angelic Aberration).
      */
     @SerialName("BasePowerEquals")
     @Serializable
-    data class BasePowerEquals(val value: Int) : CardPredicate {
-        override val description: String = "with base power $value"
+    data class BasePowerEquals(
+        val value: Int,
+        val comparison: ComparisonOperator = ComparisonOperator.EQ
+    ) : CardPredicate {
+        fun matches(actual: Int?): Boolean = actual != null && comparison.holds(actual, value)
+        override val description: String = "with base power ${comparison.phraseFor(value)}"
     }
 
     /** The toughness sibling of [BasePowerEquals] — "base toughness 1" (Sword of the Squeak). */
     @SerialName("BaseToughnessEquals")
     @Serializable
-    data class BaseToughnessEquals(val value: Int) : CardPredicate {
-        override val description: String = "with base toughness $value"
+    data class BaseToughnessEquals(
+        val value: Int,
+        val comparison: ComparisonOperator = ComparisonOperator.EQ
+    ) : CardPredicate {
+        fun matches(actual: Int?): Boolean = actual != null && comparison.holds(actual, value)
+        override val description: String = "with base toughness ${comparison.phraseFor(value)}"
     }
 
     @SerialName("PowerAtMost")
@@ -865,6 +943,17 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate = this
     }
 
+    /** The exact printed "enchant …" restriction, independent of the available hosts. */
+    @SerialName("HasEnchantAbility")
+    @Serializable
+    data class HasEnchantAbility(val host: GameObjectFilter) : CardPredicate {
+        override val description: String = "with enchant ${host.description}"
+        override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
+            val newHost = host.applyTextReplacement(replacer)
+            return if (newHost === host) this else copy(host = newHost)
+        }
+    }
+
     /**
      * An Aura, Equipment or Fortification card that could be attached to the referenced permanent
      * — "search your library for an Aura card that could enchant it" (Auratouched Mage), "return …
@@ -876,12 +965,17 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
      * doesn't target (CR 303.4f), so hexproof and shroud don't matter. "You" in a restriction
      * ("Enchant creature you control") is the evaluating controller — the player who would put the
      * card onto the battlefield. Any other card never matches, and nor does an unresolvable
-     * reference.
+     * reference. With [candidateIsHost], the reference is the attachment and the filter picks
+     * permanents it can legally attach to (Infectious Rage).
      */
     @SerialName("CouldAttachTo")
     @Serializable
-    data class CouldAttachTo(val reference: EffectTarget.SingleEntity) : CardPredicate {
-        override val description: String = "that could be attached to ${reference.description}"
+    data class CouldAttachTo(
+        val reference: EffectTarget.SingleEntity,
+        val candidateIsHost: Boolean = false,
+    ) : CardPredicate {
+        override val description: String = if (candidateIsHost) "that ${reference.description} could attach to"
+            else "that could be attached to ${reference.description}"
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate = this
     }
 
@@ -993,8 +1087,13 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
      */
     @SerialName("HasSubtypeInEachStoredGroup")
     @Serializable
-    data class HasSubtypeInEachStoredGroup(val groupName: String) : CardPredicate {
-        override val description: String = "that shares a creature type with each of them"
+    data class HasSubtypeInEachStoredGroup(
+        val groupName: String,
+        /** One group is enough: "shares a creature type with **a** creature that convoked this spell". */
+        val anyGroup: Boolean = false
+    ) : CardPredicate {
+        override val description: String =
+            if (anyGroup) "that shares a creature type with one of them" else "that shares a creature type with each of them"
     }
 
     // =============================================================================
@@ -1223,8 +1322,14 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
      */
     @SerialName("SharesNameWith")
     @Serializable
-    data class SharesNameWith(val entity: EffectTarget.SingleEntity) : CardPredicate {
-        override val description: String = when (entity) {
+    data class SharesNameWith(
+        val entity: EffectTarget.SingleEntity,
+        /** Compare with any card spliced onto this spell, using its choices on the stack. */
+        val splicedOnto: Boolean = false
+    ) : CardPredicate {
+        override val description: String = if (splicedOnto) {
+            "with the same name as a card spliced onto ${entity.description}"
+        } else when (entity) {
             is EffectTarget.Self -> "with the same name as this permanent"
             is EffectTarget.TriggeringEntity -> "with the same name as it"
             is EffectTarget.LinkedExiledCard -> "with the same name as the exiled card"
@@ -1454,7 +1559,9 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
      * mana ability (and isn't a loyalty ability). Backed by the precomputed
      * `CardComponent.hasNonManaActivatedAbility` flag, so abilities granted by other
      * continuous effects are not counted. Used by Tsabo's Web: "Each land with an activated
-     * ability that isn't a mana ability doesn't untap during its controller's untap step."
+     * ability that isn't a mana ability doesn't untap during its controller's untap step." — a layer
+     * static, which can only read what is printed. Targeting, gathering and costs use
+     * [StatePredicate.HasActivatedAbilities], which sees granted and removed abilities.
      */
     @SerialName("HasNonManaActivatedAbility")
     @Serializable
@@ -1467,8 +1574,9 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
      * any kind — mana, loyalty, or otherwise — activatable from the battlefield. Backed by the
      * precomputed `CardComponent.hasActivatedAbility` flag, so abilities granted by other
      * continuous effects are not counted. Unlike [HasNonManaActivatedAbility] this DOES count mana
-     * abilities. Used by the craft material clause on The Enigma Jewel: "Craft with four or more
-     * nonlands with activated abilities."
+     * abilities. For questions asked without a game: Zirda's companion condition ("each permanent
+     * card in your starting deck has an activated ability"). In a game use
+     * [StatePredicate.HasActivatedAbilities].
      */
     @SerialName("HasActivatedAbility")
     @Serializable
@@ -1531,11 +1639,24 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
      * A subfilter that names no zone means permanents on the battlefield (CR 109.2): "a spell
      * that targets a creature" ignores a creature card targeted in a graveyard and a creature
      * spell targeted on the stack. Add `currentlyIn(zone)` to the subfilter to look elsewhere.
+     *
+     * [only] is "that targets **only** a single creature" / "only this creature" (Muck Drubb,
+     * Torchling): one object was chosen for every instance of the word "target" — players count as
+     * objects here, and a target that has since become illegal still counts — and that object
+     * matches [subfilter] now (CR 115.9c). Unlike
+     * [StatePredicate.HasSingleTarget], a spell aimed at the same creature three times qualifies.
+     * Same axis as [com.wingedsheep.sdk.scripting.events.SpellCastPredicate.TargetsMatching.only].
      */
     @SerialName("TargetsMatching")
     @Serializable
-    data class TargetsMatching(val subfilter: GameObjectFilter) : CardPredicate {
-        override val description: String = "that targets ${subfilter.description}"
+    data class TargetsMatching(
+        val subfilter: GameObjectFilter,
+        val only: Boolean = false,
+        val includePlayers: Boolean = false,
+    ) : CardPredicate {
+        override val description: String =
+            (if (only) "that targets only ${subfilter.description}" else "that targets ${subfilter.description}") +
+                if (includePlayers) " or player" else ""
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
             val newSubfilter = subfilter.applyTextReplacement(replacer)
             return if (newSubfilter !== subfilter) copy(subfilter = newSubfilter) else this
@@ -1605,31 +1726,20 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
      * **Last known information.** Once an ability is on the stack it exists independently of its
      * source, and the source is routinely gone by the time the ability is targeted — a dies trigger's
      * source is already in the graveyard, a self-sacrifice ability's source is already sacrificed
-     * (CR 113.7a, and CR 608.2b for the resolution-time re-check). The engine reads the source in
-     * two steps: its *projected* characteristics while it is on the battlefield, falling back to its
-     * printed ones once it has left, so "from a creature source" still matches a dead creature's
-     * dies trigger; and, when the source entity no longer exists at all — a **token** swept by
-     * CR 704.5d — the frozen `EntitySnapshot` the activation captured before the self-sacrifice cost
-     * took it, so "from an artifact source" matches a cracked Clue's draw ability. Equivalent
-     * source-characteristic resolution to `CantBeTargetedBySourceTypeAbilities` /
-     * protection-from-card-type (a parallel implementation, not shared code).
+     * (CR 113.7a, and CR 608.2b for the resolution-time re-check). Once the source
+     * has paid itself as a cost or left the battlefield while the ability is on the stack, the engine
+     * reads the `EntitySnapshot` frozen on the stack object at that moment, so "from an artifact
+     * source" matches a cracked Clue's draw ability and "from a creature source" a crewed Vehicle
+     * that has since died. Otherwise the live source answers, wherever it is.
      *
      * Applied to a spell on the stack, or to any object that is not an ability, this is false — a
      * spell is its own source and the clause deliberately does not reach it.
      *
-     * **Known limits of that last-known read**, inherited from where the engine captures snapshots
-     * rather than from this predicate:
-     *  - a **nontoken** source that left the battlefield some other way (it died, it was exiled)
-     *    is read from the card sitting in that zone, so a type a continuous effect had granted it
-     *    (an animated land, a crewed Vehicle) is no longer visible — its *printed* types answer.
-     *    Only the self-sacrifice/self-exile cost path freezes the projected type line;
-     *  - a deleted-token source is only recoverable for an **activated** ability whose cost
-     *    sacrificed/exiled it (the Clue / Food / Blood / Treasure shape, which is where the clause
-     *    actually comes up). A *triggered* ability whose token source has since ceased to exist has
-     *    no equivalent snapshot on its stack object and stays unmatchable;
-     *  - the snapshot arm answers only card types, sub/supertypes, keywords, token-ness and
-     *    controller. A subfilter asking for anything else (mana value, color, a P/T comparison)
-     *    does not match a deleted-token source.
+     * **Known limits of that last-known read**:
+     *  - a *token* source that was already gone when its trigger was put onto the stack (a dies
+     *    trigger) has no snapshot there and stays unmatchable;
+     *  - the snapshot answers the characteristics a "from an X source" clause is written against
+     *    (types, keywords, token-ness, controller, …); a predicate it can't answer doesn't match.
      */
     @SerialName("AbilitySourceMatches")
     @Serializable
@@ -1651,7 +1761,7 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
     data class And(val predicates: List<CardPredicate>) : CardPredicate {
         override val description: String = predicates.joinToString(" ") { it.description }
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
-            val new = predicates.map { it.applyTextReplacement(replacer) }
+            val new = predicates.applyTextReplacement(replacer)
             return if (new == predicates) this else And(new)
         }
     }
@@ -1661,7 +1771,7 @@ sealed interface CardPredicate : TextReplaceable<CardPredicate> {
     data class Or(val predicates: List<CardPredicate>) : CardPredicate {
         override val description: String = predicates.joinToString(" or ") { it.description }
         override fun applyTextReplacement(replacer: TextReplacer): CardPredicate {
-            val new = predicates.map { it.applyTextReplacement(replacer) }
+            val new = predicates.applyTextReplacement(replacer)
             return if (new == predicates) this else Or(new)
         }
     }

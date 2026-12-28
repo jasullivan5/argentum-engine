@@ -19,6 +19,7 @@ import com.wingedsheep.sdk.scripting.GrantFlashToSpellType
 import com.wingedsheep.sdk.scripting.GrantKeyword
 import com.wingedsheep.sdk.scripting.GrantKeywordToOwnSpells
 import com.wingedsheep.sdk.scripting.GrantProtection
+import com.wingedsheep.sdk.scripting.GrantProtectionFromToGroup
 import com.wingedsheep.sdk.scripting.GrantTriggeredAbility
 import com.wingedsheep.sdk.scripting.GrantWard
 import com.wingedsheep.sdk.scripting.ModifySpellCost
@@ -55,7 +56,7 @@ import kotlin.math.abs
  * count [DeckSynergy] used before, so an unread card moves exactly as it did.
  *
  * [punished] is the other sign: creature types a static of the card *shrinks* ("all Goblins get
- * -1/-1"). Such a card does not ask for those creatures, and [DeckSynergy] counts every one of them
+ * -1/-1") or burdens (Plague Sliver's upkeep damage). Such a card does not ask for those creatures, and [DeckSynergy] counts every one of them
  * beside it as a loss.
  *
  * Memoized per card name.
@@ -76,18 +77,31 @@ internal object SynergyStrength {
         if (value <= 0.0) 1.0 else (value / REFERENCE).coerceIn(MIN, MAX)
     }
 
-    /** Creature types [card]'s statics shrink, each with how hard, on [of]'s scale. */
+    /** Creature types [card]'s statics shrink or burden ([burdens]), each with how hard, on [of]'s scale. */
     fun punished(card: CardDefinition): Map<Subtype, Double> = punishments.getOrPut(card.name) {
         val out = HashMap<Subtype, Double>()
         for (static in scripts(card).flatMap { it.staticAbilities }.flatMap(::unwrap)) {
-            if (static !is ModifyStats || static.powerBonus + static.toughnessBonus >= 0) continue
-            val group = battlefieldGroup(static.filter) ?: continue
+            val (filter, cost) = when {
+                static is ModifyStats && static.powerBonus + static.toughnessBonus < 0 ->
+                    static.filter to statValue(static.powerBonus, static.toughnessBonus)
+                static is GrantTriggeredAbility && burdens(static) -> static.filter to GRANT
+                else -> continue
+            }
+            val group = battlefieldGroup(filter) ?: continue
             if (opponents(group)) continue
-            val weight = (statValue(static.powerBonus, static.toughnessBonus) / REFERENCE).coerceIn(MIN, MAX)
+            val weight = (cost / REFERENCE).coerceIn(MIN, MAX)
             for (tribe in creatureTypes(group)) out.merge(tribe, weight, ::maxOf)
         }
         out
     }
+
+    /**
+     * "All Slivers have 'At the beginning of your upkeep, this permanent deals 1 damage to you'"
+     * (Plague Sliver): a trigger that only hurts whoever controls the permanent holding it, so each
+     * one of ours beside the granter is a loss.
+     */
+    internal fun burdens(static: GrantTriggeredAbility): Boolean =
+        TargetPolarityAnalyzer.grantedTriggerPolarity(static.ability) == TargetPolarity.HARMFUL
 
     private fun scripts(card: CardDefinition): List<CardScript> = listOf(card.script) + card.cardFaces.map { it.script }
 
@@ -130,10 +144,11 @@ internal object SynergyStrength {
             is ModifyStats -> static.filter.takeIf { static.powerBonus + static.toughnessBonus > 0 }
             is GrantDynamicStats -> static.filter
             is GrantKeyword -> static.filter
-            is GrantTriggeredAbility -> static.filter
+            is GrantTriggeredAbility -> static.filter.takeUnless { burdens(static) }
             is GrantActivatedAbility -> static.filter
             is GrantWard -> static.filter
             is GrantProtection -> static.filter
+            is GrantProtectionFromToGroup -> static.filter
             is CantBeBlocked -> static.filter
             else -> null
         }
@@ -142,7 +157,7 @@ internal object SynergyStrength {
             if (opponents(base)) return 0.0
             return when (static) {
                 is ModifyStats -> statValue(static.powerBonus, static.toughnessBonus)
-                is GrantKeyword -> Keyword.entries.firstOrNull { it.name == static.keyword }
+                is GrantKeyword -> CardIntentAnalyzer.grantedKeyword(static.keyword)
                     ?.let(LimitedCardRater::keywordValue)?.takeIf { it > 0.0 } ?: GRANT
                 else -> GRANT
             }
@@ -191,7 +206,7 @@ internal object SynergyStrength {
     }
 
     private fun opponents(filter: GameObjectFilter): Boolean =
-        filter.controllerPredicate in OPPONENT_SCOPES || filter.anyOf.any(::opponents)
+        filter.controllerPredicate in OPPONENT_SCOPES || CardIntentAnalyzer.someoneElsesOrOwned(filter.controllerPredicate) || filter.anyOf.any(::opponents)
 
     /** One point of power or toughness on one body — the rater's `ModifyStatsEffect` price. */
     private const val STAT_POINT = 0.15
@@ -211,8 +226,6 @@ internal object SynergyStrength {
     private val CREATURE_TYPES: Set<String> = Subtype.ALL_CREATURE_TYPES.toSet()
 
     private val OPPONENT_SCOPES: Set<ControllerPredicate> = setOf(
-        ControllerPredicate.ControlledByOpponent,
-        ControllerPredicate.OwnedByOpponent,
         ControllerPredicate.ControlledByDefendingPlayer,
         ControllerPredicate.ControlledByTargetOpponent,
     )

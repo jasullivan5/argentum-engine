@@ -40,8 +40,10 @@ class TokenExecutors(
             CreateTokenCopyOfChosenPermanentExecutor(cardRegistry, staticAbilityHandler, predicateEvaluator = zones.predicateEvaluator),
             CreateTokenCopyOfTargetExecutor(amountEvaluator, staticAbilityHandler, cardRegistry, targetFinder = targetFinder),
             CreateRandomCreatureTokenWithManaValueExecutor(amountEvaluator, staticAbilityHandler, cardRegistry)
-        ).map { simultaneous(it) }
+        ).map { simultaneous(it) } + ConjureExecutor(zones, cardRegistry, staticAbilityHandler)
     }
+
+    private val tokenCreation = TokenCreationEvent(cardRegistry, staticAbilityHandler, zones.predicateEvaluator)
 
     /** Every token-creation executor is one instruction, including a heterogeneous batch. */
     private fun <T : com.wingedsheep.sdk.scripting.effects.Effect> simultaneous(
@@ -52,10 +54,11 @@ class TokenExecutors(
             effect: T,
             context: com.wingedsheep.engine.handlers.EffectContext
         ): com.wingedsheep.engine.core.EffectResult {
-            val existingGroup = TokenEntryGroups.group(context)
-            val (group, scopedState) = if (existingGroup != null) existingGroup to state else state.newRoutingId()
-            val scopedContext = TokenEntryGroups.withGroup(context, group)
-            return TokenEntryGroups.stamp(delegate.execute(scopedState, effect, scopedContext), group)
+            return tokenCreation.run(state, effect, context) { opened, scoped ->
+                TokenEntryGroups.finishEntries(
+                    delegate.execute(opened, effect, scoped), TokenEntryGroups.group(scoped), cardRegistry, zones.predicateEvaluator
+                )
+            }
         }
     }
 }

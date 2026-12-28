@@ -2,6 +2,7 @@ package com.wingedsheep.engine.state.permissions
 
 import com.wingedsheep.engine.handlers.ConditionEvaluator
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.ObjectReferenceEnvironment
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.sdk.scripting.GameObjectFilter
@@ -44,7 +45,7 @@ fun GameState.revokeSupersededPermissionsFromSource(sourceId: EntityId): GameSta
  * is cast. Removing the whole permission would silently revoke "any number of spells"
  * after the first cast.
  *
- * Permissions whose `cardIds` becomes empty are dropped entirely.
+ * A permission with a live filter can pick up cards later, even if its initial pool is empty.
  */
 fun GameState.removeMayPlayPermissionsForCard(cardId: EntityId): GameState =
     copy(
@@ -52,7 +53,8 @@ fun GameState.removeMayPlayPermissionsForCard(cardId: EntityId): GameState =
             if (cardId !in permission.cardIds) permission
             else {
                 val remaining = permission.cardIds - cardId
-                if (remaining.isEmpty()) null else permission.copy(cardIds = remaining)
+                if (remaining.isEmpty() && permission.includeMatchingExiledCards == null) null
+                else permission.copy(cardIds = remaining)
             }
         }
     )
@@ -74,20 +76,36 @@ fun GameState.removeMayPlayPermissionsForCard(cardId: EntityId): GameState =
  * and spending the scarce one would never be their choice. A conditional grant doesn't shield it:
  * its gate isn't re-evaluated here, so it may not have authorized the play.
  */
-fun GameState.spendCappedMayPlayFor(cardId: EntityId, playerId: EntityId): GameState {
-    fun covers(permission: MayPlayPermission) = permission.controllerId == playerId && cardId in permission.cardIds
-    if (mayPlayPermissions.none { it.playsRemaining != null && covers(it) }) return this
-    if (mayPlayPermissions.any { it.playsRemaining == null && it.condition == null && covers(it) }) return this
+fun GameState.spendCappedMayPlayFor(
+    cardId: EntityId,
+    playerId: EntityId,
+    castTypes: Set<com.wingedsheep.sdk.core.CardType> = emptySet(),
+    freeCast: Boolean = false,
+    matchedLiveGrants: Set<EntityId> = emptySet(),
+): GameState {
+    // The same card may have an unlimited paid permission and a shared free cast. Only the
+    // grant that supplies the chosen alternative cost is spent. Paying for it saves the waiver.
+    fun applies(permission: MayPlayPermission) = permission.controllerId == playerId &&
+        (cardId in permission.cardIds || permission.id in matchedLiveGrants)
+    val useWaiver = freeCast && mayPlayPermissions.any { applies(it) && it.withoutPayingManaCost }
+    fun covers(permission: MayPlayPermission) = applies(permission) && permission.withoutPayingManaCost == useWaiver
+    fun capped(permission: MayPlayPermission) = permission.playsRemaining != null || permission.castTypeHistory != null
+    if (mayPlayPermissions.none { capped(it) && covers(it) }) return this
+    if (mayPlayPermissions.any { !capped(it) && it.condition == null && covers(it) }) return this
     val spent = mayPlayPermissions
-        .filter { it.playsRemaining != null && covers(it) }
-        .minWith(compareBy<MayPlayPermission>({ it.cardIds.size }, { it.timestamp }))
-    val plays = spent.playsRemaining!!
+        .filter { capped(it) && covers(it) && (it.castTypeHistory == null || castTypes.isNotEmpty()) }
+        .minWithOrNull(compareBy<MayPlayPermission>({ it.cardIds.size }, { it.timestamp })) ?: return this
+    val plays = spent.playsRemaining
     return copy(
         mayPlayPermissions = mayPlayPermissions.mapNotNull { permission ->
             when {
                 permission !== spent -> permission
-                plays <= 1 -> null
-                else -> permission.copy(playsRemaining = plays - 1, cardIds = permission.cardIds - cardId)
+                plays != null && plays <= 1 -> null
+                else -> permission.copy(
+                    playsRemaining = plays?.minus(1),
+                    cardIds = permission.cardIds - cardId,
+                    castTypeHistory = permission.castTypeHistory?.plus(listOf(permission.nonlandTypes(castTypes))),
+                )
             }
         }
     )
@@ -135,9 +153,20 @@ fun GameState.activeMayPlayFor(
     cardRegistry: CardRegistry
 ): List<MayPlayPermission> = (
     mayPlayPermissions.filter { permission ->
-        permission.controllerId == playerId && cardId in permission.cardIds
+        permission.controllerId == playerId && (cardId in permission.cardIds ||
+            permission.matchesLiveExileCard(this, cardId, conditionEvaluator.predicates))
     } + StaticMayPlayGrants.forCard(this, cardId, playerId, cardRegistry, predicateEvaluator = conditionEvaluator.predicates)
     ).filter { permission -> permission.gateOpen(this, cardId, conditionEvaluator) }
+
+/** Test the live part of a grant before the card moves and loses its exile characteristics. */
+internal fun MayPlayPermission.matchesLiveExileCard(
+    state: GameState, cardId: EntityId, predicates: PredicateEvaluator,
+): Boolean {
+    val filter = includeMatchingExiledCards ?: return false
+    return cardId in state.getExile(controllerId) && predicates.matches(
+        state, state.projectedState, cardId, filter, PredicateContext(controllerId = controllerId, sourceId = sourceId),
+    )
+}
 
 /**
  * The `entersTapped` riders a play of [cardId] through its may-play permissions is bound by, or
@@ -199,10 +228,19 @@ fun MayPlayPermission.gateOpen(
     cardId: EntityId,
     conditionEvaluator: ConditionEvaluator
 ): Boolean {
+    // Match the cleanup deadline even across extra or skipped turns (CR 611.2a).
+    if (onlyOnClosingTurn && (expiresAfterTurn == null || state.turnNumber < expiresAfterTurn ||
+            !state.isActiveTurnFor(expiryControllerId ?: controllerId))) return false
     val condition = condition ?: return true
+    // A source that left and came back is a new object (CR 400.7), not the one that granted this,
+    // so the gate names its source by identity wherever the grant recorded one.
     val context = EffectContext(
         sourceId = sourceId ?: cardId,
         controllerId = controllerId,
+        sourceReferenceLost = sourceObject?.let(state::isCurrentObject) == false,
+        objectReferences = sourceObject?.let {
+            ObjectReferenceEnvironment(captured = true, origin = it, source = it)
+        } ?: ObjectReferenceEnvironment(),
     )
     return conditionEvaluator.evaluate(state, condition, context)
 }

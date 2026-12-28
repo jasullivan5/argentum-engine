@@ -4,6 +4,7 @@ import com.wingedsheep.engine.state.components.stack.ChosenTarget
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.effects.Effect
+import com.wingedsheep.sdk.scripting.effects.ZonePlacement
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
 import kotlinx.serialization.Serializable
 
@@ -36,24 +37,7 @@ enum class OpenLifeBidStage {
     AWAITING_BID_AMOUNT
 }
 
-/**
- * Resume an open life-bidding auction (Mages' Contest).
- *
- * The two bidders — [casterId] and the resolved participant — alternate topping the high bid.
- * The player currently deciding is [bidderToAsk]; [highBidder] holds the current [highBid].
- * When [bidderToAsk] declines to top, the auction ends, the high bidder loses [highBid] life,
- * and (only if the caster won) [onWin] runs against [targets].
- *
- * @property casterId The player who cast the auction spell (the "you" who wins to apply [onWin])
- * @property highBidder The player currently holding the high bid
- * @property highBid The current high bid in life
- * @property bidderToAsk The player whose decision we are waiting for
- * @property stage Whether we await a top yes/no or a bid amount
- * @property onWin Effect run if the caster is the high bidder
- * @property targets Original targets, propagated so [onWin] can reference the spell
- * @property sourceId The auction spell entity (for prompt context)
- * @property sourceName Name of the auction spell (for prompts)
- */
+/** A pending offer to top the high bid, retaining the original targets and turn order. */
 @Serializable
 data class OpenLifeBidContinuation(
     val casterId: EntityId,
@@ -66,7 +50,9 @@ data class OpenLifeBidContinuation(
     val sourceId: EntityId?,
     val sourceName: String?,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
-    val effectContext: com.wingedsheep.engine.handlers.EffectContext? = null
+    val effectContext: com.wingedsheep.engine.handlers.EffectContext? = null,
+    val bidders: List<EntityId> = listOf(casterId, bidderToAsk),
+    val anyWinner: Boolean = false
 ) : AnswerContinuation
 
 /**
@@ -94,6 +80,7 @@ data class ContestedRetargetContinuation(
     val newTargets: List<ChosenTarget>,
     val currentSlot: Int,
     val sourceId: EntityId?,
+    val allOrNone: Boolean = false,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation
 
@@ -120,6 +107,7 @@ data class DistributeCountersContinuation(
      */
     val removeFromSource: Boolean = true,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
+    val removeAtStep: com.wingedsheep.sdk.core.Step? = null,
 ) : AnswerContinuation
 
 /**
@@ -174,6 +162,8 @@ data class AddCountersOfChosenKindContinuation(
     val controllerId: EntityId,
     val counterKinds: List<CounterType>,
     val count: Int,
+    val recipients: List<EntityId> = listOf(recipientId),
+    val onlyIfMissing: Boolean = false,
     val sourceId: EntityId?,
     val objectReferences: com.wingedsheep.engine.handlers.ObjectReferenceEnvironment = com.wingedsheep.engine.handlers.ObjectReferenceEnvironment(),
 ) : AnswerContinuation
@@ -375,52 +365,18 @@ data class AmassContinuation(
 ) : AnswerContinuation
 
 /**
- * Resume creating a copy of a triggered ability after the player selects new targets.
- *
- * Used by Kirol-style effects ("Copy target triggered ability you control. You may choose
- * new targets for the copy."). The controller re-chooses targets, then the copy is cloned
- * from the source ability's TriggeredAbilityOnStackComponent and pushed onto the stack.
- *
- * @property abilityEntityId The triggered ability being copied (on the stack)
- * @property controllerId The player controlling the copy (also the target-chooser)
- * @property targetRequirements Target requirements inherited from the source ability
- */
-@Serializable
-data class CopyTriggeredAbilityTargetContinuation(
-    val abilityEntityId: EntityId,
-    val controllerId: EntityId,
-    val targetRequirements: List<TargetRequirement>
-) : AnswerContinuation
-
-/**
- * Resume creating a copy of an *activated* ability after the copier selects new targets
- * (CR 707.10c). The mirror of [CopyTriggeredAbilityTargetContinuation] for the activated-ability
- * branch of "copy target spell or ability" (Return the Favor). The copy is cloned from the source
- * ability's ActivatedAbilityOnStackComponent and pushed onto the stack under [controllerId].
- *
- * @property abilityEntityId The activated ability being copied (on the stack)
- * @property controllerId The player controlling the copy (also the target-chooser)
- * @property targetRequirements Target requirements inherited from the source ability
- */
-@Serializable
-data class CopyActivatedAbilityTargetContinuation(
-    val abilityEntityId: EntityId,
-    val controllerId: EntityId,
-    val targetRequirements: List<TargetRequirement>
-) : AnswerContinuation
-
-/**
  * Resume the "copy target activated or triggered ability [N] times" loop after the copier chooses
- * new targets for one copy (CR 707.10 / 707.10c). Backs [Effects.CopyTargetSpellOrAbility] with
- * `copies > 1` — Gogo, Master of Mimicry ("Copy target activated or triggered ability you control X
- * times. You may choose new targets for the copies."). Each pause handles a single copy; after its
+ * new targets for one copy (CR 707.10 / 707.10c). Backs [Effects.CopyTargetTriggeredAbility]
+ * (Strionic Resonator) and [Effects.CopyTargetSpellOrAbility], including `copies > 1` — Gogo,
+ * Master of Mimicry ("Copy target activated or triggered ability you control X times. You may
+ * choose new targets for the copies."). Each pause handles a single copy; after its
  * copy is pushed, [remainingCopies] drives whether the loop prompts again for the next copy.
  * Handles both the activated and triggered branches — the resumer reads the kind off the source
  * ability entity.
  *
  * @property abilityEntityId The ability being copied (still on the stack)
  * @property controllerId The player controlling the copies (also the target-chooser)
- * @property targetRequirements Target requirements inherited from the source ability
+ * @property targetRequirements The source ability's target requirements, each counting its chosen targets
  * @property remainingCopies Copies still to create, including the one whose targets were just chosen
  * @property totalCopies Total copies requested (for the "copy i of N" prompt label)
  */
@@ -473,12 +429,13 @@ data class StormCopyTargetContinuation(
 ) : AnswerContinuation
 
 /**
- * Resume a [com.wingedsheep.sdk.scripting.effects.CopyForOtherPossibleTargetsEffect] with
- * `selection = ONE_CHOSEN` (Beamsplitter Mage) once the copier has picked which of [candidates] the
- * single copy of [originalId] targets.
+ * Resume a [com.wingedsheep.sdk.scripting.effects.CopyForOtherPossibleTargetsEffect] once the copier
+ * has answered about [candidates], the objects copies of [originalId] could target: which one the
+ * single copy targets (`selection = ONE_CHOSEN`, Beamsplitter Mage), or the order the copies resolve
+ * in, first to last (`selection = EACH`, CR 707.10d).
  */
 @Serializable
-data class CopyForChosenPossibleTargetContinuation(
+data class CopyForPossibleTargetsContinuation(
     val effect: com.wingedsheep.sdk.scripting.effects.CopyForOtherPossibleTargetsEffect,
     val effectContext: com.wingedsheep.engine.handlers.EffectContext,
     val originalId: EntityId,
@@ -585,12 +542,35 @@ data class ChangeSpellTargetContinuation(
  *
  * @property playerId The player who controls the duplicates
  * @property allDuplicates All entity IDs of the legendary permanents with the same name
+ * @property lookBack Each duplicate, of every set, as it was when the state-based-action pass that asks began. The
+ *   creatures that pass had already moved by the time it asked leave in the same event (CR 704.3), so
+ *   what they gave a duplicate still counts for it (CR 603.10a).
+ * @property discarded The legends not kept from the sets answered so far. They leave only after the last
+ *   answer, all at once.
+ * @property unasked The other sets the same pass found, still to be asked about.
  */
 @Serializable
 data class LegendRuleContinuation(
     val playerId: EntityId,
-    val allDuplicates: List<EntityId>
+    val allDuplicates: List<EntityId>,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val lookBack: Map<EntityId, com.wingedsheep.engine.event.LookBackGrants> = emptyMap(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val discarded: List<EntityId> = emptyList(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val unasked: List<LegendDuplicates> = emptyList(),
 ) : AnswerContinuation
+
+/** Legendary permanents named [name] that [playerId] controls, all but one of which have to go (704.5j). */
+@Serializable
+data class LegendDuplicates(
+    val playerId: EntityId,
+    val name: String,
+    val legendIds: List<EntityId>,
+)
 
 /**
  * Resume after the commander's owner answers the CR 903.9a state-based action prompt.
@@ -622,6 +602,16 @@ data class LegendRuleContinuation(
 data class GameLossSourceChoiceContinuation(
     val hostId: EntityId,
     val subjectId: EntityId
+) : AnswerContinuation
+
+/**
+ * The options remain on the queued loss until its affected player decides. [duringStateBasedActions]
+ * marks a loss found by a state-based-action pass, whose chosen source may be leaving in that same pass.
+ */
+@Serializable
+data class GameLossReplacementContinuation(
+    val subjectId: EntityId,
+    val duringStateBasedActions: Boolean = false,
 ) : AnswerContinuation
 
 @Serializable
@@ -712,7 +702,10 @@ data class ActivateAbilityChooseXContinuation(
  */
 @Serializable
 data class ActivateAbilityChooseManaXContinuation(
-    val action: ActivateAbility
+    val action: ActivateAbility,
+    /** The answer indexes this list of players or exiled cards instead of naming a number. */
+    val entityChoices: List<EntityId> = emptyList(),
+    val choosingCard: Boolean = false
 ) : AnswerContinuation
 
 /**
@@ -805,47 +798,45 @@ data class ActivateAbilityDiscardXContinuation(
 ) : AnswerContinuation
 
 /**
- * Resume after an opponent picks the target(s) for an activated ability's "… of an opponent's
- * choice" requirement (Cuombajj Witches: "{T}: This creature deals 1 damage to any target and 1
- * damage to any target of an opponent's choice").
+ * An announcement waiting for an opponent to pick the target(s) for its "… of an opponent's choice"
+ * requirement — an activated ability (Cuombajj Witches: "{T}: This creature deals 1 damage to any
+ * target and 1 damage to any target of an opponent's choice") or a spell (Evangelize: "Gain control
+ * of target creature of an opponent's choice they control").
  *
- * The activating player chose their own (controller) targets up front; those ride on [action].
- * The handler then paused and raised a [com.wingedsheep.engine.core.ChooseTargetsDecision] routed
- * to [deciderId] (the opponent) for the [opponentRequirements]. The resumer converts that response
- * into [ChosenTarget]s, interleaves them with the controller's targets according to
- * [fullRequirements] (preserving script order, so [com.wingedsheep.engine.handlers.EffectContext.buildNamedTargets]
- * maps each to the right requirement), and re-enters the handler with
- * `opponentTargetsChosen = true` so cost payment + stack placement proceed exactly once.
+ * The announcing player chose their own targets up front; those ride on [action]. No cost has been
+ * paid yet, so abandoning the announcement leaves no side effects.
  *
- * The pause happens before any cost is paid, so cancellation pops this frame and restores priority
- * with no side effects.
- *
- * @property action Original [ActivateAbility] carrying the controller's already-chosen targets.
- * @property opponentRequirements The opponent-chosen requirements, in script order; aligned 1:1
- *   with the indices in the [com.wingedsheep.engine.core.TargetsResponse].
- * @property fullRequirements All target requirements (controller + opponent), in script order,
- *   used to interleave the two target lists back into one aligned list.
- * @property deciderId The opponent who makes the selection.
+ * @property action The [ActivateAbility] or [CastSpell] being announced.
+ * @property requirements All its target requirements (controller + opponent), in script order, used
+ *   to interleave the two players' picks back into one list aligned with them.
  */
 @Serializable
-data class ActivateAbilityOpponentTargetContinuation(
-    val action: ActivateAbility,
-    val opponentRequirements: List<com.wingedsheep.sdk.scripting.targets.TargetRequirement>,
-    val fullRequirements: List<com.wingedsheep.sdk.scripting.targets.TargetRequirement>,
+data class OpponentTargetAnnouncement(
+    val action: GameAction,
+    val sourceName: String,
+    val requirements: List<com.wingedsheep.sdk.scripting.targets.TargetRequirement>,
+    val previousChoices: List<List<ChosenTarget>> = emptyList(),
+    val controllingOpponent: EntityId? = null,
+)
+
+/**
+ * Resume after [deciderId] picked the target(s) an opponent chooses for [announcement]. The resumer
+ * merges them into the action's targets and re-enters its handler, marked as answered, so payment
+ * and stack placement run exactly once.
+ */
+@Serializable
+data class OpponentChosenTargetsContinuation(
+    val announcement: OpponentTargetAnnouncement,
     val deciderId: EntityId
 ) : AnswerContinuation
 
 /**
- * Resume after an activated ability's controller chooses which opponent will choose the
- * "... of an opponent's choice" target. In two-player games the handler skips this frame and
- * routes the target choice directly to the only opponent; this frame exists for multiplayer.
+ * Resume after the announcing player picks which opponent will choose the "... of an opponent's
+ * choice" target. Skipped when only one opponent could, so this frame exists for multiplayer.
  */
 @Serializable
-data class ActivateAbilityOpponentChooserContinuation(
-    val action: ActivateAbility,
-    val sourceName: String,
-    val opponentRequirements: List<com.wingedsheep.sdk.scripting.targets.TargetRequirement>,
-    val fullRequirements: List<com.wingedsheep.sdk.scripting.targets.TargetRequirement>,
+data class OpponentTargetChooserContinuation(
+    val announcement: OpponentTargetAnnouncement,
     val opponentIds: List<EntityId>
 ) : AnswerContinuation
 
@@ -878,8 +869,8 @@ data class ActivateAbilityOpponentChooserContinuation(
  *   ("sacrifice three artifact tokens with different names" — Transmutation Font).
  */
 /**
- * Resume after the player picks which hand card(s) pay a
- * [com.wingedsheep.sdk.scripting.costs.CostAtom.PutFromHandOnTopOfLibrary] cost (Leashling). The
+ * Resume after the player picks or orders cards for a
+ * [com.wingedsheep.sdk.scripting.costs.CostAtom.PutOnLibrary] cost. The
  * resumer re-enters the handler with the choice in `costPayment.cardsPutOnLibrary`; the pause
  * happens before any cost is paid, so nothing needs undoing on the way back in.
  */
@@ -887,7 +878,27 @@ data class ActivateAbilityOpponentChooserContinuation(
 data class ActivateAbilityPutOnLibraryContinuation(
     val action: ActivateAbility,
     val candidates: List<EntityId>,
-    val count: Int
+    val count: Int,
+    val placement: ZonePlacement = ZonePlacement.Top
+) : AnswerContinuation
+
+/**
+ * Resume after the player picks which hand cards pay a
+ * [com.wingedsheep.sdk.scripting.costs.CostAtom.RevealFromHand] activation cost (Illuminated
+ * Folio). The resumer re-enters the handler with the choice in `costPayment.revealedCards`; the
+ * pause happens before any cost is paid, so nothing needs undoing on the way back in.
+ *
+ * @property count How many cards must be revealed, or null for an
+ *   [com.wingedsheep.sdk.scripting.AbilityCost.RevealX] cost, where any number of candidates may be
+ *   and that number becomes X (Martyr of Sands).
+ * @property selectionGroups for a `sharedColor` reveal, the color groups the pick must stay in.
+ */
+@Serializable
+data class ActivateAbilityRevealContinuation(
+    val action: ActivateAbility,
+    val candidates: List<EntityId>,
+    val count: Int?,
+    val selectionGroups: List<List<EntityId>>? = null
 ) : AnswerContinuation
 
 @Serializable

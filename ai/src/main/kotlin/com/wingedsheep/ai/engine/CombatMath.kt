@@ -1,5 +1,7 @@
 package com.wingedsheep.ai.engine
 
+import com.wingedsheep.engine.mechanics.targeting.ControllerProtection
+import com.wingedsheep.engine.mechanics.AbsorbInstances
 import com.wingedsheep.engine.core.doesntUntapDuringUntapStep
 import com.wingedsheep.engine.mechanics.layers.ProjectedState
 import com.wingedsheep.engine.mechanics.layers.SerializableModification
@@ -13,6 +15,7 @@ import com.wingedsheep.engine.state.components.battlefield.DamageComponent
 import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
+import com.wingedsheep.engine.state.components.identity.functioningPrintedStatics
 import com.wingedsheep.engine.state.components.identity.CommanderComponent
 import com.wingedsheep.engine.state.components.identity.TokenComponent
 import com.wingedsheep.sdk.core.AbilityFlag
@@ -20,7 +23,9 @@ import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
-import com.wingedsheep.engine.mechanics.combat.rules.BlockAsThoughReach
+import com.wingedsheep.engine.mechanics.combat.rules.BlockAsThough
+import com.wingedsheep.engine.mechanics.combat.rules.CantBeBlockedIfDefenderControlsRule
+import com.wingedsheep.engine.mechanics.combat.rules.LandwalkRule
 import com.wingedsheep.engine.mechanics.combat.rules.LandwalkSuppression
 import com.wingedsheep.sdk.scripting.CantBeBlockedBy
 import com.wingedsheep.engine.mechanics.combat.rules.BlockCheckContext
@@ -61,14 +66,23 @@ object CombatMath {
         if (Keyword.FLYING.name in aKeywords) {
             if (Keyword.FLYING.name !in bKeywords && Keyword.REACH.name !in bKeywords &&
                 (cardRegistry == null ||
-                    !BlockAsThoughReach.hasReachAgainst(state, blocker, attacker, cardRegistry, PredicateEvaluator(cardRegistry)))
+                    !BlockAsThough.blockerHas(state, blocker, attacker, Keyword.REACH, cardRegistry, PredicateEvaluator(cardRegistry)))
             ) return false
         }
 
-        // Shadow: only blocked by shadow
+        // Shadow (CR 702.28b): shadow and non-shadow creatures can't block one another — unless a
+        // "can block creatures with shadow as though …" permission changes a side for this pair,
+        // read by the same helper the engine's ShadowRule uses.
         if (Keyword.SHADOW.name in aKeywords) {
-            if (Keyword.SHADOW.name !in bKeywords) return false
-        }
+            if (cardRegistry == null) {
+                if (Keyword.SHADOW.name !in bKeywords) return false
+            } else {
+                val evaluator = PredicateEvaluator(cardRegistry)
+                if (BlockAsThough.attackerHas(state, attacker, blocker, Keyword.SHADOW, cardRegistry, evaluator) !=
+                    BlockAsThough.blockerHas(state, blocker, attacker, Keyword.SHADOW, cardRegistry, evaluator)
+                ) return false
+            }
+        } else if (Keyword.SHADOW.name in bKeywords) return false
 
         // Horsemanship: only blocked by horsemanship
         if (Keyword.HORSEMANSHIP.name in aKeywords) {
@@ -125,30 +139,21 @@ object CombatMath {
             if (blockerPower > bearerPower) return false
         }
 
-        // Landwalk checks (approximate — check if opponent controls matching land)
-        val attackerController = projected.getController(attacker)
+        // Landwalk, including "as though it didn't have <X>walk" for every blocker (Quagmire) or for
+        // this one (Street Savvy): the engine's own rules. Without a registry no static can be read,
+        // so only the attacker's landwalk keywords count. The defender-controls rule holds the
+        // landwalks with no keyword of their own (Zombie Musher) and Neurok Spy's artifact form.
         val blockerController = projected.getController(blocker)
         if (blockerController != null) {
-            val defenderLands = projected.getBattlefieldControlledBy(blockerController)
-            // "Can be blocked as though it didn't have <X>walk" (Quagmire) — same reader as the
-            // engine, consulted only once a landwalk would otherwise apply.
-            val suppressed by lazy(LazyThreadSafetyMode.NONE) {
-                if (cardRegistry == null) emptySet()
-                else LandwalkSuppression.suppressedLandwalks(state, attacker, cardRegistry, PredicateEvaluator(cardRegistry))
+            if (cardRegistry == null) {
+                if (LandwalkSuppression.activeLandwalks(projected, attacker, blockerController).isNotEmpty()) return false
+            } else {
+                val evaluator = PredicateEvaluator(cardRegistry)
+                val pair = BlockCheckContext(state, projected, attacker, blocker, blockerController, cardRegistry)
+                if (LandwalkRule(evaluator).check(pair) != null ||
+                    CantBeBlockedIfDefenderControlsRule(evaluator).check(pair) != null
+                ) return false
             }
-            fun walks(keyword: Keyword, land: String) =
-                keyword.name in aKeywords && defenderLands.any { projected.hasSubtype(it, land) } && keyword !in suppressed
-            if (walks(Keyword.SWAMPWALK, "Swamp")) return false
-            if (walks(Keyword.FORESTWALK, "Forest")) return false
-            if (walks(Keyword.ISLANDWALK, "Island")) return false
-            if (walks(Keyword.MOUNTAINWALK, "Mountain")) return false
-            if (walks(Keyword.PLAINSWALK, "Plains")) return false
-            if (walks(Keyword.DESERTWALK, "Desert")) return false
-            fun walksAny(keyword: Keyword, land: (EntityId) -> Boolean) =
-                keyword.name in aKeywords && defenderLands.any { projected.hasType(it, "LAND") && land(it) } &&
-                    keyword !in suppressed
-            if (walksAny(Keyword.NONBASIC_LANDWALK) { !projected.hasType(it, "BASIC") }) return false
-            if (walksAny(Keyword.LEGENDARY_LANDWALK) { projected.isLegendary(it) }) return false
         }
 
         // Attacker-side filter restrictions (e.g., "can't be blocked by creatures with power 2 or less")
@@ -175,7 +180,9 @@ object CombatMath {
                     if (blockerController != null && requiresAllDefendersToBlock(state, projected, attacker, cardRegistry) &&
                         projected.getBattlefieldControlledBy(blockerController).count { projected.isCreature(it) } > 1
                     ) return false
-                    for (ability in attackerDef.staticAbilities.filterIsInstance<CantBeBlockedBy>()) {
+                    // As the attacker's text reads now (CR 612.1): the engine judges the block by the
+                    // changed words, so the printed ones would plan blocks it rejects.
+                    for (ability in state.functioningPrintedStatics(attacker, cardRegistry).filterIsInstance<CantBeBlockedBy>()) {
                         if (ability.filter.scope is com.wingedsheep.sdk.scripting.filters.unified.Scope.Self && attackerController != null) {
                             val ctx = PredicateContext(controllerId = attackerController, sourceId = attacker)
                             if (predicateEvaluator.matches(state, projected, blocker, ability.blockerFilter, ctx)) {
@@ -246,11 +253,7 @@ object CombatMath {
                 state, projected, attacker, projected.getTypes(blocker), projected.getController(blocker)
             ) != null
         ) return true
-        if (projected.hasKeyword(attacker, "PROTECTION_FROM_EACH_OPPONENT")) {
-            val attackerController = projected.getController(attacker)
-            val blockerController = projected.getController(blocker)
-            if (attackerController != null && blockerController != null && attackerController != blockerController) return true
-        }
+        if (ControllerProtection.matchedQuality(state, projected, attacker, projected.getController(blocker)) != null) return true
         return SourceKindProtection.isProtectedFromObject(state, attacker, blocker)
     }
 
@@ -277,14 +280,10 @@ object CombatMath {
         attacker: EntityId,
         cardRegistry: CardRegistry,
     ): Boolean {
-        if (projected.hasLostAllAbilities(attacker)) return false
         fun CantBeBlockedUnlessAllDefendersBlock.onSelf() =
             filter.scope is com.wingedsheep.sdk.scripting.filters.unified.Scope.Self
-        val printed = state.getEntity(attacker)?.faceUpCardDefinition(cardRegistry)?.staticAbilities.orEmpty()
+        return (state.functioningPrintedStatics(attacker, cardRegistry) + projected.liveStaticGrantsOn(attacker))
             .any { it is CantBeBlockedUnlessAllDefendersBlock && it.onSelf() }
-        return printed || state.grantedStaticAbilities.any {
-            it.entityId == attacker && (it.ability as? CantBeBlockedUnlessAllDefendersBlock)?.onSelf() == true
-        }
     }
 
     /**
@@ -348,9 +347,13 @@ object CombatMath {
         return lethalForBlocker.coerceAtMost(aPower)
     }
 
+    /** What one hit from [source] deals to the creature [target]: its power, less what the target absorbs. */
+    fun hitOn(state: GameState, projected: ProjectedState, source: EntityId, target: EntityId): Int =
+        ((projected.getPower(source) ?: 0) - AbsorbInstances.total(state, projected, target)).coerceAtLeast(0)
+
     /**
      * Would [attacker] kill [defender] in regular combat?
-     * Accounts for power, toughness, existing damage, deathtouch, and indestructible.
+     * Accounts for power, toughness, existing damage, deathtouch, absorb, and indestructible.
      */
     fun wouldKillInCombat(
         state: GameState,
@@ -358,17 +361,17 @@ object CombatMath {
         attacker: EntityId,
         defender: EntityId
     ): Boolean {
-        val aPower = projected.getPower(attacker) ?: 0
         val aKeywords = projected.getKeywords(attacker)
         val dKeywords = projected.getKeywords(defender)
 
         if (Keyword.INDESTRUCTIBLE.name in dKeywords) return false
-        if (aPower <= 0) return false
+        val aDeals = hitOn(state, projected, attacker, defender)
+        if (aDeals <= 0) return false
         if (Keyword.DEATHTOUCH.name in aKeywords) return true
 
         val dToughness = projected.getToughness(defender) ?: 0
         val existingDamage = state.getEntity(defender)?.get<DamageComponent>()?.amount ?: 0
-        return aPower + existingDamage >= dToughness
+        return aDeals + existingDamage >= dToughness
     }
 
     /**
@@ -378,7 +381,7 @@ object CombatMath {
      * and double strikers deal damage, then a regular step in which every creature still alive
      * without first strike deals it. So a double striker hits twice, a first striker that kills
      * takes nothing back — deathtouch included — and marked damage counts. Indestructible survives.
-     * Board-only: no tricks, triggers or damage prevention.
+     * Absorb takes its N off each hit. Board-only: no tricks, triggers or other damage prevention.
      */
     fun duel(
         state: GameState,
@@ -388,8 +391,8 @@ object CombatMath {
     ): Pair<Boolean, Boolean> {
         val aKeywords = projected.getKeywords(attacker)
         val bKeywords = projected.getKeywords(blocker)
-        val aPower = projected.getPower(attacker) ?: 0
-        val bPower = projected.getPower(blocker) ?: 0
+        val aPower = hitOn(state, projected, attacker, blocker)
+        val bPower = hitOn(state, projected, blocker, attacker)
         val aLeft = (projected.getToughness(attacker) ?: 0) - (state.getEntity(attacker)?.get<DamageComponent>()?.amount ?: 0)
         val bLeft = (projected.getToughness(blocker) ?: 0) - (state.getEntity(blocker)?.get<DamageComponent>()?.amount ?: 0)
         val aIndestructible = Keyword.INDESTRUCTIBLE.name in aKeywords
@@ -604,16 +607,16 @@ object CombatMath {
             for (blocker in idle) {
                 val target = trampleBlocks.entries
                     .filter { (attacker, blockers) ->
-                        trampleOverflow(projected, attacker, blockers) > 0 &&
+                        trampleSpill(projected, attacker, blockers) > 0 &&
                             blocker in getValidBlockersFor(state, projected, attacker, listOf(blocker), cardRegistry) &&
                             (chumpBlocks || isWorthwhileBlock(state, projected, attacker, blocker))
                     }
-                    .maxByOrNull { (attacker, blockers) -> trampleOverflow(projected, attacker, blockers) }
+                    .maxByOrNull { (attacker, blockers) -> trampleSpill(projected, attacker, blockers) }
                     ?: continue
                 target.value += blocker
             }
         }
-        totalDamage += trampleBlocks.entries.sumOf { (attacker, blockers) -> trampleOverflow(projected, attacker, blockers) }
+        totalDamage += trampleBlocks.entries.sumOf { (attacker, blockers) -> trampleSpill(projected, attacker, blockers) }
 
         return totalDamage
     }
@@ -629,13 +632,21 @@ object CombatMath {
             (survivesFirstStrike(state, projected, attacker, blocker) &&
                 wouldKillInCombat(state, projected, blocker, attacker))
 
-    /** What a trampler still deals to the player through [blockers], each soaking its lethal share. */
-    private fun trampleOverflow(projected: ProjectedState, attacker: EntityId, blockers: List<EntityId>): Int {
-        val power = projected.getPower(attacker) ?: 0
-        val deathtouch = Keyword.DEATHTOUCH.name in projected.getKeywords(attacker)
-        val soaked = blockers.sumOf { if (deathtouch) 1 else (projected.getToughness(it) ?: 0) }
-        return (power - soaked).coerceAtLeast(0)
-    }
+    /** How many times [creature] deals combat damage in one combat: twice with double strike. */
+    fun combatHits(projected: ProjectedState, creature: EntityId): Int =
+        if (projected.hasKeyword(creature, Keyword.DOUBLE_STRIKE)) 2 else 1
+
+    /** All the combat damage [creature] deals in one combat. */
+    fun damageOverCombat(projected: ProjectedState, creature: EntityId): Int =
+        combatHits(projected, creature) * (projected.getPower(creature) ?: 0).coerceAtLeast(0)
+
+    /** What [attacker] must assign to [blocker] before its trample damage moves on. */
+    fun lethalShare(projected: ProjectedState, attacker: EntityId, blocker: EntityId): Int =
+        if (projected.hasKeyword(attacker, Keyword.DEATHTOUCH)) 1 else projected.getToughness(blocker) ?: 0
+
+    /** What a trampler still deals to the player through [blockers] in [hits] hits, each soaking its lethal share once. */
+    fun trampleSpill(projected: ProjectedState, attacker: EntityId, blockers: Collection<EntityId>, hits: Int = 1): Int =
+        (hits * (projected.getPower(attacker) ?: 0) - blockers.sumOf { lethalShare(projected, attacker, it) }).coerceAtLeast(0)
 
     /**
      * The least creature value [blockers] must throw away to survive [attackers] at [life] — the
@@ -714,7 +725,7 @@ object CombatMath {
     }
 
     private fun trampleOverflowIfAny(projected: ProjectedState, attacker: EntityId, blockers: List<EntityId>): Int =
-        if (Keyword.TRAMPLE.name in projected.getKeywords(attacker)) trampleOverflow(projected, attacker, blockers) else 0
+        if (Keyword.TRAMPLE.name in projected.getKeywords(attacker)) trampleSpill(projected, attacker, blockers) else 0
 
     /**
      * Get creatures controlled by [playerId] that can actually attack
@@ -739,6 +750,8 @@ object CombatMath {
         playerId: EntityId,
         entityId: EntityId,
         ignoreTapped: Boolean = false,
+        /** Judge the creature as if it already had haste — for a grant that is about to give it. */
+        ignoreSummoningSickness: Boolean = false,
     ): Boolean {
         val entity = state.getEntity(entityId)
         return projected.getController(entityId) == playerId &&
@@ -746,7 +759,8 @@ object CombatMath {
             (ignoreTapped || entity?.has<TappedComponent>() != true) &&
             !projected.cantAttack(entityId) &&
             Keyword.DEFENDER.name !in projected.getKeywords(entityId) &&
-            (entity?.has<com.wingedsheep.engine.state.components.battlefield.SummoningSicknessComponent>() != true ||
+            (ignoreSummoningSickness ||
+                entity?.has<com.wingedsheep.engine.state.components.battlefield.SummoningSicknessComponent>() != true ||
                 Keyword.HASTE.name in projected.getKeywords(entityId) ||
                 projected.canAttackAsThoughHasty(entityId))
     }

@@ -91,6 +91,8 @@ value class CounterType(val name: String) {
         /** +2/+2 counter (FEM — Soul Exchange). */
         val PLUS_TWO_PLUS_TWO = CounterType("PLUS_TWO_PLUS_TWO")
 
+        /** -2/-1 counter (ALL — Contagion). */
+        val MINUS_TWO_MINUS_ONE = CounterType("MINUS_TWO_MINUS_ONE")
         /** -2/-2 counter (FEM — Ebon Praetor). */
         val MINUS_TWO_MINUS_TWO = CounterType("MINUS_TWO_MINUS_TWO")
         val LOYALTY = CounterType("LOYALTY")
@@ -102,23 +104,31 @@ value class CounterType(val name: String) {
          * battle analogue of [LOYALTY].
          */
         val DEFENSE = CounterType("DEFENSE")
+        val STORY = CounterType("STORY")
         val CHARGE = CounterType("CHARGE")
+        val RALLY = CounterType("RALLY")
+        val COMPONENT = CounterType("COMPONENT")
         val GEM = CounterType("GEM")
         val GLYPH = CounterType("GLYPH")
         val MATRIX = CounterType("MATRIX")
         val HATCHLING = CounterType("HATCHLING")
         val SCREAM = CounterType("SCREAM")
         val SLEEP = CounterType("SLEEP")
+        val SLUMBER = CounterType("SLUMBER")
         val PIN = CounterType("PIN")
         val CARRION = CounterType("CARRION")
         val PUPA = CounterType("PUPA")
         val POISON = CounterType("POISON")
         val SILVER = CounterType("SILVER")
         val GOLD = CounterType("GOLD")
+        val PLOT = CounterType("PLOT")
         val PLAGUE = CounterType("PLAGUE")
+        val FURY = CounterType("FURY")
+        val SPITE = CounterType("SPITE")
         val TRAP = CounterType("TRAP")
         val FATE = CounterType("FATE")
         val DEPLETION = CounterType("DEPLETION")
+        val ECHO = CounterType("ECHO")
         val EGG = CounterType("EGG")
         val LORE = CounterType("LORE")
         val AIM = CounterType("AIM")
@@ -199,11 +209,18 @@ value class CounterType(val name: String) {
          */
         val FUSE = CounterType("FUSE")
 
+        /** Mine Layer marks a land for destruction when it next becomes tapped. */
+        val MINE = CounterType("MINE")
+
         /**
          * Foreshadow counter (IKO — Ominous Seas). A pure tally: one goes on each time its controller
          * draws a card, and removing eight of them pays for an 8/8 Kraken token.
          */
         val FORESHADOW = CounterType("FORESHADOW")
+
+        /** Plane counters track exposure and eruption while the plane remains face up. */
+        val EXPOSURE = CounterType("EXPOSURE")
+        val ERUPTION = CounterType("ERUPTION")
 
         /**
          * Luck counter (TSP — Gemstone Caverns). A marker: the land begins the game with one when put
@@ -212,9 +229,15 @@ value class CounterType(val name: String) {
         val LUCK = CounterType("LUCK")
         val CHORUS = CounterType("CHORUS")
         val DREAM = CounterType("DREAM")
+        val TAKEOVER = CounterType("TAKEOVER")
+        val DUTY = CounterType("DUTY")
         val QUEST = CounterType("QUEST")
         val GROWTH = CounterType("GROWTH")
+        val VORTEX = CounterType("VORTEX")
         val TIME = CounterType("TIME")
+
+        /** Fade counter, what fading counts down (CR 702.32a). */
+        val FADE = CounterType("FADE")
         val FEATHER = CounterType("FEATHER")
         val HOURGLASS = CounterType("HOURGLASS")
 
@@ -278,6 +301,10 @@ value class CounterType(val name: String) {
          * count to reduce an activated ability's cost. No inherent rule.
          */
         val PAGE = CounterType("PAGE")
+        val PETAL = CounterType("PETAL")
+        val SOOT = CounterType("SOOT")
+        val DESCENT = CounterType("DESCENT")
+        val ROPE = CounterType("ROPE")
 
         /**
          * Hoofprint counter (LRW — Hoofprints of the Stag). Passive storage counter with no inherent
@@ -302,6 +329,13 @@ value class CounterType(val name: String) {
          * removing the counter ends the animation (and moving it to another land doesn't start one).
          */
         val AWAKENING = CounterType("AWAKENING")
+
+        /**
+         * Bribery counter (CON — Gwafa Hazid, Profiteer). A pure marker with no inherent rule: the
+         * card's own static (`CantAttack` / `CantBlock` over creatures `withCounter(BRIBERY)`) keeps
+         * every marked creature out of combat, whoever's Gwafa put it there, while Gwafa is in play.
+         */
+        val BRIBERY = CounterType("BRIBERY")
 
         /**
          * Incarnation counter (M21 — Nine Lives). A pure marker with no inherent rule: Nine Lives
@@ -340,12 +374,17 @@ value class CounterType(val name: String) {
          * inherent rule.
          */
         val SOUL = CounterType("SOUL")
+        val CELL = CounterType("CELL")
+        val FETCH = CounterType("FETCH")
 
         /**
          * Divinity counter (CHK — Myojin cycle). Passive counter with no inherent rule; each Myojin's
          * own static and activated abilities check for or remove it.
          */
         val DIVINITY = CounterType("DIVINITY")
+
+        /** Marks a permanent for Geyadrone Dihada's protection and control effects. */
+        val CORRUPTION = CounterType("CORRUPTION")
 
         /**
          * Doom counter (ATQ — Armageddon Clock). Passive counter accumulated one-per-upkeep; the card
@@ -423,6 +462,7 @@ value class CounterType(val name: String) {
          */
         val DREAD = CounterType("DREAD")
         val SPORE = CounterType("SPORE")
+        val STRIFE = CounterType("STRIFE")
 
         /**
          * Incubation counter (FDN — Drake Hatcher). Passive storage counter with no inherent rule; the
@@ -526,6 +566,9 @@ value class CounterType(val name: String) {
          * NOT a keyword counter, so it is intentionally absent from `StateProjector.KEYWORD_COUNTER_MAP`.
          */
         val ENERGY = CounterType("ENERGY")
+
+        /** Ticket counters are kept on a player and can be proliferated (CR 122.1). */
+        val TICKET = CounterType("TICKET")
 
         /** Player counters whose inherent precombat-main trigger processes radiation. */
         val RAD = CounterType("RAD")
@@ -657,11 +700,20 @@ value class CounterType(val name: String) {
         val PRESSURE = CounterType("PRESSURE")
 
         /**
+         * Tower counter (EVE — Helix Pinnacle). Passive tally with no rule of its own: `{X}` adds X of
+         * them, and an intervening-if upkeep trigger wins the game at 100 or more.
+         */
+        val TOWER = CounterType("TOWER")
+
+        /**
          * Age counter (CR 702.24, cumulative upkeep). Each upkeep the cumulative upkeep trigger puts one on
          * its permanent and then charges the upkeep cost once per age counter; the counter itself has no
          * rule of its own (CR 702.24b: the counters aren't tied to any one instance of the ability).
          */
         val AGE = CounterType("AGE")
+
+        /** Mindbender Spores grants abilities that read and remove these markers. */
+        val FUNGUS = CounterType("FUNGUS")
 
         /**
          * Slime counter (VOW — Toxrill, the Corrosive). A pure marker with no inherent rule of its
@@ -743,6 +795,9 @@ value class CounterType(val name: String) {
          */
         val VOW = CounterType("VOW")
 
+        /** Sauron, Dino Devotee keeps its animation while this marker remains. */
+        val SAURIAN = CounterType("SAURIAN")
+
         /**
          * Impostor counter (MKM — Illicit Masquerade). A pure marker: the enchantment's dies trigger
          * keys off any impostor counter, including ones another source placed.
@@ -766,6 +821,8 @@ value class CounterType(val name: String) {
          * adds one when you sacrifice a token, and a Squirrel anthem reads the count.
          */
         val ACORN = CounterType("ACORN")
+        val CONTRACT = CounterType("CONTRACT")
+        val ODOR = CounterType("ODOR")
 
         /**
          * Ingredient counter (BLC — Communal Brewing). A tally with no inherent rule: the enters
@@ -801,6 +858,7 @@ value class CounterType(val name: String) {
          * card's own observer trigger reads it to destroy a marked permanent when it is dealt damage.
          */
         val BOUNTY = CounterType("BOUNTY")
+        val CAGE = CounterType("CAGE")
 
         /**
          * Hit counter (GRN — Etrata, the Silencer). A passive mark on **cards in exile** with no
@@ -859,6 +917,12 @@ value class CounterType(val name: String) {
          * card's upkeep trigger adds one, then creates a Soldier token for each muster counter.
          */
         val MUSTER = CounterType("MUSTER")
+
+        /**
+         * Shred counter (TOR — Cephalid Vandal). A passive tally with no inherent rule: the card's
+         * upkeep trigger adds one, then mills a card for each shred counter.
+         */
+        val SHRED = CounterType("SHRED")
 
         /**
          * Brain counter (PIP — Rex, Cyber-Hound). A pure marker on a card in exile: it grants nothing
@@ -971,6 +1035,9 @@ value class CounterType(val name: String) {
          */
         val KNOWLEDGE = CounterType("KNOWLEDGE")
 
+        /** Accumulated by the Baku and the Kamigawa flip creatures. */
+        val KI = CounterType("KI")
+
         /**
          * Phylactery counter (M19 — Phylactery Lich). A pure marker with no inherent rule: the Lich
          * puts one on an artifact you control as it enters, and its state trigger sacrifices it when
@@ -998,6 +1065,39 @@ value class CounterType(val name: String) {
          * destroys each opponent's creature that has one.
          */
         val PREY = CounterType("PREY")
+        /** A death counter marks a returned Bogardan Phoenix for exile when it dies again. */
+        val DEATH = CounterType("DEATH")
+
+        /** Corrosion compares the number of rust counters with each artifact's mana value. */
+        val RUST = CounterType("RUST")
+
+        /** Tempest counters. */
+        val ELIXIR = CounterType("ELIXIR")
+        val PAIN = CounterType("PAIN")
+        val TREASURE = CounterType("TREASURE")
+        val MAGNET = CounterType("MAGNET")
+        val DELAY = CounterType("DELAY")
+
+        /** Ice Age counters for Fylgja, Dread Wight, Chromatic Armor and Musician. */
+        val HEALING = CounterType("HEALING")
+        val PARALYZATION = CounterType("PARALYZATION")
+        val SLEIGHT = CounterType("SLEIGHT")
+        val MUSIC = CounterType("MUSIC")
+
+        /** Weatherlight counters for Roc Hatchling and Gemstone Mine. */
+        val SHELL = CounterType("SHELL")
+        val MINING = CounterType("MINING")
+
+        /** Homelands counters spent by Trade Caravan, Coral Reef, Orcish Mine and Serrated Arrows. */
+        val CURRENCY = CounterType("CURRENCY")
+        val POLYP = CounterType("POLYP")
+        val ORE = CounterType("ORE")
+        val WINCH = CounterType("WINCH")
+        val ARROW = CounterType("ARROW")
+        val ARROWHEAD = CounterType("ARROWHEAD")
+
+        /** Palliation counter (DIS — Palliation Accord). A spendable store with no inherent rule. */
+        val PALLIATION = CounterType("PALLIATION")
 
         /**
          * Unity counter (AER — Call for Unity). A tally with no inherent rule: the revolt end-step
@@ -1047,6 +1147,12 @@ value class CounterType(val name: String) {
          * one per creature, and removing five is the cost of its 5-damage ability.
          */
         val BLAZE = CounterType("BLAZE")
+        val BLESSING = CounterType("BLESSING")
+        val EVERYTHING = CounterType("EVERYTHING")
+        val RIBBON = CounterType("RIBBON")
+        val AEGIS = CounterType("AEGIS")
+        val CONTESTED = CounterType("CONTESTED")
+        val NECRODERMIS = CounterType("NECRODERMIS")
 
         /**
          * Eon counter (ZEN — Magosi, the Waterveil). Passive store with no inherent rule: the land's
@@ -1061,6 +1167,10 @@ value class CounterType(val name: String) {
          * damage to its controller removes one.
          */
         val FILIBUSTER = CounterType("FILIBUSTER")
+
+        /** Alliances tallies for Diseased Vermin and Rogue Skycaptain. */
+        val INFECTION = CounterType("INFECTION")
+        val WAGE = CounterType("WAGE")
 
         /**
          * Eyeball counter (DKA — Jar of Eyeballs). Passive tally with no inherent rule: the artifact's
@@ -1082,26 +1192,35 @@ value class CounterType(val name: String) {
             MINUS_ZERO_MINUS_TWO,
             PLUS_ONE_PLUS_TWO,
             PLUS_TWO_PLUS_TWO,
+            MINUS_TWO_MINUS_ONE,
             MINUS_TWO_MINUS_TWO,
             LOYALTY,
             DEFENSE,
+            STORY,
             CHARGE,
+            RALLY,
+            COMPONENT,
             GEM,
             GLYPH,
             MATRIX,
             HATCHLING,
             SCREAM,
             SLEEP,
+            SLUMBER,
             PIN,
             CARRION,
             PUPA,
             POISON,
             SILVER,
             GOLD,
+            PLOT,
             PLAGUE,
+            FURY,
+            SPITE,
             TRAP,
             FATE,
             DEPLETION,
+            ECHO,
             EGG,
             LORE,
             AIM,
@@ -1129,13 +1248,20 @@ value class CounterType(val name: String) {
             COIN,
             FLOOD,
             FUSE,
+            MINE,
             FORESHADOW,
+            EXPOSURE,
+            ERUPTION,
             LUCK,
             CHORUS,
             DREAM,
+            DUTY,
+            TAKEOVER,
             QUEST,
             GROWTH,
+            VORTEX,
             TIME,
+            FADE,
             FEATHER,
             HOURGLASS,
             DECAYED,
@@ -1147,6 +1273,10 @@ value class CounterType(val name: String) {
             WIND,
             NEST,
             PAGE,
+            PETAL,
+            SOOT,
+            DESCENT,
+            ROPE,
             HOOFPRINT,
             MANNEQUIN,
             AWAKENING,
@@ -1155,7 +1285,10 @@ value class CounterType(val name: String) {
             BLOODSTAIN,
             BLOOD,
             SOUL,
+            CELL,
+            FETCH,
             DIVINITY,
+            CORRUPTION,
             DOOM,
             DESPAIR,
             POSSESSION,
@@ -1166,6 +1299,7 @@ value class CounterType(val name: String) {
             LEVEL,
             DREAD,
             SPORE,
+            STRIFE,
             INCUBATION,
             FELLOWSHIP,
             BAIT,
@@ -1177,6 +1311,7 @@ value class CounterType(val name: String) {
             FILM,
             SKEWER,
             ENERGY,
+            TICKET,
             RAD,
             EXPERIENCE,
             ICE,
@@ -1191,7 +1326,9 @@ value class CounterType(val name: String) {
             HUNGER,
             PETRIFICATION,
             PRESSURE,
+            TOWER,
             AGE,
+            FUNGUS,
             SLIME,
             OIL,
             JAVELIN,
@@ -1202,16 +1339,20 @@ value class CounterType(val name: String) {
             BLOODLINE,
             INVITATION,
             VOW,
+            SAURIAN,
             IMPOSTOR,
             DEVOTION,
             THEFT,
             ACORN,
+            CONTRACT,
+            ODOR,
             INGREDIENT,
             TRAINING,
             MIRE,
             COLLECTION,
             REPRIEVE,
             BOUNTY,
+            CAGE,
             HIT,
             CORPSE,
             BRICK,
@@ -1221,6 +1362,7 @@ value class CounterType(val name: String) {
             ENLIGHTENED,
             PHYRESIS,
             MUSTER,
+            SHRED,
             BRAIN,
             HATCHING,
             INTERVENTION,
@@ -1238,10 +1380,31 @@ value class CounterType(val name: String) {
             TASK,
             HOUR,
             KNOWLEDGE,
+            KI,
             PHYLACTERY,
             PEACE,
             PROMOTION,
             PREY,
+            DEATH,
+            RUST,
+            ELIXIR,
+            PAIN,
+            TREASURE,
+            MAGNET,
+            DELAY,
+            HEALING,
+            PARALYZATION,
+            SLEIGHT,
+            MUSIC,
+            SHELL,
+            MINING,
+            CURRENCY,
+            POLYP,
+            ORE,
+            WINCH,
+            ARROW,
+            ARROWHEAD,
+            PALLIATION,
             UNITY,
             VELOCITY,
             FEEDING,
@@ -1249,9 +1412,18 @@ value class CounterType(val name: String) {
             CRYSTAL,
             MANIFESTATION,
             BLAZE,
+            BLESSING,
+            EVERYTHING,
+            RIBBON,
+            AEGIS,
+            CONTESTED,
+            NECRODERMIS,
             EON,
             FILIBUSTER,
+            INFECTION,
+            WAGE,
             EYEBALL,
+            BRIBERY,
         )
 
         /**

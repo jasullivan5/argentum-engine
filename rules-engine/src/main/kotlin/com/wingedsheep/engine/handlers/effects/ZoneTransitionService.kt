@@ -1,84 +1,92 @@
 package com.wingedsheep.engine.handlers.effects
 
-import com.wingedsheep.engine.state.components.identity.revertTextBoxExchange
-import com.wingedsheep.engine.state.components.battlefield.chosenCreatureChoice
-import com.wingedsheep.engine.state.components.identity.copiableDoubleFacedComponent
-import com.wingedsheep.engine.state.components.identity.copiableNumericKeywords
-import com.wingedsheep.engine.state.components.identity.copiableCardComponent
-import com.wingedsheep.engine.state.components.identity.TextChanges
-import com.wingedsheep.engine.state.components.identity.TextReplacementComponent
-import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.state.components.identity.entryReplacements
 import com.wingedsheep.engine.core.CardExiledWithMadnessEvent
 import com.wingedsheep.engine.core.CardsDiscardedEvent
 import com.wingedsheep.engine.core.CardsMilledEvent
 import com.wingedsheep.engine.core.CountersAddedEvent
+import com.wingedsheep.engine.core.GameEvent as EngineGameEvent
 import com.wingedsheep.engine.core.ZoneChangeEvent
 import com.wingedsheep.engine.core.ZoneTransitionCause
-import com.wingedsheep.engine.core.GameEvent as EngineGameEvent
+import com.wingedsheep.engine.event.LookBackGrants
+import com.wingedsheep.engine.event.withHostDeparture
 import com.wingedsheep.engine.handlers.EffectContext
+import com.wingedsheep.engine.handlers.PUBLIC_OBJECT_ZONES
+import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.handlers.effects.copy.withCopyIdentity
+import com.wingedsheep.engine.handlers.effects.permanent.types.restoreDfcFrontFace
+import com.wingedsheep.engine.handlers.effects.permanent.types.stampDoubleFacedFrontFace
+import com.wingedsheep.engine.handlers.effects.permanent.types.withFaceIntrinsicComponents
+import com.wingedsheep.engine.handlers.effects.zones.EntryLocks
+import com.wingedsheep.engine.mechanics.daynight.DayNightService
 import com.wingedsheep.engine.mechanics.layers.SerializableModification
 import com.wingedsheep.engine.mechanics.layers.StaticAbilityHandler
-import com.wingedsheep.engine.mechanics.daynight.DayNightService
 import com.wingedsheep.engine.registry.CardRegistry
-import com.wingedsheep.engine.handlers.effects.zones.EntryLocks
 import com.wingedsheep.engine.state.ComponentContainer
-import com.wingedsheep.engine.event.withHostDeparture
 import com.wingedsheep.engine.state.GameState
-import com.wingedsheep.engine.state.components.stack.withHostDeparture
+import com.wingedsheep.engine.state.ObjectRef
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.*
+import com.wingedsheep.engine.state.components.battlefield.chosenCreatureChoice
+import com.wingedsheep.engine.state.components.battlefield.withCastChoice
 import com.wingedsheep.engine.state.components.combat.*
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.CommanderComponent
 import com.wingedsheep.engine.state.components.identity.CommanderZoneChoiceAskedComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
-import com.wingedsheep.engine.handlers.effects.permanent.types.restoreDfcFrontFace
-import com.wingedsheep.engine.handlers.effects.permanent.types.stampDoubleFacedFrontFace
-import com.wingedsheep.engine.handlers.effects.permanent.types.withFaceIntrinsicComponents
 import com.wingedsheep.engine.state.components.identity.DoubleFacedComponent
-import com.wingedsheep.engine.handlers.effects.copy.withCopyIdentity
-import com.wingedsheep.engine.state.components.identity.FlippedComponent
-import com.wingedsheep.engine.state.components.identity.PutIntoGraveyardThisTurnComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
-import com.wingedsheep.engine.state.components.identity.MadnessExiledComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownModeComponent
-import com.wingedsheep.sdk.scripting.effects.FaceDownMode
-import com.wingedsheep.engine.state.components.identity.PlayWithFixedAlternativeManaCostComponent
+import com.wingedsheep.engine.state.components.identity.FlippedComponent
+import com.wingedsheep.engine.state.components.identity.MadnessExiledComponent
 import com.wingedsheep.engine.state.components.identity.MorphDataComponent
+import com.wingedsheep.engine.state.components.identity.PlayWithFixedAlternativeManaCostComponent
+import com.wingedsheep.engine.state.components.identity.PutIntoGraveyardThisTurnComponent
 import com.wingedsheep.engine.state.components.identity.RevealedToComponent
+import com.wingedsheep.engine.state.components.identity.TextChanges
+import com.wingedsheep.engine.state.components.identity.TextReplacementComponent
 import com.wingedsheep.engine.state.components.identity.TokenComponent
-import com.wingedsheep.engine.state.components.player.CardsDiscardedThisTurnComponent
-import com.wingedsheep.engine.state.components.player.CardsLeftGraveyardThisTurnComponent
-import com.wingedsheep.engine.state.components.player.PermanentsPutIntoHandFromBattlefieldThisTurnComponent
-import com.wingedsheep.engine.state.components.player.PermanentDestructionRecord
-import com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent
-import com.wingedsheep.engine.state.components.player.CardsPutIntoExileThisTurnComponent
-import com.wingedsheep.engine.state.components.player.CreatureDeathsThisTurnComponent
+import com.wingedsheep.engine.state.components.identity.copiableCardComponent
+import com.wingedsheep.engine.state.components.identity.copiableDoubleFacedComponent
+import com.wingedsheep.engine.state.components.identity.copiableNumericKeywords
+import com.wingedsheep.engine.state.components.identity.faceUpCardDefinition
+import com.wingedsheep.engine.state.components.identity.revertTextBoxExchange
 import com.wingedsheep.engine.state.components.player.ArtifactsDiedThisTurnComponent
-import com.wingedsheep.engine.state.components.player.PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent
-import com.wingedsheep.engine.state.components.player.PermanentsWithCountersPutIntoGraveyardThisTurnComponent
 import com.wingedsheep.engine.state.components.player.CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent
 import com.wingedsheep.engine.state.components.player.CardTypesReturnedToHandFromBattlefieldThisTurnComponent
+import com.wingedsheep.engine.state.components.player.CardsDiscardedThisTurnComponent
+import com.wingedsheep.engine.state.components.player.CardsLeftGraveyardThisTurnComponent
+import com.wingedsheep.engine.state.components.player.CardsPutIntoExileThisTurnComponent
+import com.wingedsheep.engine.state.components.player.CardsPutIntoGraveyardByOriginThisTurnComponent
+import com.wingedsheep.engine.state.components.player.CardsPutIntoGraveyardThisTurnComponent
+import com.wingedsheep.engine.state.components.player.CreatureCardsPutIntoGraveyardThisTurnComponent
+import com.wingedsheep.engine.state.components.player.CreatureDeathsThisTurnComponent
+import com.wingedsheep.engine.state.components.player.CreatureLeftBattlefieldThisTurnComponent
 import com.wingedsheep.engine.state.components.player.CreaturesDiedThisTurnComponent
 import com.wingedsheep.engine.state.components.player.NonTokenCreaturesDiedThisTurnComponent
 import com.wingedsheep.engine.state.components.player.OpponentCreaturesExiledThisTurnComponent
+import com.wingedsheep.engine.state.components.player.PermanentDestructionRecord
 import com.wingedsheep.engine.state.components.player.PermanentEnteredFaceDownThisTurnComponent
 import com.wingedsheep.engine.state.components.player.PermanentLeftBattlefieldThisTurnComponent
-import com.wingedsheep.engine.state.components.player.CreatureLeftBattlefieldThisTurnComponent
+import com.wingedsheep.engine.state.components.player.PermanentsDestroyedThisTurnComponent
+import com.wingedsheep.engine.state.components.player.PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent
+import com.wingedsheep.engine.state.components.player.PermanentsPutIntoHandFromBattlefieldThisTurnComponent
 import com.wingedsheep.engine.state.components.player.PermanentsSacrificedThisTurnComponent
-import com.wingedsheep.engine.state.components.player.CreatureCardsPutIntoGraveyardThisTurnComponent
-import com.wingedsheep.engine.state.components.player.CardsPutIntoGraveyardByOriginThisTurnComponent
-import com.wingedsheep.engine.state.components.player.CardsPutIntoGraveyardThisTurnComponent
+import com.wingedsheep.engine.state.components.player.PermanentsWithCountersPutIntoGraveyardThisTurnComponent
 import com.wingedsheep.engine.state.components.player.PlayerDescendedThisTurnComponent
+import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent
+import com.wingedsheep.engine.state.components.stack.EntitySnapshot
+import com.wingedsheep.engine.state.components.stack.withHostDeparture
+import com.wingedsheep.sdk.core.AbilityFlag
 import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Phase
 import com.wingedsheep.sdk.core.TypeLine
 import com.wingedsheep.sdk.core.Zone
+import com.wingedsheep.sdk.dsl.DynamicAmounts
+import com.wingedsheep.sdk.model.CharacteristicValue
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.EntersTapped
-import com.wingedsheep.engine.event.LookBackGrants
-import com.wingedsheep.engine.state.components.battlefield.withCastChoice
-import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent
+import com.wingedsheep.sdk.scripting.effects.FaceDownMode
 import com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent
 
 
@@ -114,12 +122,14 @@ data class ZoneEntryOptions(
      * the printed riot replacement/static abilities that would read a recorded `MODE` choice.
      */
     val grantedRiotModes: List<String> = emptyList(),
+    /** What the entrant devoured, sacrificed before the move ([EffectEntryChoices], CR 702.82a). */
+    val devoured: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot> = emptyList(),
     /**
      * Effect-supplied counters are part of entry, including counter replacements and prevention.
      * Each one's `onlyIf` is read off the entrant's prospective characteristics.
      */
     val entryCounters: List<SuppliedEntryCounter> = emptyList(),
-    /** Original board for one simultaneous entry event; excludes other entrants' global replacements. */
+    /** Original battlefield for one simultaneous event, before any entries or departures. */
     val entryCounterReplacementState: GameState? = null,
     /** Opaque game-local token shared only by cards entering in this instruction. */
     val simultaneousEntryGroup: String? = null,
@@ -172,14 +182,21 @@ data class ZoneEntryOptions(
      */
     val emergeSacrifice: Boolean = false,
     /**
-     * The player performing a move into a library — the one who chose the card and watched where
-     * it landed, and so the one who may keep seeing it (CR 400.2). Only consulted for a
-     * [Zone.LIBRARY] destination at a known position; see
+     * The player performing the move, who may differ from both owner and entry controller.
+     * Used by "whenever a player puts … onto the battlefield" and by library moves where that
+     * player chose the card and watched where it landed (CR 400.2). For known positions see
      * [com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils.placementAudience].
      *
      * Left `null` by callers with no player behind the move, which yields no knowledge for anyone.
      */
-    val libraryMoverId: EntityId? = null,
+    val moverId: EntityId? = null,
+    /**
+     * True when a resolving madness ability moves the card it didn't cast out of exile, the one move
+     * after which effects referencing the discarded card still find it (CR 400.7k).
+     */
+    val uncastMadness: Boolean = false,
+    /** Original spell/ability controller, even when a player loop rebinds the mover. */
+    val shuffleControllerId: EntityId? = null,
     /**
      * True when a move into a library is revealed to every player on the way in, which makes the
      * placement public knowledge rather than the mover's alone. Independent of the source zone —
@@ -297,6 +314,19 @@ class ZoneTransitionService(
     /** Evaluates the `unless` clause of an entering card's own [EntersTapped]. */
     private val conditionEvaluator = predicateEvaluator.conditions
 
+    /** Phases in what the departed [sources] held "until it leaves the battlefield". */
+    fun phaseInHeldBy(state: GameState, sources: Collection<EntityId>): Pair<GameState, List<EngineGameEvent>> {
+        var current = state
+        val events = mutableListOf<EngineGameEvent>()
+        for (source in sources) {
+            val (next, more) = com.wingedsheep.engine.handlers.effects.permanent.phasing.LinkedPhaseIn
+                .onSourceLeft(current, source, cardRegistry, predicateEvaluator)
+            current = next
+            events += more
+        }
+        return current to events
+    }
+
     /**
      * Move one entity between zones with full cleanup + setup.
      *
@@ -314,6 +344,52 @@ class ZoneTransitionService(
         destinationZone: Zone,
         options: ZoneEntryOptions = ZoneEntryOptions(),
         fromZoneKey: ZoneKey? = null
+    ): ZoneTransitionResult {
+        if (state.variants != null && entityId in state.faceUpVariants) {
+            return ZoneTransitionResult(state, emptyList())
+        }
+        val moved = move(state, entityId, destinationZone, options, fromZoneKey)
+        // An optional replacement ("you may … instead") this move met: record the question it
+        // couldn't ask, or the accepted arrival, for the action processor (OptionalReplacements).
+        val redirect = moved.redirectResult ?: return moved
+        if (redirect.unaskedOptional == null && !redirect.acceptedOptional) return moved
+        // A member of a simultaneous event shares the event's look-back; a lone move is its own event.
+        val event = options.lookBackGrants?.event ?: state.nextObjectGeneration
+        return moved.copy(state = com.wingedsheep.engine.replacement.OptionalReplacements.note(moved.state, entityId, redirect, event))
+    }
+
+    /**
+     * A card off the battlefield can be enchanted ("Enchant creature card in a graveyard",
+     * Animate Dead). When it leaves that zone the Aura becomes unattached on the spot
+     * (CR 701.3d: "the object leaves the zone it was in") — the card is a new object
+     * (CR 400.7), even when it comes back under the same entity id — and the CR 704.5m
+     * state-based action then puts the unattached Aura into its owner's graveyard unless an
+     * effect attaches it again first. (A battlefield host's attachments are instead marked
+     * and judged by that state-based action, after leaves-trigger detection.)
+     */
+    private fun unattachFromCard(state: GameState, cardId: EntityId, events: MutableList<EngineGameEvent>): GameState {
+        val attachedIds = state.getEntity(cardId)
+            ?.get<com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent>()?.attachedIds.orEmpty()
+        if (attachedIds.isEmpty()) return state
+        var current = state
+        for (attachmentId in attachedIds) {
+            if (current.getEntity(attachmentId)
+                    ?.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId != cardId) continue
+            val (detached, unattachEvents) = ZoneMovementUtils.unattachEmittingEvent(current, attachmentId)
+            current = detached
+            events.addAll(unattachEvents)
+        }
+        return current.updateEntity(cardId) {
+            it.without<com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent>()
+        }
+    }
+
+    private fun move(
+        state: GameState,
+        entityId: EntityId,
+        destinationZone: Zone,
+        options: ZoneEntryOptions,
+        fromZoneKey: ZoneKey?
     ): ZoneTransitionResult {
         // 1. Look up entity info
         val container = state.getEntity(entityId)
@@ -338,89 +414,6 @@ class ZoneTransitionService(
             return ZoneTransitionResult(state, emptyList())
         }
 
-        // 2. Capture last-known info if leaving battlefield (assembled into one EntitySnapshot
-        // below). The +1/+1, -1/-1, and total counter counts are derived from this map by the
-        // snapshot's accessors, so they are no longer captured as separate scalars.
-        var lastKnownCounters: Map<CounterType, Int> = emptyMap()
-        var lastKnownPower: Int? = null
-        var lastKnownToughness: Int? = null
-        var lastKnownTypeLine: TypeLine? = null
-        var lastKnownKeywords: Set<String> = emptySet()
-        var lastKnownLostAllAbilities = false
-        var lastKnownAttachedTo = options.lastKnownAttachedTo
-        var lastKnownBlockingOrBlockedByIds: List<EntityId> = emptyList()
-        var lastKnownWasAttacking = false
-        var lastKnownWasBlocking = false
-        var lastKnownAttackedDefenderId: EntityId? = null
-        var lastKnownWasToken = false
-        var lastKnownCreatedBy: EntityId? = null
-        var lastKnownDamageDealtByPlayers: Map<EntityId, Int> = emptyMap()
-        var lastKnownDamageSources: Set<com.wingedsheep.engine.state.components.battlefield.DamageSourceLki> = emptySet()
-        // The {X} this permanent was cast with (DynamicAmount.CastX), captured before the
-        // CastChoicesComponent is stripped so dies/leaves triggers reading CastX still see it
-        // as last-known information (CR 603.10a).
-        var lastKnownCastX: Int? = null
-        var lastKnownWasFaceDown = false
-
-        if (leavingBattlefield) {
-            val countersComponent = container.get<CountersComponent>()
-            lastKnownCounters = countersComponent?.counters?.filterValues { it > 0 } ?: emptyMap()
-            val projected = state.projectedState
-            lastKnownPower = projected.getPower(entityId)
-            lastKnownToughness = projected.getToughness(entityId)
-            // Capture the projected typeLine so leaves-battlefield triggers see types/subtypes
-            // granted by continuous effects (e.g., Ygra makes other creatures Food artifacts).
-            lastKnownTypeLine = buildProjectedTypeLine(cardComponent, state, entityId)
-            // Capture projected keywords so dies/leaves triggers can check keyword filters
-            // (e.g., Jackdaw Savior: "whenever a creature you control with flying dies").
-            lastKnownKeywords = projected.getKeywords(entityId)
-            // Capture whether the entity had its abilities stripped at leaving time so the
-            // dies / leaves-battlefield detectors can suppress the entity's own triggers
-            // (e.g., Xu-Ifit reanimating Festering Goblin without its "When this dies" trigger).
-            lastKnownLostAllAbilities = projected.hasLostAllAbilities(entityId)
-            if (lastKnownAttachedTo == null) {
-                lastKnownAttachedTo = container.get<AttachedToComponent>()?.targetId
-            }
-            // CR 509 combat pairing, captured before the cross-references are torn down: the
-            // creatures blocking this one (its BlockedComponent) and the creatures it was blocking
-            // (its BlockingComponent). Read by "destroy all creatures blocking or blocked by it".
-            run {
-                val blockingThis = container.get<BlockedComponent>()?.blockerIds ?: emptyList()
-                val blockedByThis = container.get<BlockingComponent>()?.blockedAttackerIds ?: emptyList()
-                lastKnownBlockingOrBlockedByIds = (blockingThis + blockedByThis).distinct()
-            }
-            // Whether it was still an attacking creature as it left (CR 506.4), captured before
-            // cleanupCombatReferences strips the live AttackingComponent — "draw a card if it was
-            // attacking" (Garna, Bloodfist of Keld) resolves after the death, so it can only read
-            // last known information (CR 608.2h).
-            lastKnownWasAttacking = container.has<AttackingComponent>()
-            lastKnownWasBlocking = container.has<BlockingComponent>()
-            // …and *what* it was attacking. CR 802.2a keeps naming a defending player after the
-            // creature "is no longer attacking" — the player it *was* attacking before it left
-            // combat — so an ability that outlives its own attacking source still has an answer.
-            // Mindstab Thrull sacrifices itself before the defending player discards.
-            lastKnownAttackedDefenderId = container.get<AttackingComponent>()?.defenderId
-            lastKnownWasToken = container.has<TokenComponent>()
-            // Which permanent minted this one — a token is gone from state by the time a
-            // leaves-the-battlefield trigger gates (CR 704.5d), so "when the token leaves the
-            // battlefield" (Dance of Many) can only recognise *its own* token from here.
-            lastKnownCreatedBy = container
-                .get<com.wingedsheep.engine.state.components.identity.CreatedByComponent>()?.creatorId
-            lastKnownDamageDealtByPlayers =
-                container.get<DamageDealtByPlayersThisTurnComponent>()?.perPlayer ?: emptyMap()
-            lastKnownDamageSources =
-                container.get<com.wingedsheep.engine.state.components.battlefield.DamagedBySourcesThisTurnComponent>()
-                    ?.sources ?: emptySet()
-            lastKnownCastX = container
-                .get<com.wingedsheep.engine.state.components.battlefield.CastChoicesComponent>()?.x
-            // A card is turned face up as it leaves the battlefield for a graveyard (CR 708.4), and
-            // the battlefield entity is gone by trigger-gating time either way, so "whenever a
-            // face-down creature you control dies" (Yarus, Roar of the Old Gods) has to read this
-            // as last-known information (CR 608.2h).
-            lastKnownWasFaceDown = container
-                .has<com.wingedsheep.engine.state.components.identity.FaceDownComponent>()
-        }
-
         // 3. Check zone change redirect (unless skipped)
         val redirectResult = if (!options.skipZoneChangeRedirect) {
             ZoneMovementUtils.checkZoneChangeRedirect(
@@ -430,9 +423,15 @@ class ZoneTransitionService(
                 // battlefield yet to replace their entry.
                 battlefieldSourceState = options.entryCounterReplacementState ?: state,
                 predicateEvaluator = predicateEvaluator,
+                // A wipe moved one object at a time froze each member's granted abilities first.
+                frozenOwnGrants = options.lookBackGrants?.ownGrantedReplacements,
+                entryCopy = options.entryCopy, entryController = options.controllerId, faceDownEntry = options.faceDown,
                 entersAsCreature = {
+                    // Judged on the same board as the entry itself: without the others entering with it.
                     EntryCharacteristics.wouldBeCreature(
-                        state, entityId, options.controllerId, options.entryCopy, options.faceDown,
+                        EntersWithReplacements.prospectiveEntryView(
+                            state, entityId, options.entryCounterReplacementState),
+                        entityId, options.controllerId, options.entryCopy, options.faceDown,
                         cardRegistry, predicateEvaluator, options.entersWith
                     )
                 }
@@ -441,6 +440,13 @@ class ZoneTransitionService(
             ZoneChangeRedirectResult(destinationZone)
         }
         val actualDestZone = redirectResult.destinationZone
+        // The redirect's own entry counters join the mover's, so counter replacements see one event.
+        @Suppress("NAME_SHADOWING")
+        val options = if (redirectResult.counters.isEmpty()) options else options.copy(
+            entryCounters = options.entryCounters + redirectResult.counters.map { (type, count) ->
+                SuppliedEntryCounter(type, count = count)
+            }
+        )
 
         // An entry prohibition ("permanent cards in graveyards can't enter the battlefield") beats
         // whatever directed the move (CR 101.2): the card stays where it is, as an instant would
@@ -462,13 +468,24 @@ class ZoneTransitionService(
         // enter (CR 614.12), copy included. A face-down entry has no abilities (CR 708.2) and a
         // battlefield-to-battlefield move is not an entry.
         if (actualDestZone == Zone.BATTLEFIELD && fromZone != Zone.BATTLEFIELD &&
-            !options.paidToEnter && !options.faceDown &&
-            EntryPayment.enteringCost(state, entityId, options.entryCopy, cardRegistry, predicateEvaluator, options.controllerId) != null
+            !options.paidToEnter && !options.faceDown
         ) {
-            if (fromZone == Zone.GRAVEYARD) {
-                return ZoneTransitionResult(state, emptyList(), redirectResult, actualDestination = Zone.GRAVEYARD)
+            val cost = EntryPayment.enteringCost(
+                state, entityId, options.entryCopy, cardRegistry, predicateEvaluator, options.controllerId
+            )
+            if (cost != null && !EntryCharacteristics.wouldLoseAllAbilities(
+                    state, entityId, options.controllerId, cardRegistry, predicateEvaluator
+                )
+            ) {
+                EntryPayment.sacrificeAll(state, options.controllerId ?: ownerId, entityId, cost, this)?.let { sacrifice ->
+                    val entry = move(sacrifice.state, entityId, destinationZone, options.copy(paidToEnter = true), currentZoneKey)
+                    return entry.copy(events = sacrifice.events + entry.events)
+                }
+                if (fromZone == Zone.GRAVEYARD) {
+                    return ZoneTransitionResult(state, emptyList(), redirectResult, actualDestination = Zone.GRAVEYARD)
+                }
+                return moveToZone(state, entityId, Zone.GRAVEYARD, ZoneEntryOptions(), currentZoneKey)
             }
-            return moveToZone(state, entityId, Zone.GRAVEYARD, ZoneEntryOptions(), currentZoneKey)
         }
 
         // A redirect into the library places the card where it says — shuffled in (Darksteel
@@ -482,23 +499,24 @@ class ZoneTransitionService(
         // ControllerComponent, so a battlefield exit must read the projected controller first —
         // it becomes the last-known controller (CR 608.2h) carried on the snapshot and credited
         // by the per-player LTB/death trackers below.
+        // One of several permanents leaving at once is remembered as it was before any of them left
+        // (CR 603.10a), not without what an earlier one of them was still giving it.
+        val beforeEvent = options.lookBackGrants?.permanent
+            ?.takeIf { leavingBattlefield && it.objectRef == oldObject }
         val controllerId = if (leavingBattlefield) {
-            state.projectedState.getController(entityId)
+            beforeEvent?.controllerId ?: state.projectedState.getController(entityId)
                 ?: container.get<ControllerComponent>()?.playerId
                 ?: ownerId
         } else {
             ownerId
         }
 
-        // "Enters under the control of an opponent of your choice" (Captive Audience): the opponent
-        // was asked before the move (EffectEntryChoices) and is who it enters under.
-        val destControllerId = (if (actualDestZone == Zone.BATTLEFIELD && !options.faceDown) {
-            ChosenEntryController.of(
-                options.entryCopy?.copiedCard?.let { cardRegistry.getCard(it.cardDefinitionId) }
-                    ?: cardRegistry.getCard(cardComponent.cardDefinitionId),
-                options.entryChoices,
-            )
-        } else null) ?: options.controllerId ?: ownerId
+        val destControllerId = controllerOnEntry(state, entityId, cardComponent, fromZone, actualDestZone, ownerId, options)
+        if (actualDestZone == Zone.BATTLEFIELD && fromZone != Zone.BATTLEFIELD &&
+            EntryLocks.controllerHasLeft(state, destControllerId)
+        ) {
+            return ZoneTransitionResult(state, emptyList(), redirectResult, actualDestination = fromZone)
+        }
         val destZoneKey = if (actualDestZone == Zone.BATTLEFIELD) {
             ZoneKey(destControllerId, actualDestZone)
         } else {
@@ -509,149 +527,29 @@ class ZoneTransitionService(
         // In particular they must not run battlefield exit cleanup or emit a fictional move.
         if (fromZone == actualDestZone && actualDestZone != Zone.EXILE &&
             (currentZoneKey == destZoneKey || actualDestZone in setOf(Zone.BATTLEFIELD, Zone.STACK, Zone.COMMAND))) {
-            var retained = state
-            val retainedEvents = mutableListOf<EngineGameEvent>()
-            if (actualDestZone == Zone.LIBRARY) {
-                retained = retained.removeFromZone(currentZoneKey, entityId)
-                retained = placeInLibrary(retained, entityId, destZoneKey, effectiveLibraryPlacement)
-                if (effectiveLibraryPlacement is LibraryPlacement.Shuffled) {
-                    retained = com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils
-                        .clearLibraryReveals(retained, ownerId)
-                    retainedEvents.add(com.wingedsheep.engine.core.LibraryShuffledEvent(ownerId))
-                } else {
-                    retainedEvents.add(com.wingedsheep.engine.core.LibraryReorderedEvent(ownerId, 1))
-                }
-                retained = com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils
-                    .setPlacementKnowledge(
-                        retained, listOf(entityId),
-                        com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils.placementAudience(
-                            fromZone = fromZone,
-                            publiclyRevealed = options.libraryMovePublic,
-                            moverId = options.libraryMoverId,
-                            allPlayers = retained.turnOrder,
-                            knownPosition = effectiveLibraryPlacement !is LibraryPlacement.Shuffled
-                        )
-                    )
-            }
-            val extra = redirectResult.additionalEffect
-            if (extra != null) {
-                val (afterExtra, extraEvents) = ZoneMovementUtils.applyReplacementAdditionalEffect(
-                    this, retained, extra, redirectResult.effectControllerId, entityId,
-                    sourceId = redirectResult.effectSourceId, riderTiming = redirectResult.riderTiming
-                )
-                retained = afterExtra
-                retainedEvents.addAll(extraEvents.map { event ->
-                    if (event is ZoneChangeEvent) event.copy(transitionCause = ZoneTransitionCause.REPLACEMENT_ADDITIONAL)
-                    else event
-                })
-            }
-            return ZoneTransitionResult(
-                retained, retainedEvents, redirectResult, actualDestZone,
-                retainedEvents.filterIsInstance<ZoneChangeEvent>().map { event ->
-                    ZoneTransitionOutcome(event.oldObject, event.newObject, event.fromZone, event.toZone,
-                        event.requestedDestination, ZoneTransitionCause.REPLACEMENT_ADDITIONAL)
-                }
+            return stayInZone(
+                state, entityId, ownerId, currentZoneKey, destZoneKey, effectiveLibraryPlacement, options, redirectResult
             )
         }
 
-        // One frozen snapshot of the permanent as it last existed on the battlefield
+        // 2. One frozen snapshot of the permanent as it last existed on the battlefield
         // (CR 113.7a / 603.10 / 608.2h), or null when this transition doesn't leave the
         // battlefield. Carried on the ZoneChangeEvent for trigger resolution AND stashed on the
         // entity itself (LastKnownPermanentComponent) for resolution-time reads that outlive the
         // permanent ("Destroy target creature. Its controller creates two Map tokens.").
-        // Was this permanent equipped / enchanted as it left? The live attachment links are torn
-        // down by the exit cleanup below (CR 704.5m/n), so "modified/equipped/enchanted creature
-        // leaves the battlefield" triggers must freeze it here as last-known information (CR 608.2h).
-        val lastKnownAttachments = if (leavingBattlefield) {
-            com.wingedsheep.engine.state.components.stack.attachmentLkiOf(state, entityId)
-        } else emptyList()
-        val lastKnownAttachmentIds = lastKnownAttachments.map { it.entityId }
-        val lastKnownAttachedTypeLines = lastKnownAttachmentIds.mapNotNull { attachId ->
-            state.getEntity(attachId)
-                ?.get<com.wingedsheep.engine.state.components.identity.CardComponent>()?.typeLine
-        }
-        val lastKnownWasEquipped = lastKnownAttachedTypeLines.any { it.isEquipment }
-        val lastKnownWasEnchanted = lastKnownAttachedTypeLines.any { it.isAura }
-        // "Modified" counts only Auras its controller controls (CR 700.9), so freeze the live answer
-        // rather than rebuilding it from wasEquipped/wasEnchanted, which ignore the Aura's controller.
-        val lastKnownWasModified = leavingBattlefield &&
-            com.wingedsheep.engine.handlers.predicates.isModified(state, entityId) { state.projectedState.getController(it) }
-
-        // The host this attachment is leaving after, when that host left first.
-        val departedHost = container.get<com.wingedsheep.engine.state.components.battlefield.AttachmentHostLeftComponent>()
-            ?.takeIf { it.lastKnownHostId == lastKnownAttachedTo }?.hostSnapshot
-
         val lastKnownSnapshot = if (leavingBattlefield) {
-            com.wingedsheep.engine.state.components.stack.EntitySnapshot(
-                entityId = entityId,
-                objectRef = oldObject,
-                name = state.projectedState.getName(entityId) ?: cardComponent.name,
-                battlefieldEntryTimestamp = container.get<BattlefieldEntryTimestampComponent>()?.timestamp,
-                manaValue = com.wingedsheep.engine.state.components.stack.permanentManaValue(state, entityId),
-                timesMutated = com.wingedsheep.engine.state.components.stack.timesMutatedOf(state, entityId).takeIf { it > 0 },
-                power = lastKnownPower,
-                toughness = lastKnownToughness,
-                basePower = state.projectedState.getBasePower(entityId),
-                baseToughness = state.projectedState.getBaseToughness(entityId),
-                colors = state.projectedState.getColors(entityId),
-                // Mirror the projected type line's subtypes into the snapshot's own `subtypes`
-                // field so it carries the same meaning here as on the `fromProjection` path.
-                // Read by `TriggeringEntityWas` ("if it wasn't a Demon" — Infernal Vessel),
-                // which must see continuous-effect-granted types, not just printed ones.
-                subtypes = lastKnownTypeLine?.subtypes?.mapTo(mutableSetOf()) { it.value } ?: emptySet(),
-                supertypes = state.projectedState.getSupertypes(entityId),
-                controllerId = controllerId,
-                ownerId = cardComponent.ownerId,
-                counters = lastKnownCounters,
-                keywords = lastKnownKeywords,
-                lostAllAbilities = lastKnownLostAllAbilities,
-                typeLine = lastKnownTypeLine,
-                cardDefinitionId = cardComponent.cardDefinitionId,
-                numberChoices = com.wingedsheep.engine.state.components.stack.numberChoicesOf(state, entityId),
-                textChoices = com.wingedsheep.engine.state.components.stack.textChoicesOf(state, entityId),
-                colorChoices = com.wingedsheep.engine.state.components.stack.colorChoicesOf(state, entityId),
-                copiableCard = container.copiableCardComponent(),
-                copiableNumericKeywords = container.copiableNumericKeywords(cardRegistry),
-                copiableDoubleFaced = container.copiableDoubleFacedComponent { it },
-                textChanges = TextChanges.of(state, entityId),
-                attachedTo = lastKnownAttachedTo,
-                attachedToRef = lastKnownAttachedTo?.let { departedHost?.objectRef ?: state.objectRef(it) },
-                attachedHost = departedHost,
-                wasEquipped = lastKnownWasEquipped,
-                attachmentIds = lastKnownAttachmentIds,
-                attachments = lastKnownAttachments,
-                wasEnchanted = lastKnownWasEnchanted,
-                wasModified = lastKnownWasModified,
-                wasCast = container.has<com.wingedsheep.engine.state.components.battlefield.WasCastComponent>(),
-                wasRingBearer = com.wingedsheep.engine.mechanics.targeting.SourceKindProtection.isRingBearer(state, entityId),
-                wasMonstrous = container.has<com.wingedsheep.engine.state.components.battlefield.MonstrousComponent>(),
-                castFromZone = com.wingedsheep.engine.state.components.stack.castFromZoneOf(container),
-                enteredFromZone = container.get<
-                    com.wingedsheep.engine.state.components.battlefield.EnteredFromZoneComponent
-                    >()?.zone,
-                blockingOrBlockedByIds = lastKnownBlockingOrBlockedByIds,
-                wasAttacking = lastKnownWasAttacking,
-                wasBlocking = lastKnownWasBlocking,
-                wasTapped = container.has<com.wingedsheep.engine.state.components.battlefield.TappedComponent>(),
-                attackedDefenderId = lastKnownAttackedDefenderId,
-                wasToken = lastKnownWasToken,
-                createdBy = lastKnownCreatedBy,
-                damageDealtByPlayers = lastKnownDamageDealtByPlayers,
-                damageSources = lastKnownDamageSources,
-                wasFaceDown = lastKnownWasFaceDown,
-                wasBlitzed = container.has<com.wingedsheep.engine.state.components.battlefield.BlitzedComponent>(),
-                enteredOnTurn = state.turnNumber.takeIf {
-                    container.has<com.wingedsheep.engine.state.components.battlefield.EnteredThisTurnComponent>()
-                },
-                chosenCreature = container.chosenCreatureChoice(),
-                copyTriggeredAbilities = com.wingedsheep.engine.state.components.stack.captureCopyTriggeredAbilities(state, entityId),
-                lookBackGrants = (options.lookBackGrants
-                    ?: LookBackGrants.of(state, entityId, cardRegistry, conditionEvaluator))
-                    .takeUnless { it.isEmpty },
-            )
+            lastKnownOnExit(state, entityId, container, beforeEvent, options)?.copy(leftTo = actualDestZone)
+        } else null
+        val lastKnownTypeLine = lastKnownSnapshot?.typeLine
+        val lastKnownCounters = lastKnownSnapshot?.counters.orEmpty()
+        // The {X} this permanent was cast with (DynamicAmount.CastX), captured before the
+        // CastChoicesComponent is stripped so dies/leaves triggers reading CastX still see it
+        // as last-known information (CR 603.10a).
+        val lastKnownCastX = if (leavingBattlefield) {
+            container.get<com.wingedsheep.engine.state.components.battlefield.CastChoicesComponent>()?.x
         } else null
 
-        var newState = state.withoutEscapeGrants(entityId)
+        var newState = state.withoutObjectKeywordGrants(entityId)
         val events = mutableListOf<EngineGameEvent>()
 
         // 4. EXIT CLEANUP if leaving battlefield
@@ -669,6 +567,7 @@ class ZoneTransitionService(
                         attachmentId = entityId,
                         attachmentName = cardComponent.name,
                         attachedToId = attached.targetId,
+                        formerHost = ZoneMovementUtils.attachedHostObject(newState, entityId),
                         // `controllerId` above is already the projected last-known controller.
                         controllerId = controllerId,
                     )
@@ -684,116 +583,12 @@ class ZoneTransitionService(
             // so the SBA can't otherwise tell the host left and returned as a new object.
             newState = ZoneMovementUtils.markAttachmentsHostLeft(newState, entityId, lastKnownSnapshot)
 
-            // Freeze last-known information onto any pending "copy your next spell" rider this
-            // permanent created (CR 608.2h / 113.7a). The rider outlives its source — the ability
-            // already resolved, so killing the source doesn't remove it — but its `spellFilter` may
-            // read the source's own characteristics, e.g. Loki Laufeyson's "mana value less than or
-            // equal to Loki's power". Once the source is gone the filter must use the characteristics
-            // it last had on the battlefield, not its printed ones.
-            //
-            // Stamped here, at departure, rather than when the rider was created: the source's power
-            // can change in between (Loki arms the rider at 2/1, powers up to 4/3, then dies — the
-            // cap is 4, not 2). Only the first departure stamps; a rider whose source already left
-            // keeps that snapshot, so a later blink of the same EntityId can't overwrite the
-            // last-known state the rider is entitled to read.
-            if (lastKnownSnapshot != null) {
-                val pending = newState.pendingSpellCopies
-                if (pending.any { it.sourceId == entityId && it.lastKnownSourceSnapshot == null }) {
-                    newState = newState.copy(
-                        pendingSpellCopies = pending.map { copy ->
-                            if (copy.sourceId == entityId && copy.lastKnownSourceSnapshot == null) {
-                                copy.copy(lastKnownSourceSnapshot = lastKnownSnapshot)
-                            } else copy
-                        }
-                    )
-                }
-            }
-
-            // Freeze last-known information onto every spell on the stack this permanent convoked
-            // (CR 702.51c), so "each creature that convoked this spell connives" can still have it
-            // connive as the object it was (CR 701.50b — Lethal Scheme). Only the visit that
-            // convoked counts: the entry stamp must match the one recorded at the tap, so a
-            // convoker that was blinked and then leaves again doesn't overwrite its first exit.
-            if (lastKnownSnapshot != null) {
-                for (stackItemId in newState.stack) {
-                    val spell = newState.getEntity(stackItemId)
-                        ?.get<com.wingedsheep.engine.state.components.stack.SpellOnStackComponent>() ?: continue
-                    if (spell.convokedCreatures[entityId] != (lastKnownSnapshot.battlefieldEntryTimestamp ?: 0L)) continue
-                    if (entityId in spell.convokedLastKnown) continue
-                    newState = newState.updateEntity(stackItemId) { c ->
-                        c.with(spell.copy(convokedLastKnown = spell.convokedLastKnown + (entityId to lastKnownSnapshot)))
-                    }
-                }
-            }
+            if (lastKnownSnapshot != null) newState = freezeOntoSpells(newState, entityId, lastKnownSnapshot)
         }
 
         // 5. Strip face-down if leaving exile
         if (fromZone == Zone.EXILE) {
-            val entityContainer = newState.getEntity(entityId)
-            if (entityContainer != null && entityContainer.has<FaceDownComponent>()) {
-                newState = newState.updateEntity(entityId) { c -> c.without<FaceDownComponent>() }
-            }
-            // The "which zone was this exiled from" stamp is only meaningful while the object is
-            // actually in exile, so drop it on the way out. Two exits reuse the entity id and
-            // don't come through here — StackResolver's cast-from-exile and
-            // ReturnOneFromLinkedExileExecutor — and each clears it itself. An exile → exile move
-            // (CR 406.7) re-stamps it below.
-            if (entityContainer != null &&
-                entityContainer.has<com.wingedsheep.engine.state.components.identity.ExiledFromZoneComponent>()
-            ) {
-                newState = newState.updateEntity(entityId) { c ->
-                    c.without<com.wingedsheep.engine.state.components.identity.ExiledFromZoneComponent>()
-                }
-            }
-            // A look grant ("you may look at that card for as long as it remains exiled", or a
-            // latched "you may look at cards exiled with this") lasts only while the card stays
-            // exiled; the entity id is reused, so a later face-down exile must not inherit it
-            // (CR 400.7). The non-ZoneTransition exits above (cast from exile, linked-exile
-            // return, meld) strip it themselves; an exile → exile move is a new object too.
-            if (entityContainer != null && entityContainer.has<com.wingedsheep.engine.state.components.identity.MayLookAtInExileComponent>()) {
-                newState = newState.updateEntity(entityId) { c -> c.without<com.wingedsheep.engine.state.components.identity.MayLookAtInExileComponent>() }
-            }
-            // A suspended card that leaves exile by any non-cast path (returned to hand,
-            // shuffled in, exiled elsewhere) is no longer suspended (CR 702.62b). The cast
-            // path is guarded separately: the countdown's intervening-if needs a time counter
-            // and the cast trigger needs the card still exiled, so a leftover marker is inert there.
-            if (entityContainer != null &&
-                entityContainer.has<com.wingedsheep.engine.state.components.battlefield.SuspendedComponent>()
-            ) {
-                newState = newState.updateEntity(entityId) { c ->
-                    c.without<com.wingedsheep.engine.state.components.battlefield.SuspendedComponent>()
-                }
-            }
-            // Likewise a Paradigm card that leaves exile by any non-cast path stops recurring —
-            // the marker is what the engine keys on, so drop it.
-            if (entityContainer != null &&
-                entityContainer.has<com.wingedsheep.engine.state.components.battlefield.ParadigmComponent>()
-            ) {
-                newState = newState.updateEntity(entityId) { c ->
-                    c.without<com.wingedsheep.engine.state.components.battlefield.ParadigmComponent>()
-                }
-            }
-            // A foretold card that leaves exile by any non-cast path is no longer foretold
-            // (CR 702.143c, CR 400.7): drop the marker and the foretell cost it published, so a later
-            // exile-and-cast of the new object neither reads "was foretold" nor pays the foretell cost.
-            if (entityContainer != null &&
-                entityContainer.has<com.wingedsheep.engine.state.components.identity.ForetoldComponent>()
-            ) {
-                newState = newState.updateEntity(entityId) { c ->
-                    c.without<com.wingedsheep.engine.state.components.identity.ForetoldComponent>()
-                        .without<PlayWithFixedAlternativeManaCostComponent>()
-                }
-            }
-            // A madness card leaving exile — cast, put into the graveyard by its own trigger, or
-            // moved by anything else — is done with madness (CR 702.35a offers the cast once). Drop
-            // the marker *and* the fixed madness cost it published: a lingering fixed alternative
-            // cost would silently re-price a later flashback-style cast from the graveyard.
-            if (entityContainer != null && entityContainer.has<MadnessExiledComponent>()) {
-                newState = newState.updateEntity(entityId) { c ->
-                    c.without<MadnessExiledComponent>()
-                        .without<PlayWithFixedAlternativeManaCostComponent>()
-                }
-            }
+            newState = stripExileMarkers(newState, entityId)
         }
 
         // Text changes follow a permanent spell onto the battlefield, but not other new objects.
@@ -811,27 +606,7 @@ class ZoneTransitionService(
         newState = newState.removeFromZone(removeZoneKey, entityId)
         if (fromZone == Zone.STACK) newState = newState.removeFromStack(entityId)
 
-        // A card off the battlefield can be enchanted ("Enchant creature card in a graveyard",
-        // Animate Dead). When it leaves that zone the Aura becomes unattached on the spot
-        // (CR 701.3d: "the object leaves the zone it was in") — the card is a new object
-        // (CR 400.7), even when it comes back under the same entity id — and the CR 704.5m
-        // state-based action then puts the unattached Aura into its owner's graveyard unless an
-        // effect attaches it again first. (A battlefield host's attachments are instead marked
-        // and judged by that state-based action, after leaves-trigger detection.)
-        val enchantingIds = if (leavingBattlefield) emptyList() else newState.getEntity(entityId)
-            ?.get<com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent>()?.attachedIds.orEmpty()
-        if (enchantingIds.isNotEmpty()) {
-            for (attachmentId in enchantingIds) {
-                if (newState.getEntity(attachmentId)
-                        ?.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId != entityId) continue
-                val (detached, unattachEvents) = ZoneMovementUtils.unattachEmittingEvent(newState, attachmentId)
-                newState = detached
-                events.addAll(unattachEvents)
-            }
-            newState = newState.updateEntity(entityId) {
-                it.without<com.wingedsheep.engine.state.components.battlefield.AttachmentsComponent>()
-            }
-        }
+        if (!leavingBattlefield) newState = unattachFromCard(newState, entityId, events)
 
         // Drop any remaining linked-exile reference held by a granter still on the
         // battlefield (e.g. Maralen, Fae Ascendant). The card has just left exile by
@@ -885,79 +660,7 @@ class ZoneTransitionService(
                 ?.get<com.wingedsheep.engine.state.components.battlefield.LinkedExileComponent>()
             val departedTimestamp = lastKnownSnapshot?.battlefieldEntryTimestamp
             if (lastKnownSnapshot != null) {
-                val withDeparture = { pending: com.wingedsheep.engine.event.PendingTrigger ->
-                    val withTriggering = if (lastKnownSnapshot.objectRef != null && pending.objectReferences.triggering == lastKnownSnapshot.objectRef) {
-                        pending.copy(triggerContext = pending.triggerContext.copy(
-                            triggeringLastKnownSnapshot = lastKnownSnapshot,
-                            lastKnownPower = lastKnownSnapshot.power,
-                            lastKnownToughness = lastKnownSnapshot.toughness,
-                        ))
-                    } else pending
-                    // The source left before its trigger reached the stack: freeze the visit that
-                    // triggered it, the same stamp an ability already on the stack gets below.
-                    if (withTriggering.sourceId == entityId && withTriggering.lastKnownSourceSnapshot == null &&
-                        withTriggering.sourceBattlefieldTimestamp == departedTimestamp
-                    ) withTriggering.copy(lastKnownSourceSnapshot = lastKnownSnapshot)
-                    // Its source attachment already left, and now the host it was attached to does.
-                    else withTriggering.copy(
-                        lastKnownSourceSnapshot = withTriggering.lastKnownSourceSnapshot?.withHostDeparture(lastKnownSnapshot),
-                        triggerContext = withTriggering.triggerContext.withHostDeparture(lastKnownSnapshot),
-                    )
-                }
-                newState = newState.copy(
-                    pendingTriggers = newState.pendingTriggers.map(withDeparture),
-                    triggersBeingPlaced = newState.triggersBeingPlaced.map(withDeparture),
-                )
-                for (stackId in newState.stack) {
-                    val stackEntity = newState.getEntity(stackId) ?: continue
-                    val activated = stackEntity.get<ActivatedAbilityOnStackComponent>()
-                    activated?.lastKnownSourceSnapshot?.let { source ->
-                        val updated = source.withHostDeparture(lastKnownSnapshot)
-                        if (updated !== source) newState = newState.updateEntity(stackId) {
-                            it.with(activated.copy(lastKnownSourceSnapshot = updated))
-                        }
-                    }
-                    if (activated != null && activated.sourceId == entityId &&
-                        activated.lastKnownSourceSnapshot == null &&
-                        activated.sourceBattlefieldTimestamp == departedTimestamp
-                    ) {
-                        newState = newState.updateEntity(stackId) {
-                            it.with(activated.copy(lastKnownSourceSnapshot = lastKnownSnapshot))
-                        }
-                    }
-                    val triggered = stackEntity.get<TriggeredAbilityOnStackComponent>()
-                    // A non-targeted triggering permanent may be read when this ability resolves
-                    // (enlist). Capture its departure, not its characteristics when the cost was paid.
-                    if (triggered != null && triggered.objectReferences.triggering == lastKnownSnapshot.objectRef &&
-                        lastKnownSnapshot.objectRef != null
-                    ) {
-                        newState = newState.updateEntity(stackId) {
-                            it.with(triggered.copy(triggerContext = triggered.triggerContext?.copy(
-                                triggeringLastKnownSnapshot = lastKnownSnapshot,
-                                lastKnownPower = lastKnownSnapshot.power,
-                                lastKnownToughness = lastKnownSnapshot.toughness,
-                            )))
-                        }
-                    }
-                    if (triggered != null) {
-                        val current = newState.getEntity(stackId)?.get<TriggeredAbilityOnStackComponent>() ?: triggered
-                        val source = current.lastKnownSourceSnapshot?.withHostDeparture(lastKnownSnapshot)
-                        val trigger = current.triggerContext?.withHostDeparture(lastKnownSnapshot)
-                        if (source !== current.lastKnownSourceSnapshot || trigger !== current.triggerContext) {
-                            newState = newState.updateEntity(stackId) {
-                                it.with(current.copy(lastKnownSourceSnapshot = source, triggerContext = trigger))
-                            }
-                        }
-                    }
-                    if (triggered != null && triggered.sourceId == entityId &&
-                        triggered.lastKnownSourceSnapshot == null &&
-                        triggered.sourceBattlefieldTimestamp == departedTimestamp
-                    ) {
-                        newState = newState.updateEntity(stackId) {
-                            it.with((it.get<TriggeredAbilityOnStackComponent>() ?: triggered).copy(lastKnownSourceSnapshot = lastKnownSnapshot))
-                        }
-                    }
-                }
+                newState = freezeOntoAbilities(newState, entityId, lastKnownSnapshot)
             }
             if (departedTimestamp != null && !preStripLinkedExile?.exiledIds.isNullOrEmpty()) {
                 newState = newState.copy(departedLinkedExile = newState.departedLinkedExile +
@@ -1021,6 +724,7 @@ class ZoneTransitionService(
                 grantedStaticAbilities = newState.grantedStaticAbilities.filter { it.entityId != entityId }
             )
             newState = ZoneMovementUtils.unpinPlayerTargetLocks(newState, entityId)
+            newState = ZoneMovementUtils.unpinCombatRestrictions(newState, entityId)
 
             // Re-attach LinkedExileComponent on any non-battlefield destination so LTB triggers
             // that reference it (like Seam Rip's return effect or Champion of the Clachan's
@@ -1040,10 +744,11 @@ class ZoneTransitionService(
             // Stash the battlefield-exit snapshot on the entity so resolution-time reads that
             // outlive the permanent use last-known information (CR 608.2h) — e.g. TargetController
             // after an earlier step of the same effect destroyed the target. Skipped when a
-            // redirect keeps the object on the battlefield (it stays live there).
+            // redirect keeps the object on the battlefield (it stays live there). The look-back
+            // grants are trigger-time facts read off the ZoneChangeEvent alone; the stash drops them.
             if (lastKnownSnapshot != null && actualDestZone != Zone.BATTLEFIELD) {
                 newState = newState.updateEntity(entityId) { c ->
-                    c.with(LastKnownPermanentComponent(lastKnownSnapshot))
+                    c.with(LastKnownPermanentComponent(lastKnownSnapshot.copy(lookBackGrants = null)))
                 }
             }
             if (preStripDamageMemory != null && actualDestZone != Zone.BATTLEFIELD) {
@@ -1071,181 +776,27 @@ class ZoneTransitionService(
             }
         }
 
+        // Consult the old object before a copy reverts or the destination changes its abilities.
+        // Restore the same counters after normal cleanup. These are not new placements and
+        // therefore neither create events nor interact with counter doublers on entry.
+        val counters = container.get<CountersComponent>()
+        if (counters != null && actualDestZone != Zone.HAND && actualDestZone != Zone.LIBRARY) {
+            val retain = if (leavingBattlefield) {
+                state.projectedState.hasKeyword(entityId, AbilityFlag.RETAIN_COUNTERS_EXCEPT_HAND_AND_LIBRARY)
+            } else {
+                AbilityFlag.RETAIN_COUNTERS_EXCEPT_HAND_AND_LIBRARY in cardComponent.baseFlags &&
+                    !container.has<FaceDownComponent>() &&
+                    !state.projectedState.hasLostAbilitiesInGraveyard(entityId)
+            }
+            if (retain) newState = newState.updateEntity(entityId) { it.with(counters) }
+        }
+
         // 7. ENTRY SETUP based on destination
         when (actualDestZone) {
             Zone.BATTLEFIELD -> {
-                // Rule 400.7: a card that changes zones becomes a new object with no memory
-                // of its previous existence. Floating effects targeting it are stripped on the
-                // way out (see step 4); granted triggered/activated abilities have to be
-                // dropped here, on re-entry, because the leaves-battlefield trigger detection
-                // for the previous incarnation needs to read them via state during the exit
-                // event. By the time we reach this point those triggers are already queued on
-                // the stack with their own captured ability data, so it is safe to wipe.
-                newState = newState.withoutObjectGrants(entityId)
-                // A granted "enters as a copy of the chosen creature" (Mystic Reflection) is the
-                // last copy effect applied, so it wins over the entrant's own as-enters choice;
-                // among several, the one the controller chose to apply last (asked by replay).
-                // A face-down entrant is modified too: it copies under its face-down status (CR 708.10).
-                val grantedCopy = com.wingedsheep.engine.handlers.effects.copy
-                    .GrantedEntryCopy.find(newState, entityId, predicateEvaluator, destControllerId)
-                var grantedChoice: com.wingedsheep.engine.handlers.effects.copy.EntryCopyChoice? = null
-                if (grantedCopy != null) {
-                    val (choice, decided) = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy
-                        .decide(newState, grantedCopy, entityId, cardComponent.name, destControllerId, options.entryCopy)
-                    grantedChoice = choice
-                    newState = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.spend(decided, grantedCopy)
-                    if (options.faceDown) newState = com.wingedsheep.engine.handlers.effects.copy.EffectCopyEntry
-                        .apply(newState, entityId, choice)
-                }
-                val entryCopyChoice = grantedChoice ?: options.entryCopy
-                if (!options.faceDown) {
-                    entryCopyChoice?.let { choice ->
-                        // Face tracking belongs to the physical entrant, not the copied definition.
-                        newState = stampDoubleFacedFrontFace(newState, cardRegistry, entityId)
-                        newState = com.wingedsheep.engine.handlers.effects.copy.EffectCopyEntry.apply(newState, entityId, choice)
-                    }
-                }
-                newState = newState.addToZone(destZoneKey, entityId)
-                if (!options.faceDown) options.entersWith?.let {
-                    newState = com.wingedsheep.engine.handlers.effects.zones.CharacteristicsEntry
-                        .apply(newState, entityId, destControllerId, it)
-                }
-                newState = applyBattlefieldEntry(
-                    newState, entityId, cardComponent, destControllerId,
-                    options.copy(entryCopy = entryCopyChoice, tapped = options.tapped ||
-                        (entryCopyChoice?.copiedCard != null && entryCopyChoice.replacement.tappedIfCopied)), fromZone
+                newState = enterBattlefield(
+                    state, newState, entityId, cardComponent, currentZoneKey, destZoneKey, options, events
                 )
-                if (!options.faceDown) options.asAura?.let { newState = it.apply(newState, entityId, destControllerId) }
-                if (!options.faceDown) options.asNonAura?.let { newState = it.apply(newState, entityId, destControllerId) }
-                if (!options.faceDown && options.entryChoices.isNotEmpty()) {
-                    newState = newState.updateEntity(entityId) { c ->
-                        val recorded = options.entryChoices.entries.fold(c) { acc, (slot, value) -> acc.withCastChoice(slot, value) }
-                        val modeId = (options.entryChoices[com.wingedsheep.sdk.scripting.ChoiceSlot.MODE]
-                            as? com.wingedsheep.engine.state.components.battlefield.ChoiceValue.TextChoice)?.text
-                        if (modeId == null) recorded
-                        else com.wingedsheep.engine.state.components.identity.EntryCharacteristicsBaking
-                            .bake(recorded, modeId, cardRegistry)
-                    }
-                }
-                val entryCounterTotals = options.entryCounters.takeIf { it.isNotEmpty() }?.let {
-                    mutableMapOf<com.wingedsheep.sdk.core.CounterType, Int>()
-                }
-                if (!options.faceDown) {
-                    for (riotMode in options.grantedRiotModes) {
-                        if (entryCounterTotals != null && riotMode == com.wingedsheep.sdk.dsl.RIOT_MODE_COUNTER) {
-                            val kind = com.wingedsheep.sdk.core.CounterType.PLUS_ONE_PLUS_ONE
-                            entryCounterTotals[kind] = (entryCounterTotals[kind] ?: 0) + 1
-                            continue
-                        }
-                        val (riotState, riotEvents) = EntersWithReplacements.applyGrantedRiotBranch(
-                            newState, entityId, destControllerId, riotMode, cardComponent.name,
-                            predicateEvaluator = predicateEvaluator
-                        )
-                        newState = riotState
-                        events.addAll(riotEvents)
-                    }
-                }
-                options.auraHostId?.let { host ->
-                    val (attached, attachmentEvents) =
-                        com.wingedsheep.engine.handlers.effects.permanent.attachments.AttachmentMover.attach(
-                            newState, entityId, host, destControllerId)
-                    newState = attached
-                    events.addAll(attachmentEvents)
-                }
-                // Record entry for per-player ETB-by-type tracking (Mechan Shieldmate and similar).
-                // This pipeline records via PermanentEntryTracker.record directly rather than
-                // BattlefieldEntry.place because the read must happen *after* applyBattlefieldEntry
-                // wires the controller — only then does projection see the right controller.
-                newState = PermanentEntryTracker.record(newState, destControllerId, entityId, options.simultaneousEntryGroup)
-                if (!options.faceDown && options.entryChoices.isNotEmpty()) {
-                    newState = EntryRiderReplacements.queueOwnChoiceRiders(newState, entityId, destControllerId,
-                        newState.getEntity(entityId)?.get<CardComponent>()?.let { cardRegistry.getCard(it.cardDefinitionId) })
-                }
-                // Handle Saga entering the battlefield (Rule 714.3a)
-                val (sagaState, sagaEvents) = ZoneMovementUtils.applySagaEntryIfNeeded(newState, entityId, predicateEvaluator, entryCounterTotals)
-                newState = sagaState
-                events.addAll(sagaEvents)
-                // Handle the intrinsic entry counters of a planeswalker (loyalty, CR 306.5b) or a
-                // battle (defense, CR 310.4b). The helper skips face-down entries itself — a
-                // face-down permanent is a nameless 2/2 creature with no printed loyalty or
-                // defense (CR 708.2a).
-                val (entryCounterState, entryCounterEvents) = ZoneMovementUtils.applyIntrinsicEntryCountersIfNeeded(
-                    newState, entityId, destControllerId, cardRegistry,
-                    predicateEvaluator = predicateEvaluator, counterTotals = entryCounterTotals
-                )
-                newState = entryCounterState
-                events.addAll(entryCounterEvents)
-                // Counter placement replaces the complete entry event once per counter kind.
-                // Collect supplied and intrinsic/printed counters before applying modifiers, using
-                // replacement sources from before this event and prospective entrant characteristics.
-                if (options.entryCounters.isNotEmpty()) {
-                    val prospective by lazy {
-                        EntersWithReplacements.prospectiveEntryView(
-                            newState, entityId, options.entryCounterReplacementState ?: state)
-                    }
-                    for (entry in options.entryCounters) {
-                        val matches = entry.onlyIf?.let { filter ->
-                            predicateEvaluator.matches(prospective, prospective.projectedState, entityId, filter,
-                                com.wingedsheep.engine.handlers.PredicateContext(
-                                    sourceId = options.entryCounterSourceId,
-                                    controllerId = options.entryCounterEffectControllerId ?: destControllerId))
-                        } ?: true
-                        if (matches) entryCounterTotals!![entry.counterType] = (entryCounterTotals[entry.counterType] ?: 0) + entry.count
-                    }
-                }
-                val entryCopy = entryCopyChoice?.takeIf { it.copiedCard != null && !options.faceDown }
-                for (rider in entryCopy?.replacement?.entersWithCounters.orEmpty()) {
-                    val kinds = EntersWithReplacements.copyEntryCounters(
-                        newState, rider, entityId, entryCopy?.copiedEntity, destControllerId, xValue = null,
-                        predicateEvaluator = predicateEvaluator)
-                    for ((kind, count) in kinds) {
-                        if (entryCounterTotals != null) {
-                            entryCounterTotals[kind] = (entryCounterTotals[kind] ?: 0) + count
-                        } else {
-                            val (afterCounters, counterEvents) = EntersWithReplacements.placeEntryCounters(
-                                newState, entityId, kind,
-                                count, destControllerId, newState.getEntity(entityId)?.get<CardComponent>()?.name ?: "",
-                                predicateEvaluator = predicateEvaluator)
-                            newState = afterCounters
-                            events.addAll(counterEvents)
-                        }
-                    }
-                }
-                if (entryCounterTotals != null) {
-                    val (afterCounters, counterEvents) = EntersWithReplacements.applyOnEntry(
-                        newState, entityId, destControllerId, cardRegistry,
-                        predicateEvaluator = predicateEvaluator, preEntryZone = currentZoneKey,
-                        suppliedCounters = entryCounterTotals,
-                        replacementSourceState = options.entryCounterReplacementState ?: state)
-                    newState = afterCounters
-                    events.addAll(counterEvents)
-                    if (counterEvents.none { it is com.wingedsheep.engine.core.CountersAddedEvent &&
-                            it.counterType == com.wingedsheep.sdk.core.CounterType.PLUS_ONE_PLUS_ONE }) {
-                        for (mode in options.grantedRiotModes.filter { it == com.wingedsheep.sdk.dsl.RIOT_MODE_COUNTER }) {
-                            val (hasteState, hasteEvents) = EntersWithReplacements.applyGrantedRiotBranch(
-                                newState, entityId, destControllerId, com.wingedsheep.sdk.dsl.RIOT_MODE_HASTE,
-                                cardComponent.name, predicateEvaluator)
-                            newState = hasteState
-                            events.addAll(hasteEvents)
-                        }
-                    }
-                }
-                // "This creature enters prepared" (CR 722.3a) holds however it enters — reanimated,
-                // blinked, or put onto the battlefield from hand or library — not only when cast.
-                // Read the definition after any entry copy so a clone sees what it copied.
-                if (!options.faceDown) {
-                    val enteringDef = newState.getEntity(entityId)?.get<CardComponent>()
-                        ?.let { cardRegistry.getCard(it.cardDefinitionId) }
-                    if (enteringDef != null) {
-                        newState = com.wingedsheep.engine.mechanics.stack.PreparationLogic
-                            .enterPreparedIfKeyworded(newState, entityId, enteringDef, destControllerId)
-                    }
-                }
-                if (entryCopy?.replacement?.exileCopiedCard == true && entryCopy.copiedEntity != null) {
-                    val exiled = moveToZone(newState, entryCopy.copiedEntity, Zone.EXILE)
-                    newState = exiled.state
-                    events.addAll(exiled.events)
-                }
             }
             Zone.LIBRARY -> {
                 if (effectiveLibraryPlacement is LibraryPlacement.Shuffled) {
@@ -1255,7 +806,9 @@ class ZoneTransitionService(
                 }
                 newState = placeInLibrary(newState, entityId, destZoneKey, effectiveLibraryPlacement)
                 if (effectiveLibraryPlacement is LibraryPlacement.Shuffled) {
-                    events.add(com.wingedsheep.engine.core.LibraryShuffledEvent(ownerId))
+                    events.add(com.wingedsheep.engine.core.LibraryShuffledEvent(
+                        ownerId, causeControllerId = redirectResult.effectControllerId ?: options.shuffleControllerId
+                    ))
                 }
                 // Every library entry in the engine passes through here, which makes this the one
                 // place that decides who is allowed to keep seeing the card. It *replaces* the
@@ -1271,7 +824,7 @@ class ZoneTransitionService(
                             .placementAudience(
                                 fromZone = fromZone,
                                 publiclyRevealed = options.libraryMovePublic,
-                                moverId = options.libraryMoverId,
+                                moverId = options.moverId,
                                 allPlayers = newState.turnOrder,
                                 knownPosition = effectiveLibraryPlacement !is LibraryPlacement.Shuffled,
                             )
@@ -1332,6 +885,7 @@ class ZoneTransitionService(
             newState = com.wingedsheep.engine.mechanics.BestowCasts.end(newState, entityId)
             newState = com.wingedsheep.engine.mechanics.PrototypeCasts.end(newState, entityId)
             newState = com.wingedsheep.engine.mechanics.SplitSpellCasts.end(newState, entityId)
+            newState = com.wingedsheep.engine.mechanics.RoomCharacteristics.combine(newState, entityId, cardRegistry)
             newState = restoreDfcFrontFace(newState, cardRegistry, entityId)
         }
 
@@ -1388,10 +942,15 @@ class ZoneTransitionService(
                 // counts derive from its `counters` map (plusOnePlusOneCounters / etc.).
                 lastKnown = lastKnownSnapshot,
                 simultaneousEntryGroup = options.simultaneousEntryGroup.takeIf { actualDestZone == Zone.BATTLEFIELD },
+                exiledByEffect = options.exiledBy?.takeIf {
+                    destinationZone == Zone.EXILE && actualDestZone == Zone.EXILE
+                },
+                putOntoBattlefieldBy = options.moverId?.takeIf { actualDestZone == Zone.BATTLEFIELD && it != ownerId },
                 enteredBattlefieldTimestamp = if (actualDestZone == Zone.BATTLEFIELD)
                     newState.getEntity(entityId)?.get<BattlefieldEntryTimestampComponent>()?.timestamp else null,
                 xValue = lastKnownCastX,
                 wasSacrificed = wasSacrificed,
+                destroyedBy = options.destroyedBy.takeIf { leavingBattlefield },
                 // Only a battlefield exit can be a craft-material exile; the flag is carried on the
                 // ZoneEntryOptions by the Craft cost payment for each chosen material.
                 craftMaterial = leavingBattlefield && options.craftMaterial,
@@ -1399,7 +958,9 @@ class ZoneTransitionService(
                 oldObject = oldObject,
                 newObject = newObject,
                 requestedDestination = destinationZone,
-                meldedPermanent = options.meldedPermanent
+                meldedPermanent = options.meldedPermanent,
+                hadLostGraveyardAbilities = fromZone == Zone.GRAVEYARD &&
+                    state.projectedState.hasLostAbilitiesInGraveyard(entityId)
             )
         )
 
@@ -1452,7 +1013,7 @@ class ZoneTransitionService(
         }
 
         // 8b. Track creature deaths inline so subsequent effects can see counts
-        if (leavingBattlefield && actualDestZone == Zone.GRAVEYARD && cardComponent.typeLine.isCreature) {
+        if (leavingBattlefield && actualDestZone == Zone.GRAVEYARD && (lastKnownTypeLine ?: cardComponent.typeLine).isCreature) {
             val isToken = container.has<TokenComponent>()
             // Track all creature deaths (including tokens)
             newState = newState.updateEntity(controllerId) { playerContainer ->
@@ -1475,49 +1036,15 @@ class ZoneTransitionService(
             // and a face-down creature has no name (CR 708.2a).
             lastKnownSnapshot?.let { lki ->
                 val death = filterSnapshotOf(lki)
-                newState = newState.updateEntity(controllerId) { playerContainer ->
-                    val existing = playerContainer.get<CreatureDeathsThisTurnComponent>()
-                        ?: CreatureDeathsThisTurnComponent()
-                    playerContainer.with(CreatureDeathsThisTurnComponent(existing.deaths + death))
-                }
+                newState = recordCreatureDeath(newState, controllerId, death)
             }
         }
 
-        // 8b1. Track artifacts put into a graveyard from the battlefield (Anzrag's Rampage).
-        // The artifact-typed sibling of 8b, credited to the same last-known controller. Reads the
-        // last-known *projected* type line (like 8a3, unlike 8b's base read) so an artifact that
-        // was only an artifact through a continuous effect still counts, and an animated artifact
-        // creature counts as both. Summed over Player.Each this is the game-wide "artifacts that
-        // were put into graveyards from the battlefield this turn".
-        if (leavingBattlefield && actualDestZone == Zone.GRAVEYARD &&
-            (lastKnownTypeLine ?: cardComponent.typeLine).isArtifact
-        ) {
-            newState = newState.updateEntity(controllerId) { playerContainer ->
-                val existing = playerContainer.get<ArtifactsDiedThisTurnComponent>()
-                    ?: ArtifactsDiedThisTurnComponent()
-                playerContainer.with(ArtifactsDiedThisTurnComponent(existing.count + 1))
-            }
-        }
-
-        // 8b1a. Track permanents of any type put into a graveyard from the battlefield (Ashen
-        // Reaper). The type-agnostic sibling of 8b / 8b1, credited to the same last-known controller.
+        // 8b1. The turn's record of permanents put into a graveyard from the battlefield.
         if (leavingBattlefield && actualDestZone == Zone.GRAVEYARD) {
-            newState = newState.updateEntity(controllerId) { playerContainer ->
-                val existing = playerContainer.get<PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent>()
-                    ?: PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent()
-                playerContainer.with(PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent(existing.count + 1))
-            }
-        }
-
-        // 8b1b. Track the kinds of counter on permanents put into a graveyard from the battlefield
-        // ("a permanent with an oil counter on it was put into a graveyard this turn" — Churning
-        // Reservoir). Read off the last-known counters, credited to the same last-known controller.
-        if (leavingBattlefield && actualDestZone == Zone.GRAVEYARD && lastKnownCounters.isNotEmpty()) {
-            newState = newState.updateEntity(controllerId) { playerContainer ->
-                val existing = playerContainer.get<PermanentsWithCountersPutIntoGraveyardThisTurnComponent>()
-                    ?: PermanentsWithCountersPutIntoGraveyardThisTurnComponent()
-                playerContainer.with(existing.with(lastKnownCounters.keys))
-            }
+            newState = recordPermanentPutIntoGraveyard(
+                newState, controllerId, (lastKnownTypeLine ?: cardComponent.typeLine).isArtifact, lastKnownCounters.keys
+            )
         }
 
         // 8b1c. Track the card types of permanents put into their *owner's* graveyard or hand from
@@ -1525,20 +1052,9 @@ class ZoneTransitionService(
         // turn" — Kami of Transience; "if a permanent was returned to your hand from the battlefield
         // this turn" — Miles O'Brien). Last-known projected type line, like 8b1; tokens count.
         if (leavingBattlefield && (actualDestZone == Zone.GRAVEYARD || actualDestZone == Zone.HAND)) {
-            val leftTypes = (lastKnownTypeLine ?: cardComponent.typeLine).cardTypes
-            if (leftTypes.isNotEmpty()) {
-                newState = newState.updateEntity(ownerId) { playerContainer ->
-                    if (actualDestZone == Zone.GRAVEYARD) {
-                        val existing = playerContainer.get<CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent>()
-                            ?: CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent()
-                        playerContainer.with(existing.with(leftTypes))
-                    } else {
-                        val existing = playerContainer.get<CardTypesReturnedToHandFromBattlefieldThisTurnComponent>()
-                            ?: CardTypesReturnedToHandFromBattlefieldThisTurnComponent()
-                        playerContainer.with(existing.with(leftTypes))
-                    }
-                }
-            }
+            newState = recordDepartedCardTypes(
+                newState, (lastKnownTypeLine ?: cardComponent.typeLine).cardTypes, controllerId, ownerId, actualDestZone
+            )
         }
 
         // 8b1d. Record a permanent destroyed by a spell or ability (CR 701.8a: moved from the
@@ -1550,63 +1066,36 @@ class ZoneTransitionService(
         // performs (`destroyedBy` is null there).
         val destroyedBy = options.destroyedBy
         if (leavingBattlefield && actualDestZone == Zone.GRAVEYARD && destroyedBy != null && lastKnownSnapshot != null) {
-            val record = PermanentDestructionRecord(filterSnapshotOf(lastKnownSnapshot), destroyedBy)
-            newState = newState.updateEntity(controllerId) { playerContainer ->
-                val existing = playerContainer.get<PermanentsDestroyedThisTurnComponent>()
-                    ?: PermanentsDestroyedThisTurnComponent()
-                playerContainer.with(PermanentsDestroyedThisTurnComponent(existing.destructions + record))
-            }
+            newState = recordDestruction(newState, controllerId, PermanentDestructionRecord(filterSnapshotOf(lastKnownSnapshot), destroyedBy))
         }
 
         // 8b2. Track creatures exiled from battlefield for opponent's tracking
         // Used by Vren, the Relentless: "creatures exiled under your opponents' control this turn"
         if (leavingBattlefield && actualDestZone == Zone.EXILE && cardComponent.typeLine.isCreature) {
-            // For each opponent of the creature's controller, increment their exile count
-            val allPlayers = newState.turnOrder
-            for (opponentId in allPlayers) {
-                if (opponentId != controllerId) {
-                    newState = newState.updateEntity(opponentId) { playerContainer ->
-                        val existing = playerContainer.get<OpponentCreaturesExiledThisTurnComponent>()
-                            ?: OpponentCreaturesExiledThisTurnComponent()
-                        playerContainer.with(OpponentCreaturesExiledThisTurnComponent(existing.count + 1))
-                    }
-                }
-            }
+            newState = recordOpponentCreatureExiled(newState, controllerId)
         }
+
+        newState = updateExileManaValues(
+            newState, entityId, leavingBattlefield,
+            exiledCard = cardComponent.takeIf { actualDestZone == Zone.EXILE && !options.faceDownExile && !container.has<TokenComponent>() }
+        )
 
         // 8b2b. Track cards put into exile this turn, keyed on the card's owner. Summed across
         // all players this gives the game-wide "cards put into exile this turn" count (Ennis,
         // Debate Moderator). Tokens are excluded — a token briefly placed in exile isn't a card —
         // and exile→exile shuffles don't count as a card being "put into exile".
         if (actualDestZone == Zone.EXILE && fromZone != Zone.EXILE && !container.has<TokenComponent>()) {
-            newState = newState.updateEntity(ownerId) { playerContainer ->
-                val existing = playerContainer.get<CardsPutIntoExileThisTurnComponent>()
-                    ?: CardsPutIntoExileThisTurnComponent()
-                playerContainer.with(CardsPutIntoExileThisTurnComponent(existing.count + 1))
-            }
+            newState = recordCardExiled(newState, ownerId)
         }
 
         // 8b4. "A permanent was put into your hand from the battlefield this turn" (Barrin,
         // Tolarian Archmage). Keyed on the owner, whose hand it goes to; tokens count — a bounced
         // token is put into its owner's hand before it ceases to exist.
         if (leavingBattlefield && actualDestZone == Zone.HAND) {
-            newState = newState.updateEntity(ownerId) { playerContainer ->
-                val existing = playerContainer.get<PermanentsPutIntoHandFromBattlefieldThisTurnComponent>()
-                    ?: PermanentsPutIntoHandFromBattlefieldThisTurnComponent()
-                playerContainer.with(PermanentsPutIntoHandFromBattlefieldThisTurnComponent(existing.count + 1))
-            }
+            newState = recordPermanentReturnedToHand(newState, ownerId)
         }
 
-        // Discard record: "you discarded this card this turn" names the discarded object only while
-        // it stays that object (CR 400.7). Any later moveToZone — out of the graveyard (reanimation,
-        // exile, bounce), off the battlefield a replacement diverted the discard onto — makes a new
-        // object that was not discarded. The one move that keeps it is an uncast madness card going
-        // from exile to the graveyard (CR 400.7k: effects
-        // referencing the discarded card can still find it — Shadow of the Grave's ruling).
-        // A cast bypasses moveToZone and prunes in SpellCaster instead.
-        if (!(fromZone == Zone.EXILE && actualDestZone == Zone.GRAVEYARD && container.has<MadnessExiledComponent>())) {
-            newState = untrackDiscardedCard(newState, entityId)
-        }
+        newState = updateDiscardReferences(newState, entityId, oldObject, newObject, actualDestZone, options)
 
         // 8c. Track cards leaving the graveyard
         if (fromZone == Zone.GRAVEYARD) {
@@ -1619,7 +1108,10 @@ class ZoneTransitionService(
             newState = newState.updateEntity(ownerId) { playerContainer ->
                 val existing = playerContainer.get<CardsLeftGraveyardThisTurnComponent>()
                     ?: CardsLeftGraveyardThisTurnComponent()
-                playerContainer.with(CardsLeftGraveyardThisTurnComponent(existing.count + 1))
+                playerContainer.with(existing.copy(
+                    count = existing.count + 1,
+                    creatures = existing.creatures + if (cardComponent.typeLine.isCreature) 1 else 0,
+                ))
             }
         }
 
@@ -1654,10 +1146,7 @@ class ZoneTransitionService(
             }
         }
 
-        val immediateReturns = ZoneReturnService.returnDepartedSources(this, newState)
-        newState = immediateReturns.state
-        events.addAll(immediateReturns.events)
-        transitions.addAll(immediateReturns.transitions)
+        newState = releaseWhatDepartedSourcesHeld(newState, entityId.takeIf { leavingBattlefield }, events, transitions)
 
         // 9. Apply redirect additional effects if any
         if (redirectResult.additionalEffect != null) {
@@ -1688,27 +1177,782 @@ class ZoneTransitionService(
         )
     }
 
+    // Stages of [move], kept out of its body so it stays below HotSpot's 8000-byte limit for JIT
+    // compilation (see MethodSizeTest).
+
     /**
-     * Move multiple entities to a zone. For library destinations, defers
-     * shuffling until all cards are placed.
+     * Counts a permanent put into a graveyard from the battlefield under its last-known controller:
+     * as a permanent (Ashen Reaper), as an artifact if its last-known projected type line says so,
+     * so an animated or type-changed one counts (Anzrag's Rampage), and by the kinds of counter it
+     * had (Churning Reservoir).
+     */
+    private fun recordPermanentPutIntoGraveyard(
+        state: GameState,
+        controllerId: EntityId,
+        wasArtifact: Boolean,
+        counterKinds: Set<CounterType>,
+    ): GameState = state.updateEntity(controllerId) { player ->
+        var updated = player.with(PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent(
+            (player.get<PermanentsPutIntoGraveyardFromBattlefieldThisTurnComponent>()?.count ?: 0) + 1
+        ))
+        if (wasArtifact) {
+            updated = updated.with(ArtifactsDiedThisTurnComponent((player.get<ArtifactsDiedThisTurnComponent>()?.count ?: 0) + 1))
+        }
+        if (counterKinds.isNotEmpty()) {
+            val existing = player.get<PermanentsWithCountersPutIntoGraveyardThisTurnComponent>()
+                ?: PermanentsWithCountersPutIntoGraveyardThisTurnComponent()
+            updated = updated.with(existing.with(counterKinds))
+        }
+        updated
+    }
+
+    private fun recordDestruction(state: GameState, controllerId: EntityId, record: PermanentDestructionRecord): GameState =
+        state.updateEntity(controllerId) { player ->
+            val existing = player.get<PermanentsDestroyedThisTurnComponent>() ?: PermanentsDestroyedThisTurnComponent()
+            player.with(PermanentsDestroyedThisTurnComponent(existing.destructions + record))
+        }
+
+    /** Counts a creature exiled from [controllerId]'s side for each of their opponents. */
+    private fun recordOpponentCreatureExiled(state: GameState, controllerId: EntityId): GameState =
+        state.turnOrder.filter { state.areOpponents(it, controllerId) }.fold(state) { current, opponentId ->
+            current.updateEntity(opponentId) { player ->
+                val existing = player.get<OpponentCreaturesExiledThisTurnComponent>() ?: OpponentCreaturesExiledThisTurnComponent()
+                player.with(OpponentCreaturesExiledThisTurnComponent(existing.count + 1))
+            }
+        }
+
+    private fun recordCardExiled(state: GameState, playerId: EntityId): GameState =
+        state.updateEntity(playerId) { player ->
+            val existing = player.get<CardsPutIntoExileThisTurnComponent>() ?: CardsPutIntoExileThisTurnComponent()
+            player.with(CardsPutIntoExileThisTurnComponent(existing.count + 1))
+        }
+
+    private fun recordPermanentReturnedToHand(state: GameState, playerId: EntityId): GameState =
+        state.updateEntity(playerId) { player ->
+            val existing = player.get<PermanentsPutIntoHandFromBattlefieldThisTurnComponent>() ?: PermanentsPutIntoHandFromBattlefieldThisTurnComponent()
+            player.with(PermanentsPutIntoHandFromBattlefieldThisTurnComponent(existing.count + 1))
+        }
+
+    private fun recordCreatureDeath(state: GameState, playerId: EntityId, death: com.wingedsheep.engine.state.components.stack.EntitySnapshot): GameState =
+        state.updateEntity(playerId) { player ->
+            val existing = player.get<CreatureDeathsThisTurnComponent>() ?: CreatureDeathsThisTurnComponent()
+            player.with(CreatureDeathsThisTurnComponent(existing.deaths + death))
+        }
+
+    /** Phases in and returns what was held "until [departed] leaves the battlefield", adding to [events] and [transitions]. */
+    private fun releaseWhatDepartedSourcesHeld(
+        state: GameState,
+        departed: EntityId?,
+        events: MutableList<EngineGameEvent>,
+        transitions: MutableList<ZoneTransitionOutcome>,
+    ): GameState {
+        val (phasedIn, phaseEvents) = phaseInHeldBy(state, listOfNotNull(departed))
+        events.addAll(phaseEvents)
+        val returns = ZoneReturnService.returnDepartedSources(this, phasedIn)
+        events.addAll(returns.events)
+        transitions.addAll(returns.transitions)
+        return returns.state
+    }
+
+    /** The card types this departure adds to the turn's record, under its controller and its owner. */
+    private fun recordDepartedCardTypes(
+        state: GameState,
+        leftTypes: Set<com.wingedsheep.sdk.core.CardType>,
+        controllerId: EntityId,
+        ownerId: EntityId,
+        destination: Zone,
+    ): GameState {
+        if (leftTypes.isEmpty()) return state
+        if (destination != Zone.GRAVEYARD) return state.updateEntity(ownerId) { player ->
+            val existing = player.get<CardTypesReturnedToHandFromBattlefieldThisTurnComponent>()
+                ?: CardTypesReturnedToHandFromBattlefieldThisTurnComponent()
+            player.with(existing.with(leftTypes))
+        }
+        return state.updateEntity(controllerId) { player ->
+            val existing = player.get<com.wingedsheep.engine.state.components.player.ControlledCardTypesPutIntoGraveyardThisTurnComponent>()
+                ?: com.wingedsheep.engine.state.components.player.ControlledCardTypesPutIntoGraveyardThisTurnComponent()
+            player.with(existing.with(leftTypes))
+        }.updateEntity(ownerId) { player ->
+            val existing = player.get<CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent>()
+                ?: CardTypesPutIntoGraveyardFromBattlefieldThisTurnComponent()
+            player.with(existing.with(leftTypes))
+        }
+    }
+
+    private fun updateExileManaValues(
+        state: GameState,
+        entityId: EntityId,
+        leavingBattlefield: Boolean,
+        exiledCard: CardComponent?,
+    ): GameState {
+        var newState = state
+        // Notes belong to this incarnation of the permanent. The exiled card need not stay
+        // in exile, and a face-down card has no mana cost to contribute.
+        if (leavingBattlefield && entityId in newState.notedExileManaValues) {
+            newState = newState.copy(notedExileManaValues = newState.notedExileManaValues - entityId)
+        }
+        if (exiledCard != null) {
+            val manaValue = cardRegistry.getCard(exiledCard.cardDefinitionId)?.cmc ?: exiledCard.manaValue
+            for (observer in newState.getBattlefield()) {
+                if (manaValue <= (newState.notedExileManaValues[observer] ?: 0)) continue
+                val definition = newState.getEntity(observer)?.faceUpCardDefinition(cardRegistry) ?: continue
+                val power = definition.creatureStats?.power as? CharacteristicValue.Dynamic ?: continue
+                if (power.source != DynamicAmounts.highestExiledManaValueNoted()) continue
+                if (newState.projectedState.hasLostAllAbilities(observer)) continue
+                newState = newState.copy(notedExileManaValues = newState.notedExileManaValues + (observer to manaValue))
+            }
+        }
+        return newState
+    }
+
+    /**
+     * Who the card enters under. "Enters under the control of an opponent of your choice" (Captive
+     * Audience): the opponent was asked before the move (EffectEntryChoices) and is who it enters under. Otherwise "if
+     * a creature would enter under an opponent's control, it enters under your control
+     * instead" (Gather Specimens) may hand it to another player — judged on the card as it
+     * would enter, face-down as a 2/2 creature. The movers that ask entry questions before the
+     * move (MoveToZone, MoveCollection) already redirected the controller they pass, so the
+     * questions went to the new controller; re-resolving from it lands on the same player.
+     */
+    private fun controllerOnEntry(
+        state: GameState,
+        entityId: EntityId,
+        cardComponent: CardComponent,
+        fromZone: Zone,
+        actualDestZone: Zone,
+        ownerId: EntityId,
+        options: ZoneEntryOptions,
+    ): EntityId {
+        return (if (actualDestZone == Zone.BATTLEFIELD && !options.faceDown) {
+            ChosenEntryController.of(
+                options.entryCopy?.copiedCard?.let { cardRegistry.getCard(it.cardDefinitionId) }
+                    ?: cardRegistry.getCard(cardComponent.cardDefinitionId),
+                options.entryChoices,
+            )
+        } else null) ?: (options.controllerId ?: ownerId).let { wouldBe ->
+            if (actualDestZone != Zone.BATTLEFIELD || fromZone == Zone.BATTLEFIELD) wouldBe
+            else EntryControllerRedirects.resolveCard(
+                EntersWithReplacements.prospectiveEntryView(state, entityId, options.entryCounterReplacementState),
+                entityId, wouldBe, cardRegistry, predicateEvaluator,
+                faceDown = options.faceDown, faceDownMode = options.faceDownMode, entersWith = options.entersWith,
+            )
+        }
+    }
+
+    /**
+     * The permanent [entityId] as it last existed on the battlefield: as [beforeEvent] has it when it
+     * leaves together with others, else as [state] does, just before it moves.
+     */
+    private fun lastKnownOnExit(
+        state: GameState,
+        entityId: EntityId,
+        container: ComponentContainer,
+        beforeEvent: EntitySnapshot?,
+        options: ZoneEntryOptions,
+    ): EntitySnapshot? {
+        val snapshot = beforeEvent ?: captureDeparture(state, entityId, cardRegistry, predicateEvaluator) ?: return null
+        val attachedTo = options.lastKnownAttachedTo ?: snapshot.attachedTo
+        // The host this attachment is leaving after, when that host left first.
+        val departedHost = container.get<AttachmentHostLeftComponent>()
+            ?.takeIf { it.lastKnownHostId == attachedTo }?.hostSnapshot
+        val lookBack = options.lookBackGrants ?: LookBackGrants.of(state, entityId, cardRegistry, conditionEvaluator)
+        return snapshot.copy(
+            attachedTo = attachedTo,
+            attachedToRef = departedHost?.objectRef
+                ?: snapshot.attachedToRef?.takeIf { it.entityId == attachedTo }
+                ?: attachedTo?.let(state::objectRef),
+            attachedHost = departedHost,
+            lookBackGrants = lookBack.copy(permanent = null),
+        )
+    }
+
+    /** A same-zone instruction: at most the card is re-placed within its library. */
+    private fun stayInZone(
+        state: GameState,
+        entityId: EntityId,
+        ownerId: EntityId,
+        currentZoneKey: ZoneKey,
+        destZoneKey: ZoneKey,
+        effectiveLibraryPlacement: LibraryPlacement,
+        options: ZoneEntryOptions,
+        redirectResult: ZoneChangeRedirectResult,
+    ): ZoneTransitionResult {
+        val actualDestZone = redirectResult.destinationZone
+        var retained = state
+        val retainedEvents = mutableListOf<EngineGameEvent>()
+        if (actualDestZone == Zone.LIBRARY) {
+            retained = retained.removeFromZone(currentZoneKey, entityId)
+            retained = placeInLibrary(retained, entityId, destZoneKey, effectiveLibraryPlacement)
+            if (effectiveLibraryPlacement is LibraryPlacement.Shuffled) {
+                retained = com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils
+                    .clearLibraryReveals(retained, ownerId)
+                retainedEvents.add(com.wingedsheep.engine.core.LibraryShuffledEvent(
+                        ownerId, causeControllerId = redirectResult.effectControllerId ?: options.shuffleControllerId
+                    ))
+            } else {
+                retained = retained.keepLibraryTopGrantsSince(state)
+                retainedEvents.add(com.wingedsheep.engine.core.LibraryReorderedEvent(ownerId, 1))
+            }
+            retained = com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils
+                .setPlacementKnowledge(
+                    retained, listOf(entityId),
+                    com.wingedsheep.engine.handlers.effects.library.LibraryRevealUtils.placementAudience(
+                        fromZone = actualDestZone,
+                        publiclyRevealed = options.libraryMovePublic,
+                        moverId = options.moverId,
+                        allPlayers = retained.turnOrder,
+                        knownPosition = effectiveLibraryPlacement !is LibraryPlacement.Shuffled
+                    )
+                )
+        }
+        val extra = redirectResult.additionalEffect
+        if (extra != null) {
+            val (afterExtra, extraEvents) = ZoneMovementUtils.applyReplacementAdditionalEffect(
+                this, retained, extra, redirectResult.effectControllerId, entityId,
+                sourceId = redirectResult.effectSourceId, riderTiming = redirectResult.riderTiming
+            )
+            retained = afterExtra
+            retainedEvents.addAll(extraEvents.map { event ->
+                if (event is ZoneChangeEvent) event.copy(transitionCause = ZoneTransitionCause.REPLACEMENT_ADDITIONAL)
+                else event
+            })
+        }
+        return ZoneTransitionResult(
+            retained, retainedEvents, redirectResult, actualDestZone,
+            retainedEvents.filterIsInstance<ZoneChangeEvent>().map { event ->
+                ZoneTransitionOutcome(event.oldObject, event.newObject, event.fromZone, event.toZone,
+                    event.requestedDestination, ZoneTransitionCause.REPLACEMENT_ADDITIONAL)
+            }
+        )
+    }
+
+    private fun freezeOntoSpells(
+        state: GameState,
+        entityId: EntityId,
+        lastKnownSnapshot: com.wingedsheep.engine.state.components.stack.EntitySnapshot,
+    ): GameState {
+        var newState = state
+        // Freeze last-known information onto any pending "copy your next spell" rider this
+        // permanent created (CR 608.2h / 113.7a). The rider outlives its source — the ability
+        // already resolved, so killing the source doesn't remove it — but its `spellFilter` may
+        // read the source's own characteristics, e.g. Loki Laufeyson's "mana value less than or
+        // equal to Loki's power". Once the source is gone the filter must use the characteristics
+        // it last had on the battlefield, not its printed ones.
+        //
+        // Stamped here, at departure, rather than when the rider was created: the source's power
+        // can change in between (Loki arms the rider at 2/1, powers up to 4/3, then dies — the
+        // cap is 4, not 2). Only the first departure stamps; a rider whose source already left
+        // keeps that snapshot, so a later blink of the same EntityId can't overwrite the
+        // last-known state the rider is entitled to read.
+        val pending = newState.pendingSpellCopies
+        if (pending.any { it.sourceId == entityId && it.lastKnownSourceSnapshot == null }) {
+            newState = newState.copy(
+                pendingSpellCopies = pending.map { copy ->
+                    if (copy.sourceId == entityId && copy.lastKnownSourceSnapshot == null) {
+                        copy.copy(lastKnownSourceSnapshot = lastKnownSnapshot)
+                    } else copy
+                }
+            )
+        }
+
+        // Freeze last-known information onto every spell on the stack this permanent convoked
+        // (CR 702.51c), so "each creature that convoked this spell connives" can still have it
+        // connive as the object it was (CR 701.50b — Lethal Scheme). Only the visit that
+        // convoked counts: the entry stamp must match the one recorded at the tap, so a
+        // convoker that was blinked and then leaves again doesn't overwrite its first exit.
+        for (stackItemId in newState.stack) {
+            val item = newState.getEntity(stackItemId) ?: continue
+            // An attack trigger refers to the creatures that caused it. Preserve this visit's
+            // power if one leaves, even if the same card comes back before resolution.
+            val ability = item.get<com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent>()
+            val trigger = ability?.triggerContext
+            if (ability != null && trigger != null && trigger.capturedAttackerDefenders?.containsKey(entityId) == true &&
+                entityId !in trigger.departedAttackerPower
+            ) {
+                val powers = trigger.departedAttackerPower + (entityId to (lastKnownSnapshot.power ?: 0))
+                newState = newState.updateEntity(stackItemId) { c ->
+                    c.with(ability.copy(triggerContext = trigger.copy(departedAttackerPower = powers)))
+                }
+            }
+            val spell = item.get<com.wingedsheep.engine.state.components.stack.SpellOnStackComponent>() ?: continue
+            if (spell.convokedCreatures[entityId] != (lastKnownSnapshot.battlefieldEntryTimestamp ?: 0L)) continue
+            if (entityId in spell.convokedLastKnown) continue
+            newState = newState.updateEntity(stackItemId) { c ->
+                c.with(spell.copy(convokedLastKnown = spell.convokedLastKnown + (entityId to lastKnownSnapshot)))
+            }
+        }
+        return newState
+    }
+
+    private fun stripExileMarkers(state: GameState, entityId: EntityId): GameState {
+        var newState = state
+        val entityContainer = newState.getEntity(entityId)
+        if (entityContainer != null && entityContainer.has<FaceDownComponent>()) {
+            newState = newState.updateEntity(entityId) { c -> c.without<FaceDownComponent>() }
+        }
+        // The "which zone was this exiled from" stamp is only meaningful while the object is
+        // actually in exile, so drop it on the way out. One exit reuses the entity id and
+        // doesn't come through here — StackResolver's cast-from-exile — and clears it itself.
+        // An exile → exile move (CR 406.7) re-stamps it below.
+        if (entityContainer != null &&
+            entityContainer.has<com.wingedsheep.engine.state.components.identity.ExiledFromZoneComponent>()
+        ) {
+            newState = newState.updateEntity(entityId) { c ->
+                c.without<com.wingedsheep.engine.state.components.identity.ExiledFromZoneComponent>()
+            }
+        }
+        // A look grant ("you may look at that card for as long as it remains exiled", or a
+        // latched "you may look at cards exiled with this") lasts only while the card stays
+        // exiled; the entity id is reused, so a later face-down exile must not inherit it
+        // (CR 400.7). The non-ZoneTransition exits above (cast from exile, meld)
+        // strip it themselves; an exile → exile move is a new object too.
+        if (entityContainer != null && entityContainer.has<com.wingedsheep.engine.state.components.identity.MayLookAtInExileComponent>()) {
+            newState = newState.updateEntity(entityId) { c -> c.without<com.wingedsheep.engine.state.components.identity.MayLookAtInExileComponent>() }
+        }
+        // A suspended card that leaves exile by any non-cast path (returned to hand,
+        // shuffled in, exiled elsewhere) is no longer suspended (CR 702.62b). The cast
+        // path is guarded separately: the countdown's intervening-if needs a time counter
+        // and the cast trigger needs the card still exiled, so a leftover marker is inert there.
+        if (entityContainer != null &&
+            entityContainer.has<com.wingedsheep.engine.state.components.battlefield.SuspendedComponent>()
+        ) {
+            newState = newState.updateEntity(entityId) { c ->
+                c.without<com.wingedsheep.engine.state.components.battlefield.SuspendedComponent>()
+            }
+        }
+        // Likewise a Paradigm card that leaves exile by any non-cast path stops recurring —
+        // the marker is what the engine keys on, so drop it.
+        if (entityContainer != null &&
+            entityContainer.has<com.wingedsheep.engine.state.components.battlefield.ParadigmComponent>()
+        ) {
+            newState = newState.updateEntity(entityId) { c ->
+                c.without<com.wingedsheep.engine.state.components.battlefield.ParadigmComponent>()
+            }
+        }
+        // A foretold card that leaves exile by any non-cast path is no longer foretold
+        // (CR 702.143c, CR 400.7): drop the marker and the foretell cost it published, so a later
+        // exile-and-cast of the new object neither reads "was foretold" nor pays the foretell cost.
+        if (entityContainer != null &&
+            entityContainer.has<com.wingedsheep.engine.state.components.identity.ForetoldComponent>()
+        ) {
+            newState = newState.updateEntity(entityId) { c ->
+                c.without<com.wingedsheep.engine.state.components.identity.ForetoldComponent>()
+                    .without<PlayWithFixedAlternativeManaCostComponent>()
+            }
+        }
+        // A madness card leaving exile — cast, put into the graveyard by its own trigger, or
+        // moved by anything else — is done with madness (CR 702.35a offers the cast once). Drop
+        // the marker *and* the fixed madness cost it published: a lingering fixed alternative
+        // cost would silently re-price a later flashback-style cast from the graveyard.
+        if (entityContainer != null && entityContainer.has<MadnessExiledComponent>()) {
+            newState = newState.updateEntity(entityId) { c ->
+                c.without<MadnessExiledComponent>()
+                    .without<PlayWithFixedAlternativeManaCostComponent>()
+            }
+        }
+        return newState
+    }
+
+    /**
+     * "You discarded this card this turn" names the discarded object only while it stays that object
+     * (CR 400.7). Any later move — out of the graveyard (reanimation, exile, bounce), off the
+     * battlefield a replacement diverted the discard onto — makes a new object that was not discarded.
+     *
+     * The one move that keeps it is the one a resolving madness ability makes when the card wasn't
+     * cast (CR 400.7k, 702.35c): effects referencing the discarded card can still find it. Those are the
+     * discard record (Shadow of the Grave's ruling) and the abilities waiting to resolve that
+     * discarded the card or triggered on the discard, on the stack or delayed.
+     *
+     * A cast bypasses [moveToZone] and prunes the record in SpellCaster instead.
+     */
+    private fun updateDiscardReferences(
+        state: GameState,
+        entityId: EntityId,
+        oldObject: ObjectRef?,
+        newObject: ObjectRef?,
+        destination: Zone,
+        options: ZoneEntryOptions,
+    ): GameState {
+        if (!options.uncastMadness || oldObject == null || newObject == null || destination !in PUBLIC_OBJECT_ZONES) {
+            return untrackDiscardedCard(state, entityId)
+        }
+        var newState = state.copy(delayedTriggers = state.delayedTriggers.map {
+            it.copy(objectReferences = it.objectReferences.followingUncastMadness(oldObject, newObject))
+        })
+        for (stackId in newState.stack) newState = newState.updateEntity(stackId) { ability ->
+            val triggered = ability.get<TriggeredAbilityOnStackComponent>()
+            val activated = ability.get<ActivatedAbilityOnStackComponent>()
+            when {
+                triggered != null -> ability.with(triggered.copy(
+                    objectReferences = triggered.objectReferences.followingUncastMadness(oldObject, newObject)))
+                activated != null -> ability.with(activated.copy(
+                    objectReferences = activated.objectReferences.followingUncastMadness(oldObject, newObject)))
+                else -> ability
+            }
+        }
+        return newState
+    }
+
+    /** Hands the departed permanent's snapshot to every pending trigger and stack ability that reads it. */
+    private fun freezeOntoAbilities(
+        state: GameState,
+        entityId: EntityId,
+        lastKnownSnapshot: com.wingedsheep.engine.state.components.stack.EntitySnapshot,
+    ): GameState {
+        var newState = state
+        val departedTimestamp = lastKnownSnapshot.battlefieldEntryTimestamp
+        val withDeparture = { pending: com.wingedsheep.engine.event.PendingTrigger ->
+            val withTriggering = if (lastKnownSnapshot.objectRef != null && pending.objectReferences.triggering == lastKnownSnapshot.objectRef) {
+                pending.copy(triggerContext = pending.triggerContext.copy(
+                    triggeringLastKnownSnapshot = lastKnownSnapshot,
+                    lastKnownPower = lastKnownSnapshot.power,
+                    lastKnownToughness = lastKnownSnapshot.toughness,
+                ))
+            } else pending
+            // The source left before its trigger reached the stack: freeze the visit that
+            // triggered it, the same stamp an ability already on the stack gets below.
+            if (withTriggering.sourceId == entityId && withTriggering.lastKnownSourceSnapshot == null &&
+                withTriggering.sourceBattlefieldTimestamp == departedTimestamp
+            ) withTriggering.copy(lastKnownSourceSnapshot = lastKnownSnapshot)
+            // Its source attachment already left, and now the host it was attached to does.
+            else withTriggering.copy(
+                lastKnownSourceSnapshot = withTriggering.lastKnownSourceSnapshot?.withHostDeparture(lastKnownSnapshot),
+                triggerContext = withTriggering.triggerContext.withHostDeparture(lastKnownSnapshot),
+            )
+        }
+        newState = newState.copy(
+            pendingTriggers = newState.pendingTriggers.map(withDeparture),
+            triggersBeingPlaced = newState.triggersBeingPlaced.map(withDeparture),
+        )
+        for (stackId in newState.stack) {
+            val stackEntity = newState.getEntity(stackId) ?: continue
+            val activated = stackEntity.get<ActivatedAbilityOnStackComponent>()
+            activated?.lastKnownSourceSnapshot?.let { source ->
+                val updated = source.withHostDeparture(lastKnownSnapshot)
+                if (updated !== source) newState = newState.updateEntity(stackId) {
+                    it.with(activated.copy(lastKnownSourceSnapshot = updated))
+                }
+            }
+            if (activated != null && activated.sourceId == entityId &&
+                activated.lastKnownSourceSnapshot == null &&
+                activated.sourceBattlefieldTimestamp == departedTimestamp
+            ) {
+                newState = newState.updateEntity(stackId) {
+                    it.with(activated.copy(lastKnownSourceSnapshot = lastKnownSnapshot))
+                }
+            }
+            // A permanent tapped to pay this activation's cost is read "as it last existed on
+            // the battlefield" once it has gone (CR 608.2h) — Impelled Giant's X is the tapped
+            // creature's power at its departure, pumps after the tap included, not the
+            // cost-time capture. Only the visit that paid the cost is re-stamped.
+            if (activated != null && entityId in activated.tappedPermanents) {
+                val current = newState.getEntity(stackId)?.get<ActivatedAbilityOnStackComponent>() ?: activated
+                val captured = current.tappedEntitySnapshots.firstOrNull { it.entityId == entityId }
+                if (captured == null || captured.battlefieldEntryTimestamp == departedTimestamp) {
+                    val restamped = current.tappedEntitySnapshots.filterNot { it.entityId == entityId } + lastKnownSnapshot
+                    newState = newState.updateEntity(stackId) {
+                        it.with(current.copy(tappedEntitySnapshots = restamped))
+                    }
+                }
+            }
+            val triggered = stackEntity.get<TriggeredAbilityOnStackComponent>()
+            // A non-targeted triggering permanent may be read when this ability resolves
+            // (enlist). Capture its departure, not its characteristics when the cost was paid.
+            if (triggered != null && triggered.objectReferences.triggering == lastKnownSnapshot.objectRef &&
+                lastKnownSnapshot.objectRef != null
+            ) {
+                newState = newState.updateEntity(stackId) {
+                    it.with(triggered.copy(triggerContext = triggered.triggerContext?.copy(
+                        triggeringLastKnownSnapshot = lastKnownSnapshot,
+                        lastKnownPower = lastKnownSnapshot.power,
+                        lastKnownToughness = lastKnownSnapshot.toughness,
+                    )))
+                }
+            }
+            if (triggered != null) {
+                val current = newState.getEntity(stackId)?.get<TriggeredAbilityOnStackComponent>() ?: triggered
+                val source = current.lastKnownSourceSnapshot?.withHostDeparture(lastKnownSnapshot)
+                val trigger = current.triggerContext?.withHostDeparture(lastKnownSnapshot)
+                if (source !== current.lastKnownSourceSnapshot || trigger !== current.triggerContext) {
+                    newState = newState.updateEntity(stackId) {
+                        it.with(current.copy(lastKnownSourceSnapshot = source, triggerContext = trigger))
+                    }
+                }
+            }
+            if (triggered != null && triggered.sourceId == entityId &&
+                triggered.lastKnownSourceSnapshot == null &&
+                triggered.sourceBattlefieldTimestamp == departedTimestamp
+            ) {
+                newState = newState.updateEntity(stackId) {
+                    it.with((it.get<TriggeredAbilityOnStackComponent>() ?: triggered).copy(lastKnownSourceSnapshot = lastKnownSnapshot))
+                }
+            }
+        }
+        return newState
+    }
+
+    /**
+     * Puts [entityId] onto the battlefield, with everything that applies as it enters.
+     * [stateBefore] is the state before the move; [events] collects what entering emits.
+     */
+    private fun enterBattlefield(
+        stateBefore: GameState,
+        detached: GameState,
+        entityId: EntityId,
+        cardComponent: CardComponent,
+        currentZoneKey: ZoneKey,
+        destZoneKey: ZoneKey,
+        options: ZoneEntryOptions,
+        events: MutableList<EngineGameEvent>,
+    ): GameState {
+        val fromZone = currentZoneKey.zoneType
+        val destControllerId = destZoneKey.ownerId
+        var newState = detached
+        // Rule 400.7: a card that changes zones becomes a new object with no memory
+        // of its previous existence. Floating effects targeting it are stripped on the
+        // way out (see step 4); granted triggered/activated abilities have to be
+        // dropped here, on re-entry, because the leaves-battlefield trigger detection
+        // for the previous incarnation needs to read them via state during the exit
+        // event. By the time we reach this point those triggers are already queued on
+        // the stack with their own captured ability data, so it is safe to wipe.
+        newState = newState.withoutObjectGrants(entityId)
+        // A granted "enters as a copy of the chosen creature" (Mystic Reflection) is the
+        // last copy effect applied, so it wins over the entrant's own as-enters choice;
+        // among several, the one the controller chose to apply last (asked by replay).
+        // A face-down entrant is modified too: it copies under its face-down status (CR 708.10).
+        val grantedCopy = com.wingedsheep.engine.handlers.effects.copy
+            .GrantedEntryCopy.find(newState, entityId, predicateEvaluator, destControllerId)
+        var grantedChoice: com.wingedsheep.engine.handlers.effects.copy.EntryCopyChoice? = null
+        if (grantedCopy != null) {
+            val (choice, decided) = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy
+                .decide(newState, grantedCopy, entityId, cardComponent.name, destControllerId, options.entryCopy)
+            grantedChoice = choice
+            newState = com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy.spend(decided, grantedCopy)
+            if (options.faceDown) newState = com.wingedsheep.engine.handlers.effects.copy.EffectCopyEntry
+                .apply(newState, entityId, choice, cardRegistry)
+        }
+        val entryCopyChoice = grantedChoice ?: options.entryCopy
+        if (!options.faceDown) {
+            entryCopyChoice?.let { choice ->
+                // Face tracking belongs to the physical entrant, not the copied definition.
+                newState = stampDoubleFacedFrontFace(newState, cardRegistry, entityId)
+                newState = com.wingedsheep.engine.handlers.effects.copy.EffectCopyEntry.apply(newState, entityId, choice, cardRegistry)
+            }
+            newState = com.wingedsheep.engine.mechanics.GraveyardText.apply(newState, entityId, destControllerId, cardRegistry)
+        }
+        newState = newState.addToZone(destZoneKey, entityId)
+        if (!options.faceDown) options.entersWith?.takeIf {
+            // Judged against the board before this entry: cards entering in the same instruction
+            // don't affect each other's gate.
+            it.onlyIf == null || EntryCharacteristics.riderApplies(
+                EntersWithReplacements.prospectiveEntryView(
+                    newState, entityId, options.entryCounterReplacementState ?: stateBefore),
+                entityId, destControllerId, it, cardRegistry, predicateEvaluator)
+        }?.let {
+            newState = com.wingedsheep.engine.handlers.effects.zones.CharacteristicsEntry
+                .apply(newState, entityId, destControllerId, it)
+        }
+        newState = applyBattlefieldEntry(
+            newState, entityId, cardComponent, destControllerId,
+            options.copy(entryCopy = entryCopyChoice, tapped = options.tapped ||
+                (entryCopyChoice?.copiedCard != null && entryCopyChoice.replacement.tappedIfCopied)), fromZone
+        )
+        if (!options.faceDown) options.asAura?.let { newState = it.apply(newState, entityId, destControllerId) }
+        if (!options.faceDown) options.asNonAura?.let { newState = it.apply(newState, entityId, destControllerId) }
+        if (!options.faceDown && options.entryChoices.isNotEmpty()) {
+            newState = newState.updateEntity(entityId) { c ->
+                val recorded = options.entryChoices.entries.fold(c) { acc, (slot, value) -> acc.withCastChoice(slot, value) }
+                val modeId = (options.entryChoices[com.wingedsheep.sdk.scripting.ChoiceSlot.MODE]
+                    as? com.wingedsheep.engine.state.components.battlefield.ChoiceValue.TextChoice)?.text
+                if (modeId == null) recorded
+                else com.wingedsheep.engine.state.components.identity.EntryCharacteristicsBaking
+                    .bake(recorded, modeId, cardRegistry)
+            }
+        }
+        val entryCounterTotals = options.entryCounters.takeIf { it.isNotEmpty() }?.let {
+            mutableMapOf<com.wingedsheep.sdk.core.CounterType, Int>()
+        }
+        if (!options.faceDown) {
+            for (riotMode in options.grantedRiotModes) {
+                if (entryCounterTotals != null && riotMode == com.wingedsheep.sdk.dsl.RIOT_MODE_COUNTER) {
+                    val kind = com.wingedsheep.sdk.core.CounterType.PLUS_ONE_PLUS_ONE
+                    entryCounterTotals[kind] = (entryCounterTotals[kind] ?: 0) + 1
+                    continue
+                }
+                val (riotState, riotEvents) = EntersWithReplacements.applyGrantedRiotBranch(
+                    newState, entityId, destControllerId, riotMode, cardComponent.name,
+                    predicateEvaluator = predicateEvaluator
+                )
+                newState = riotState
+                events.addAll(riotEvents)
+            }
+        }
+        if (!options.faceDown && options.devoured.isNotEmpty()) {
+            newState = newState.updateEntity(entityId) {
+                it.with(com.wingedsheep.engine.state.components.battlefield.DevouredComponent(options.devoured))
+            }
+            val entered = newState.getEntity(entityId)?.get<CardComponent>()
+            val devour = entered?.let { cardRegistry.getCard(it.cardDefinitionId) }?.script?.replacementEffects
+                ?.filterIsInstance<com.wingedsheep.sdk.scripting.EntersWithDevour>()?.firstOrNull()
+            val counters = devour?.counterCount(options.devoured.size) ?: 0
+            if (devour != null && entryCounterTotals != null) {
+                entryCounterTotals[devour.counterType] = (entryCounterTotals[devour.counterType] ?: 0) + counters
+            } else if (devour != null) {
+                val (devourState, devourEvents) = EntersWithReplacements.placeEntryCounters(
+                    newState, entityId, devour.counterType, counters, destControllerId, entered.name,
+                    predicateEvaluator = predicateEvaluator)
+                newState = devourState
+                events.addAll(devourEvents)
+            }
+        }
+        options.auraHostId?.let { host ->
+            val (attached, attachmentEvents) =
+                com.wingedsheep.engine.handlers.effects.permanent.attachments.AttachmentMover.attach(
+                    newState, entityId, host, destControllerId)
+            newState = attached
+            events.addAll(attachmentEvents)
+        }
+        // Record entry for per-player ETB-by-type tracking (Mechan Shieldmate and similar).
+        // This pipeline records via PermanentEntryTracker.record directly rather than
+        // BattlefieldEntry.place because the read must happen *after* applyBattlefieldEntry
+        // wires the controller — only then does projection see the right controller.
+        newState = PermanentEntryTracker.record(newState, destControllerId, entityId, options.simultaneousEntryGroup)
+        if (!options.faceDown && options.entryChoices.isNotEmpty()) {
+            newState = EntryRiderReplacements.queueOwnChoiceRiders(newState, entityId, destControllerId,
+                newState.getEntity(entityId)?.get<CardComponent>()?.let { cardRegistry.getCard(it.cardDefinitionId) })
+        }
+        // Handle Saga entering the battlefield (Rule 714.3a)
+        val (sagaState, sagaEvents) = ZoneMovementUtils.applySagaEntryIfNeeded(newState, entityId, predicateEvaluator, entryCounterTotals)
+        newState = sagaState
+        events.addAll(sagaEvents)
+        // Handle the intrinsic entry counters of a planeswalker (loyalty, CR 306.5b) or a
+        // battle (defense, CR 310.4b). The helper skips face-down entries itself — a
+        // face-down permanent is a nameless 2/2 creature with no printed loyalty or
+        // defense (CR 708.2a).
+        val (entryCounterState, entryCounterEvents) = ZoneMovementUtils.applyIntrinsicEntryCountersIfNeeded(
+            newState, entityId, destControllerId, cardRegistry,
+            predicateEvaluator = predicateEvaluator, counterTotals = entryCounterTotals
+        )
+        newState = entryCounterState
+        events.addAll(entryCounterEvents)
+        // Counter placement replaces the complete entry event once per counter kind.
+        // Collect supplied and intrinsic/printed counters before applying modifiers, using
+        // replacement sources from before this event and prospective entrant characteristics.
+        if (options.entryCounters.isNotEmpty()) {
+            val prospective by lazy {
+                EntersWithReplacements.prospectiveEntryView(
+                    newState, entityId, options.entryCounterReplacementState ?: stateBefore)
+            }
+            for (entry in options.entryCounters) {
+                val matches = entry.onlyIf?.let { filter ->
+                    predicateEvaluator.matches(prospective, prospective.projectedState, entityId, filter,
+                        com.wingedsheep.engine.handlers.PredicateContext(
+                            sourceId = options.entryCounterSourceId,
+                            controllerId = options.entryCounterEffectControllerId ?: destControllerId))
+                } ?: true
+                if (matches) entryCounterTotals!![entry.counterType] = (entryCounterTotals[entry.counterType] ?: 0) + entry.count
+            }
+        }
+        val entryCopy = entryCopyChoice?.takeIf { it.copiedCard != null && !options.faceDown }
+        entryCopy?.replacement?.whenCopied?.let { effect ->
+            entryCopy.copiedEntity?.let { copied ->
+                events += com.wingedsheep.engine.handlers.effects.copy.copyChosenEvent(
+                    newState, entityId, entryCopy.copiedCard?.name ?: cardComponent.name, destControllerId, copied, effect
+                )
+            }
+        }
+        for (rider in entryCopy?.replacement?.entersWithCounters.orEmpty()) {
+            val kinds = EntersWithReplacements.copyEntryCounters(
+                newState, rider, entityId, entryCopy?.copiedEntity, destControllerId, xValue = null,
+                predicateEvaluator = predicateEvaluator)
+            for ((kind, count) in kinds) {
+                if (entryCounterTotals != null) {
+                    entryCounterTotals[kind] = (entryCounterTotals[kind] ?: 0) + count
+                } else {
+                    val (afterCounters, counterEvents) = EntersWithReplacements.placeEntryCounters(
+                        newState, entityId, kind,
+                        count, destControllerId, newState.getEntity(entityId)?.get<CardComponent>()?.name ?: "",
+                        predicateEvaluator = predicateEvaluator)
+                    newState = afterCounters
+                    events.addAll(counterEvents)
+                }
+            }
+        }
+        if (entryCounterTotals != null) {
+            val (afterCounters, counterEvents) = EntersWithReplacements.applyOnEntry(
+                newState, entityId, destControllerId, cardRegistry,
+                predicateEvaluator = predicateEvaluator, preEntryZone = currentZoneKey,
+                suppliedCounters = entryCounterTotals,
+                replacementSourceState = options.entryCounterReplacementState ?: stateBefore)
+            newState = afterCounters
+            events.addAll(counterEvents)
+            if (counterEvents.none { it is com.wingedsheep.engine.core.CountersAddedEvent &&
+                    it.counterType == com.wingedsheep.sdk.core.CounterType.PLUS_ONE_PLUS_ONE }) {
+                for (mode in options.grantedRiotModes.filter { it == com.wingedsheep.sdk.dsl.RIOT_MODE_COUNTER }) {
+                    val (hasteState, hasteEvents) = EntersWithReplacements.applyGrantedRiotBranch(
+                        newState, entityId, destControllerId, com.wingedsheep.sdk.dsl.RIOT_MODE_HASTE,
+                        cardComponent.name, predicateEvaluator)
+                    newState = hasteState
+                    events.addAll(hasteEvents)
+                }
+            }
+        }
+        // "This creature enters prepared" (CR 722.3a) holds however it enters — reanimated,
+        // blinked, or put onto the battlefield from hand or library — not only when cast.
+        // Read the definition after any entry copy so a clone sees what it copied.
+        if (!options.faceDown) {
+            val enteringDef = newState.getEntity(entityId)?.get<CardComponent>()
+                ?.let { cardRegistry.getCard(it.cardDefinitionId) }
+            if (enteringDef != null) {
+                newState = com.wingedsheep.engine.mechanics.stack.PreparationLogic
+                    .enterPreparedIfKeyworded(newState, entityId, enteringDef, destControllerId)
+                // "As this enters, …" (OnEnterRun), however an effect moved it here. A
+                // battlefield-to-battlefield redirect isn't an entry.
+                if (fromZone != Zone.BATTLEFIELD) {
+                    newState = EntryRiderReplacements.queueOnEnterRun(
+                        newState, entityId, cardRegistry, predicateEvaluator)
+                }
+            }
+        }
+        if (entryCopy?.replacement?.exileCopiedCard == true && entryCopy.copiedEntity != null) {
+            val exiled = moveToZone(newState, entryCopy.copiedEntity, Zone.EXILE)
+            newState = exiled.state
+            events.addAll(exiled.events)
+        }
+        return newState
+    }
+
+    /**
+     * [LookBackGrants.frozen] for entities that leave as one simultaneous event but move one call at a
+     * time — hand each its entry through [ZoneEntryOptions.lookBackGrants]. Without it every move names
+     * its own look-back event, and the trigger detectors read the group as successive instructions (a
+     * watcher sacrificed first wouldn't see the others die). [moveToZoneBatch] does this itself.
+     */
+    fun freezeLookBack(state: GameState, entityIds: Collection<EntityId>): Map<EntityId, LookBackGrants> =
+        if (entityIds.size < 2) emptyMap() else LookBackGrants.frozen(state, entityIds, cardRegistry, conditionEvaluator)
+
+    /**
+     * Move multiple entities to a zone, as one simultaneous event. For library destinations, defers
+     * shuffling until all cards are placed. [remembered] holds the look-back of a member that leaves
+     * as part of a larger event than this batch.
      */
     fun moveToZoneBatch(
         state: GameState,
         entityIds: List<EntityId>,
         destinationZone: Zone,
-        options: ZoneEntryOptions = ZoneEntryOptions()
+        options: ZoneEntryOptions = ZoneEntryOptions(),
+        remembered: Map<EntityId, LookBackGrants> = emptyMap(),
     ): ZoneTransitionResult {
         val (entryGroup, stateForMoves) = if (destinationZone == Zone.BATTLEFIELD && entityIds.size > 1) {
             state.newRoutingId()
         } else null to state
-        // One simultaneous entry event: every entrant's replacements are read off the board as it
-        // stood before any of them arrived.
-        val entryBoard = if (entryGroup != null) options.entryCounterReplacementState ?: stateForMoves else null
+        // One event: a departing source still applies and an arriving one does not yet apply.
+        val originalBoard = if (entityIds.size > 1) stateForMoves else null
         var currentState = stateForMoves
         val allEvents = mutableListOf<EngineGameEvent>()
         val transitions = mutableListOf<ZoneTransitionOutcome>()
         // One simultaneous event: freeze every look-back grant before the first move.
-        val lookBack = LookBackGrants.frozen(state, entityIds, cardRegistry, conditionEvaluator)
+        val lookBack = LookBackGrants.frozen(state, entityIds, cardRegistry, conditionEvaluator) + remembered
 
         for (entityId in entityIds) {
             // For batch library moves with Shuffled placement, don't shuffle per-card
@@ -1726,7 +1970,7 @@ class ZoneTransitionService(
                 perCardOptions.copy(
                     lookBackGrants = perCardOptions.lookBackGrants ?: lookBack[entityId] ?: LookBackGrants(),
                     simultaneousEntryGroup = perCardOptions.simultaneousEntryGroup ?: entryGroup,
-                    entryCounterReplacementState = perCardOptions.entryCounterReplacementState ?: entryBoard
+                    entryCounterReplacementState = perCardOptions.entryCounterReplacementState ?: originalBoard
                 )
             )
             currentState = result.state
@@ -1746,7 +1990,7 @@ class ZoneTransitionService(
                 val libraryZone = ZoneKey(ownerId, Zone.LIBRARY)
                 val (library, shuffledState) = currentState.nextRandom { shuffle(currentState.getZone(libraryZone)) }
                 currentState = shuffledState.reorderZone(libraryZone, library)
-                allEvents.add(com.wingedsheep.engine.core.LibraryShuffledEvent(ownerId))
+                allEvents.add(com.wingedsheep.engine.core.LibraryShuffledEvent(ownerId, causeControllerId = options.shuffleControllerId))
             }
         }
 
@@ -1851,6 +2095,9 @@ class ZoneTransitionService(
             // a permanent that re-enters the battlefield is a new object with no memory of
             // its previous existence, so it should not retain links to previously exiled cards)
             updated = updated.without<LinkedExileComponent>()
+            // A Room card keeps its door state for leaves-the-battlefield lookups; the new object
+            // has both doors locked (CR 709.5d).
+            updated = updated.without<com.wingedsheep.engine.state.components.identity.RoomComponent>()
             updated = updated.without<com.wingedsheep.engine.state.components.battlefield.NotedExileComponent>()
 
             // Same for CraftedFromExiledComponent (CR 702.167c materials link): the
@@ -1894,8 +2141,12 @@ class ZoneTransitionService(
                 updated = updated.with(TappedComponent)
             }
 
-            // Tapped and attacking
-            if (options.tappedAndAttacking) {
+            // Tapped and attacking — only for an attacking player: one put onto the battlefield
+            // attacking under the control of a player who isn't attacking (an entry redirected by
+            // Gather Specimens) enters tapped but is never attacking (CR 506.3b).
+            if (options.tappedAndAttacking &&
+                com.wingedsheep.engine.mechanics.combat.CombatDefenders.isAttackingPlayer(state, controllerId)
+            ) {
                 // CR 508.4: it attacks a defending player. Prefer one already defending in this
                 // combat, else the first opponent still in the game — never a teammate (Two-Headed
                 // Giant) or a player who has left.
@@ -2041,7 +2292,7 @@ class ZoneTransitionService(
         val cardDefinitionId = state.getEntity(entityId)?.get<CardComponent>()?.cardDefinitionId
             ?: return false
         val cardDef = cardRegistry.getCard(cardDefinitionId) ?: return false
-        val entersTapped = cardDef.script.replacementEffects
+        val entersTapped = cardDef.entryReplacements(state, entityId)
             .filterIsInstance<EntersTapped>()
             .firstOrNull()
             ?: return false
@@ -2121,27 +2372,6 @@ class ZoneTransitionService(
     private fun stripBattlefieldComponents(container: ComponentContainer): ComponentContainer {
         return ZoneMovementUtils.stripBattlefieldComponents(container)
     }
-
-    /**
-     * Build a TypeLine that reflects the projected types/subtypes for a permanent
-     * leaving the battlefield. This lets leaves-battlefield triggers match on types
-     * granted by continuous effects (e.g., "whenever a Food is put into a graveyard"
-     * firing for creatures Ygra turned into Food artifacts).
-     *
-     * Falls back to the base typeLine if projection has no entry for the entity.
-     *
-     * Delegates to the shared
-     * [com.wingedsheep.engine.state.components.stack.projectedTypeLine] so the cost-time capture
-     * (`ActivateAbilityHandler`'s `lastKnownSourceSnapshot`) freezes exactly the same type line
-     * this path does — one implementation, not two that can drift.
-     */
-    private fun buildProjectedTypeLine(
-        cardComponent: CardComponent,
-        state: GameState,
-        entityId: EntityId
-    ): TypeLine = com.wingedsheep.engine.state.components.stack.projectedTypeLine(
-        state, entityId, cardComponent.typeLine
-    )
 
     /**
      * Find which zone an entity is currently in.
@@ -2270,6 +2500,7 @@ class ZoneTransitionService(
                 c.with(
                     PutIntoGraveyardThisTurnComponent(
                         fromBattlefield = fromZone == Zone.BATTLEFIELD,
+                        fromLibrary = fromZone == Zone.LIBRARY,
                         duringCombat = state.phase == Phase.COMBAT
                     )
                 )
@@ -2392,13 +2623,20 @@ class ZoneTransitionService(
          *    `DynamicAmount.PermanentsSacrificedThisTurn` (Sawblade Skinripper's "one or more
          *    permanents", Suspicious Detonation's "an artifact", Briarbridge Patrol's "three or more
          *    Clues"). The snapshot reads the *projected* characteristics, so a permanent that was a
-         *    Food or an artifact only through a continuous effect still counts as one.
+         *    Food or an artifact only through a continuous effect still counts as one. One of several
+         *    leaving together is recorded as it was before any left, when [remembered] holds it.
          */
-        fun trackPermanentSacrifice(state: GameState, permanentIds: List<EntityId>, controllerId: EntityId): GameState {
+        fun trackPermanentSacrifice(
+            state: GameState,
+            permanentIds: List<EntityId>,
+            controllerId: EntityId,
+            remembered: (EntityId) -> com.wingedsheep.engine.state.components.stack.EntitySnapshot? = { null },
+        ): GameState {
             if (permanentIds.isEmpty()) return state
             // Frozen before the zone change: a token that ceases to exist, an animated land's
             // Creature type and a granted subtype are all read as they were.
             val snapshots = com.wingedsheep.engine.state.components.stack.captureEntitySnapshots(permanentIds, state.projectedState, state)
+                .map { remembered(it.entityId) ?: it }
                 .map { it.copy(wasToken = state.getEntity(it.entityId)?.has<TokenComponent>() == true) }
             return state.copy(
                 permanentsSacrificedThisTurn = state.permanentsSacrificedThisTurn + permanentIds.size,
@@ -2435,6 +2673,7 @@ private fun filterSnapshotOf(
         typeLine = lki.typeLine,
         cardDefinitionId = lki.cardDefinitionId,
         name = lki.name.takeUnless { lki.wasFaceDown },
+        wasModified = lki.wasModified,
         wasToken = lki.wasToken,
         wasFaceDown = lki.wasFaceDown,
     )

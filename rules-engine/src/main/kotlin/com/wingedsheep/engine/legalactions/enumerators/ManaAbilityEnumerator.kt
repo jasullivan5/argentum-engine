@@ -1,10 +1,13 @@
 package com.wingedsheep.engine.legalactions.enumerators
 
 import com.wingedsheep.engine.handlers.actions.ability.hasTapCost
+import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.state.LifePaymentPurpose
 
-import com.wingedsheep.engine.mechanics.cost.SharedCreatureTypeTapCost
+import com.wingedsheep.engine.mechanics.cost.SameNameDiscardCost
 import com.wingedsheep.engine.handlers.costs.CostAtomAmounts
+import com.wingedsheep.engine.mechanics.cost.CostPaymentService
+import com.wingedsheep.engine.mechanics.cost.CounterRemovalPool
 import com.wingedsheep.engine.mechanics.cost.PlayerCounterPayment
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.state.components.battlefield.chosenCreatureType
@@ -13,6 +16,8 @@ import com.wingedsheep.engine.legalactions.ActionEnumerator
 import com.wingedsheep.engine.legalactions.AdditionalCostData
 import com.wingedsheep.engine.legalactions.EnumerationContext
 import com.wingedsheep.engine.legalactions.LegalAction
+import com.wingedsheep.engine.legalactions.utils.CostEnumerationUtils
+import com.wingedsheep.engine.legality.LegalityKernel
 import com.wingedsheep.engine.mechanics.SummoningSicknessRules
 import com.wingedsheep.engine.mechanics.mana.BorrowedManaAbilities
 import com.wingedsheep.engine.mechanics.mana.IntrinsicManaAbilities
@@ -21,12 +26,9 @@ import com.wingedsheep.engine.mechanics.mana.ManaColorSetResolver
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
-import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.ControllerComponent
 import com.wingedsheep.engine.state.components.identity.FaceDownComponent
-import com.wingedsheep.engine.state.components.identity.TextChanges
-import com.wingedsheep.engine.state.components.identity.TextReplacementComponent
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
@@ -47,7 +49,7 @@ import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.values.ManaColorSet
 
 /**
- * Enumerates mana abilities on battlefield permanents controlled by the player.
+ * Enumerates mana abilities the player can activate on battlefield permanents.
  *
  * Mana abilities are special actions that don't use the stack (CR 605).
  * This handles Tap, TapAttachedCreature, TapPermanents, Sacrifice,
@@ -72,7 +74,9 @@ class ManaAbilityEnumerator(
             com.wingedsheep.engine.mechanics.mana.ManaAbilityActivationGate.mayChangeManaAbilityCosts(state, context.cardRegistry)
         }
 
-        for (entityId in context.battlefieldPermanents + borrowed.keys) {
+        val shared = context.otherPlayersSharedAbilities.filterValues { abilities -> abilities.any { it.isManaAbility } }
+        val others = if (shared.isEmpty()) borrowed.keys else borrowed.keys + shared.keys
+        for (entityId in context.battlefieldPermanents + others) {
             val container = state.getEntity(entityId) ?: continue
             val cardComponent = container.get<CardComponent>() ?: continue
 
@@ -88,13 +92,11 @@ class ManaAbilityEnumerator(
             // per ruling, "Cursed Totem stops players from activating mana abilities of
             // creatures." A `NON_MANA` lock (Sharkey) exempts mana abilities,
             // so pass abilityIsManaAbility = true here.
-            if (context.castPermissionUtils.isActivationPrevented(state, entityId, abilityIsManaAbility = true)) continue
+            if (context.castPermissionUtils.isActivationPrevented(state, entityId, playerId, abilityIsManaAbility = true)) continue
 
             // PlayersCantActivateAbilities (Grand Abolisher) likewise blocks mana abilities of
             // matching permanents for the affected player — "can't activate abilities of …".
             if (context.castPermissionUtils.isActivationPreventedForPlayer(state, entityId, playerId, abilityIsManaAbility = true)) continue
-
-            val entityLostManaAbilities = projected.hasLostManaAbilities(entityId)
 
             // By definition id, not name: a renamed copy (CR 707.9 — Absorbing Man copying a mana
             // rock "except his name is Absorbing Man") keeps its printed name but presents the
@@ -104,8 +106,8 @@ class ManaAbilityEnumerator(
 
             // Include granted activated abilities that are mana abilities (both temporary and static)
             val grantedManaAbilities = state.grantedActivatedAbilities
-                .filter { it.entityId == entityId }
-                .map { it.ability }
+                .filter { it.entityId == entityId && !GrantDurationGate.activatedGrantLost(projected, it) }
+                .map { it.abilityIn(state) }
                 .filter { it.isManaAbility && it.activateFromZone == Zone.BATTLEFIELD }
             // …including those an emblem grants (Liliana of the Dark Realms' Swamps), the same
             // grants `ManaStaticsIndex` hands the auto-payer.
@@ -114,60 +116,38 @@ class ManaAbilityEnumerator(
                     context.castPermissionUtils.getEmblemGrantedActivatedAbilities(entityId, state)
                 ).filter { it.isManaAbility && it.activateFromZone == Zone.BATTLEFIELD }
 
-            // Intrinsic mana abilities from projected basic-land subtypes (CR 305.7).
-            // When present, they replace the card definition's own mana abilities so
-            // type-changing effects (Sea's Claim, Spreading Seas) and shock lands
-            // — whose printed mana ability is only ever the basic-land-derived one —
-            // produce the correct colors via the projected type line.
-            val intrinsicManaAbilities = IntrinsicManaAbilities.forEntity(state, projected, entityId)
-
-            // If no card definition (e.g., tokens) and no granted/static/intrinsic mana abilities, skip
-            if (cardDef == null && grantedManaAbilities.isEmpty() && staticManaAbilities.isEmpty() && intrinsicManaAbilities.isEmpty()) continue
-            if (isFaceDown && grantedManaAbilities.isEmpty() && staticManaAbilities.isEmpty()) continue
-
-            // If entity lost all abilities, only granted/static abilities remain (own abilities
-            // suppressed) — this includes intrinsic basic-land-subtype abilities: a Plains hit by
-            // Imprisoned in the Moon keeps its "Plains" subtype (CR 205.4b types/subtypes are
-            // untouched by ability removal) but per ruling "loses any intrinsic mana abilities
-            // associated with them", so `entityLostManaAbilities` must be checked before falling
-            // back to the intrinsic-subtype inference.
             val classLevel = container.get<com.wingedsheep.engine.state.components.battlefield.ClassLevelComponent>()?.currentLevel
-            val ownManaAbilities = when {
-                isFaceDown -> emptyList()
-                // Blood Moon / Zhao ("nonbasic lands are Mountains"): an effect that SET this
-                // land's basic types also grants the type's intrinsic mana ability (CR 305.7),
-                // which survives the same effect's ability removal — so the land still taps for
-                // its new color. Intrinsic mana from a printed/unchanged subtype does NOT survive
-                // (Imprisoned in the Moon), which the plain `entityLostManaAbilities` branch keeps.
-                entityLostManaAbilities && projected.hasBasicLandTypesSetByEffect(entityId) -> intrinsicManaAbilities
-                entityLostManaAbilities -> emptyList()
-                intrinsicManaAbilities.isNotEmpty() -> intrinsicManaAbilities
-                cardDef == null -> emptyList()
-                else -> cardDef.script.effectiveActivatedAbilities(classLevel).filter { it.isManaAbility && it.activateFromZone == Zone.BATTLEFIELD }
-            }
+            val intrinsic = if (IntrinsicManaAbilities.retainsIntrinsic(projected, entityId))
+                IntrinsicManaAbilities.forEntity(state, projected, entityId) else emptyList()
+            val printed = if (isFaceDown) emptyList() else
+                com.wingedsheep.engine.state.components.identity.ownActivatedAbilities(state, entityId, cardComponent, cardDef, classLevel).filter {
+                    IntrinsicManaAbilities.printedManaAbility(it, projected, entityId)
+                }
+            if (intrinsic.isEmpty() && printed.isEmpty() && grantedManaAbilities.isEmpty() && staticManaAbilities.isEmpty()) continue
+            val ownManaAbilities = intrinsic + printed
             val manaAbilities = (ownManaAbilities + grantedManaAbilities + staticManaAbilities).let { all ->
-                if (entityId in borrowed) all.filter(BorrowedManaAbilities::isTapManaAbility) else all
+                if (entityId !in others) all else all.filter {
+                    LegalityKernel.anyPlayerMay(it) ||
+                        (entityId in borrowed && BorrowedManaAbilities.isTapManaAbility(it))
+                }
             }.let { all ->
                 // Thran Portal: every mana ability of this permanent costs additional life.
                 com.wingedsheep.engine.mechanics.mana.ManaAbilityLifeCost.withTax(state, entityId, all)
             }
 
-            // Apply text-changing effects to mana ability costs
-            val manaTextReplacement = TextChanges.merge(context.globalTextChanges, container.get<TextReplacementComponent>())
-
-            // `ability = null` is safe for every ability below: a mana ability is never an equip
-            // ability (equip attaches an Equipment, CR 702.6a — it adds no mana, CR 605.1a), so the
-            // only ability-specific fact in the context reads false for all of them anyway.
-            val manaAbilityContext = com.wingedsheep.engine.mechanics.mana.buildAbilityPaymentContext(
-                cardComponent, projected, entityId, ability = null
-            )
-
+            // "Activated abilities with {T} in their costs can't be activated" (Katabatic Winds).
+            val tapAbilitiesPrevented by lazy(LazyThreadSafetyMode.NONE) {
+                context.castPermissionUtils.isActivationPrevented(state, entityId, playerId, abilityIsManaAbility = true, hasTapSymbol = true)
+            }
             for (ability in manaAbilities) {
+                if (ability.cost.hasTapCost() && tapAbilitiesPrevented) continue
                 // Kang the Conqueror's turn-scoped power-up lockout says "power-up abilities can't
                 // be activated", with no carve-out for mana abilities. No printed power-up ability
                 // is a mana ability today; the guard is here so a future one can't be offered as a
                 // mana source that `ActivateAbilityHandler.validate` would then reject.
                 if (context.castPermissionUtils.isPowerUpActivationRestricted(state, ability)) continue
+
+                if (ability.requiresPriority && (!state.hasPriority(playerId) || state.pendingDecision != null)) continue
 
                 // "Activate only as a sorcery" on a mana ability (Grinning Ignus, CR 602.5d) — still a
                 // mana ability, but offered only when its controller could cast a sorcery. Asks the
@@ -177,25 +157,34 @@ class ManaAbilityEnumerator(
                     !context.turnManager.canPlaySorcerySpeed(state, playerId)
                 ) continue
 
-                // Apply text replacement to cost filters
-                val printedCost = if (manaTextReplacement != null) {
-                    ability.cost.applyTextReplacement(manaTextReplacement)
-                } else {
-                    ability.cost
-                }
                 // A mana ability is an activated ability (CR 605.1a), so a cost static that
                 // reaches it is part of its total cost — Oppressive Rays' "{3} more" makes a
                 // Llanowar Elves' {T} cost {3}, {T}. The same totalling ActivateAbilityHandler
                 // charges, so the offer and the payment agree.
                 val effectiveCost = if (manaCostsMayChange) {
                     context.castPermissionUtils.applyActivatedAbilityCostReduction(
-                        printedCost, state, entityId, playerId, ability.onceOnlyKind,
+                        ability.cost, state, entityId, playerId, ability.onceOnlyKind,
                         isManaAbility = true,
                         abilityKeyword = ability.keyword,
                         isLoyaltyAbility = ability.isPlaneswalkerAbility,
                     )
                 } else {
-                    printedCost
+                    ability.cost
+                }
+
+                // A copied mana ability can itself have a colored cost and a spending permission.
+                fun manaAbilityContext() =
+                    com.wingedsheep.engine.mechanics.mana.buildAbilityPaymentContext(
+                        cardComponent, projected, entityId, ability, playerId
+                    )
+
+                // The activation asks which cards to exile if there is a real choice.
+                fun canExile(atom: CostAtom.ExileFrom): Boolean {
+                    val candidates = context.costUtils.findExileTargets(
+                        state, playerId, atom, excludeSelfId = entityId.takeIf { atom.excludeSelf }, sourceId = entityId
+                    )
+                    return candidates.size >= atom.count &&
+                        (!atom.distinctNames || CostPaymentService.distinctNameCount(state, candidates) >= atom.count)
                 }
 
                 // Check if the ability can be activated and gather cost info
@@ -204,6 +193,27 @@ class ManaAbilityEnumerator(
                 var sacrificeTargets: List<EntityId>? = null
                 var sacrificeCost: CostAtom.Sacrifice? = null
                 var affordable = true
+                var discardInfo: AdditionalCostData? = null
+
+                fun canDiscard(atom: CostAtom.Discard): Boolean {
+                    val targets = SameNameDiscardCost.eligible(
+                        state, atom, context.costUtils.findDiscardTargets(state, playerId, atom.filter, entityId)
+                    )
+                    if (targets.size < atom.count) return false
+                    if (!atom.random) {
+                        discardInfo = SameNameDiscardCost.withNameGroups(
+                            state, AdditionalCostData(
+                                description = atom.description.replaceFirstChar { it.uppercase() },
+                                costType = "DiscardCard",
+                                validDiscardTargets = targets,
+                                discardCount = atom.count,
+                                discardDistinctNames = atom.distinctNames,
+                                discardSameName = atom.sameName
+                            )
+                        )
+                    }
+                    return true
+                }
 
                 if (!com.wingedsheep.engine.mechanics.cost.PlayerCounterPayment.canAffordAbility(state, playerId, effectiveCost)) continue
 
@@ -221,13 +231,7 @@ class ManaAbilityEnumerator(
                     is AbilityCost.Atom -> when (val atom = effectiveCost.atom) {
                         is CostAtom.TapPermanents -> {
                             tapCost = atom
-                            tapTargets = SharedCreatureTypeTapCost.eligible(
-                                state, atom,
-                                context.costUtils.findTapCostTargets(
-                                    state, playerId, atom,
-                                    if (atom.excludeSelf) entityId else null
-                                )
-                            )
+                            tapTargets = context.costUtils.tapCostCandidates(state, playerId, atom, entityId)
                             if (tapTargets.size < atom.count) affordable = false
                         }
                         is CostAtom.Sacrifice -> {
@@ -244,6 +248,8 @@ class ManaAbilityEnumerator(
                         is CostAtom.Mill -> {
                             if (state.getZone(ZoneKey(playerId, Zone.LIBRARY)).size < atom.count) affordable = false
                         }
+                        is CostAtom.Discard -> if (!canDiscard(atom)) affordable = false
+                        is CostAtom.ExileFrom -> if (!canExile(atom)) affordable = false
                         // CR 118.3 — same shallow-library gate for exiling the top N.
                         is CostAtom.ExileTopOfLibrary -> {
                             if (state.getZone(ZoneKey(playerId, Zone.LIBRARY)).size < atom.count) affordable = false
@@ -257,15 +263,15 @@ class ManaAbilityEnumerator(
                                     state, playerId, atom.counterType) < needed) affordable = false
                         }
                         is CostAtom.RemoveCounters -> {
-                            if (!canPayRemoveCounters(state, playerId, entityId, container.get<CountersComponent>(), atom, context)) affordable = false
+                            if (!canPayRemoveCounters(state, playerId, entityId, atom, context)) affordable = false
                         }
                         // A bare mana cost (Three Tree Mascot's "{1}: Add one mana of any color") —
                         // the same solver question ActivateAbilityHandler.validate asks, or the
                         // ability is offered with nothing to pay for it and then refused.
                         is CostAtom.Mana -> {
-                            if (!context.manaSolver.canPay(state, playerId, atom.cost, precomputedSources = context.availableManaSources, spellContext = manaAbilityContext)) affordable = false
+                            if (!context.manaSolver.canPay(state, playerId, atom.cost, precomputedSources = context.availableManaSources, spellContext = manaAbilityContext())) affordable = false
                         }
-                        // Other atoms (life, discard, …) — engine validates at payment.
+                        // Other atoms (life, …) — engine validates at payment.
                         else -> {}
                     }
                     is AbilityCost.SacrificeChosenCreatureType -> {
@@ -287,7 +293,7 @@ class ManaAbilityEnumerator(
                         for (subCost in compositeCost.costs) {
                             when (subCost) {
                                 is AbilityCost.Tap -> {
-                                    if (container.has<TappedComponent>()) {
+                                    if (!state.canTapForCost(entityId, container)) {
                                         affordable = false; break
                                     }
                                     if (projected.isCreature(entityId) &&
@@ -298,7 +304,7 @@ class ManaAbilityEnumerator(
                                 }
                                 is AbilityCost.Atom -> when (val atom = subCost.atom) {
                                     is CostAtom.Mana -> {
-                                        if (!context.manaSolver.canPay(state, playerId, atom.cost, excludeSources = excludeFromMana, precomputedSources = context.availableManaSources, spellContext = manaAbilityContext)) {
+                                        if (!context.manaSolver.canPay(state, playerId, atom.cost, excludeSources = excludeFromMana, precomputedSources = context.availableManaSources, spellContext = manaAbilityContext())) {
                                             affordable = false; break
                                         }
                                     }
@@ -314,12 +320,8 @@ class ManaAbilityEnumerator(
                                     }
                                     is CostAtom.TapPermanents -> {
                                         tapCost = atom
-                                        tapTargets = SharedCreatureTypeTapCost.eligible(
-                                            state, atom,
-                                            context.costUtils.findTapCostTargets(
-                                                state, playerId, atom,
-                                                if (atom.excludeSelf) entityId else null
-                                            )
+                                        tapTargets = context.costUtils.tapCostCandidates(
+                                            state, playerId, atom, entityId, sourcePaysTapSymbol = hasTapCost
                                         )
                                         if (tapTargets.size < atom.count) {
                                             affordable = false; break
@@ -343,11 +345,13 @@ class ManaAbilityEnumerator(
                                         }
                                     }
                                     is CostAtom.RemoveCounters -> {
-                                        if (!canPayRemoveCounters(state, playerId, entityId, container.get<CountersComponent>(), atom, context)) {
+                                        if (!canPayRemoveCounters(state, playerId, entityId, atom, context)) {
                                             affordable = false; break
                                         }
                                     }
-                                    // Other atoms (life, discard, exile, reveal) — engine validates at payment.
+                                    is CostAtom.Discard -> if (!canDiscard(atom)) affordable = false
+                                    is CostAtom.ExileFrom -> if (!canExile(atom)) affordable = false
+                                    // Other atoms (life, reveal) — engine validates at payment.
                                     else -> {}
                                 }
                                 is AbilityCost.SacrificeChosenCreatureType -> {
@@ -398,12 +402,7 @@ class ManaAbilityEnumerator(
                 if (!context.legality.activationRestrictionsMet(state, playerId, entityId, ability)) continue
 
                 val costInfo = if (tapTargets != null && tapCost != null) {
-                    AdditionalCostData(
-                        description = tapCost.description.replaceFirstChar { it.uppercase() },
-                        costType = "TapPermanents",
-                        validTapTargets = tapTargets,
-                        tapCount = tapCost.count
-                    )
+                    CostEnumerationUtils.tapCostInfo(tapCost, tapTargets)
                 } else if (sacrificeTargets != null && sacrificeCost != null) {
                     AdditionalCostData(
                         description = sacrificeCost.description.replaceFirstChar { it.uppercase() },
@@ -411,7 +410,7 @@ class ManaAbilityEnumerator(
                         validSacrificeTargets = sacrificeTargets,
                         sacrificeCount = sacrificeCost.count
                     )
-                } else null
+                } else discardInfo
 
                 val manaAbilityManaCostString = when (effectiveCost) {
                     is AbilityCost.Atom -> effectiveCost.manaCostOrNull?.toString()
@@ -423,8 +422,8 @@ class ManaAbilityEnumerator(
                 // Compute runtime description for abilities with dynamic mana amounts
                 // A re-priced ability (Oppressive Rays' tax) names the cost the player will pay —
                 // "{3}, {T}: Add {G}" — the same splice the non-mana enumerator makes.
-                val description = if (effectiveCost != printedCost) {
-                    com.wingedsheep.engine.legalactions.utils.AbilityCostReduction.describe(ability, effectiveCost, printedCost)
+                val description = if (effectiveCost != ability.cost) {
+                    com.wingedsheep.engine.legalactions.utils.AbilityCostReduction.describe(ability, effectiveCost, ability.cost)
                 } else {
                     runtimeDescription(ability, state, entityId, playerId, context)
                 }
@@ -456,7 +455,9 @@ class ManaAbilityEnumerator(
                         maxAffordableX = manaAbilityMaxX,
                         minX = if (hasNonManaX) ability.minimumXValue else 0,
                         additionalCostInfo = costInfo,
-                        requiresManaColorChoice = (ability.effect is AddManaOfChoiceEffect ||
+                        requiresManaColorChoice = pickChoiceEffect(ability.effect)?.colorSet !is ManaColorSet.SacrificedLand &&
+                            pickChoiceEffect(ability.effect)?.colorSet !is ManaColorSet.UntappedLand &&
+                            (ability.effect is AddManaOfChoiceEffect ||
                             (ability.effect is CompositeEffect &&
                                 (ability.effect as CompositeEffect).effects.any {
                                     it is AddManaOfChoiceEffect
@@ -603,7 +604,8 @@ class ManaAbilityEnumerator(
         context: EnumerationContext,
     ): List<Color>? {
         val choice = pickChoiceEffect(effect) ?: return null
-        if (choice.colorSet is ManaColorSet.AnyColor) return null
+        if (choice.colorSet is ManaColorSet.AnyColor || choice.colorSet is ManaColorSet.SacrificedLand ||
+            choice.colorSet is ManaColorSet.UntappedLand) return null
         return ManaColorSetResolver.resolve(
             colorSet = choice.colorSet,
             state = state,
@@ -625,17 +627,15 @@ class ManaAbilityEnumerator(
         state: GameState,
         playerId: EntityId,
         sourceId: EntityId,
-        counters: CountersComponent?,
         atom: CostAtom.RemoveCounters,
         context: EnumerationContext,
     ): Boolean {
         val needed = (atom.count as? DynamicAmount.Fixed)?.amount ?: return true
         if (needed <= 0) return true
         val available = if (atom.self) {
-            val type = atom.counterType?.let { it }
-            if (type != null) counters?.getCount(type) ?: 0 else counters?.counters?.values?.sum() ?: 0
+            CounterRemovalPool.countersOn(state, sourceId, atom.counterType)
         } else {
-            context.costUtils.buildRemoveCountersPermanents(state, playerId, atom.filter, atom.counterType, sourceId)
+            context.costUtils.buildRemoveCountersPermanents(state, playerId, atom, sourceId)
                 .sumOf { it.availableCounters }
         }
         return available >= needed

@@ -42,19 +42,46 @@ data class CantAttack(
  * control for as long as it has a vow counter on it" grants `CantAttackYou(coversPlaneswalkers =
  * true)` to each chosen creature with `Duration.WhileAffectedHasCounter(CounterType.VOW)`.
  *
- * Attacking a battle is never restricted — no printed wording names battles.
+ * [coversBattles] extends it to battles you control: "can't attack you or a permanent you control"
+ * (Immortal Obligation).
  */
 @SerialName("CantAttackYou")
 @Serializable
 data class CantAttackYou(
     val filter: GroupFilter = GroupFilter.source(),
-    val coversPlaneswalkers: Boolean = false
+    val coversPlaneswalkers: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val protectedPlayer: Player = Player.You,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val previouslyAttackedThisTurn: Boolean = false,
+    /** Restrict attacks only against matching planeswalkers of the protected player (not that player). */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val planeswalkersOnly: GameObjectFilter? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val coversBattles: Boolean = false,
 ) : StaticAbility {
+    init {
+        require(protectedPlayer == Player.You || protectedPlayer == Player.OwnerOfSource)
+    }
     override val description: String =
-        "${filter.description} can't attack you${if (coversPlaneswalkers) " or planeswalkers you control" else ""}"
+        if (planeswalkersOnly != null)
+            "${filter.description} can't attack ${planeswalkersOnly.description} you control"
+        else if (previouslyAttackedThisTurn)
+            "${filter.description} can't attack a player it has already attacked this turn"
+        else if (protectedPlayer == Player.OwnerOfSource)
+            "${filter.description} can't attack its owner" +
+                if (coversPlaneswalkers) " or planeswalkers its owner controls" else ""
+        else "${filter.description} can't attack you${if (coversPlaneswalkers) " or planeswalkers you control" else ""}"
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newDefenders = planeswalkersOnly?.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newDefenders !== planeswalkersOnly)
+            copy(filter = newFilter, planeswalkersOnly = newDefenders)
+        else this
     }
 }
 
@@ -65,24 +92,54 @@ data class CantAttackYou(
  *
  * @property defender which defender the requirement points at — see [MustAttackDefender]. The
  *   default, [MustAttackDefender.Any], is met by attacking anything.
+ * @property joins binds the group only once the proposed declaration contains that attacker
+ *   (Magnetic Web, War's Toll, Viashino Bey). `null` binds every combat.
  */
 @SerialName("MustAttack")
 @Serializable
 data class MustAttack(
     val filter: GroupFilter = GroupFilter.source(),
-    val defender: MustAttackDefender = MustAttackDefender.Any
+    val defender: MustAttackDefender = MustAttackDefender.Any,
+    val joins: JoinAttackOf? = null
 ) : StaticAbility {
     init {
         require(defender != MustAttackDefender.Source) {
             "MustAttack can't name its source as the defender; only MustAttackGroupEffect can"
         }
+        require(joins == null || defender == MustAttackDefender.Any) {
+            "A MustAttack that joins another attacker can't also name a defender"
+        }
     }
 
-    override val description: String = defender.describe(filter.description)
+    override val description: String = when (joins) {
+        JoinAttackOf.Source -> "If this creature attacks, ${filter.description} attack if able"
+        JoinAttackOf.AnyMember -> "If any of ${filter.description} attack, all of them attack if able"
+        JoinAttackOf.MemberWithSameController ->
+            "If any of ${filter.description} attack, all of them that player controls attack if able"
+        null -> defender.describe(filter.description)
+    }
+
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
         return if (newFilter !== filter) copy(filter = newFilter) else this
     }
+}
+
+/** Whose attack brings the rest of a [MustAttack] group along. */
+@Serializable
+enum class JoinAttackOf {
+    /** "If a creature with a magnet counter on it attacks, all creatures with magnet counters on them attack if able." */
+    AnyMember,
+
+    /**
+     * "If a creature an opponent controls attacks, all creatures that opponent controls attack if
+     * able." (War's Toll) A member's attack binds only the members its own controller controls, so
+     * in a shared team turn (CR 805.10b) one teammate's attack leaves the other's creatures alone.
+     */
+    MemberWithSameController,
+
+    /** "If this creature attacks, all creatures you control attack if able." */
+    Source
 }
 
 /**
@@ -101,6 +158,15 @@ enum class MustAttackDefender(
 ) {
     /** "attacks each combat if able" — any player, planeswalker or battle obeys it. */
     Any(""),
+
+    /**
+     * "attacks **an opponent with the most life among your opponents** each combat if able"
+     * (Galactus, Devourer of Worlds): compared as attackers are declared, and a tied opponent will do.
+     */
+    OpponentWithMostLife(" an opponent with the most life among your opponents"),
+
+    /** A player recorded during the draft, if still a legal defender. */
+    NotedPlayer(" a player you noted during the draft"),
 
     /**
      * "attacks **a player** each combat if able" (Nahiri, the Unforgiving): attacking a
@@ -201,45 +267,69 @@ data class MustBlock(
     }
 }
 
+/** How many of the creatures able to block an attacker a [MustBeBlocked] requirement asks for. */
+@Serializable
+enum class BlockerQuota {
+    /** "Must be blocked if able": obeyed by one blocker or more. */
+    AT_LEAST_ONE,
+
+    /** "Must be blocked by two or more creatures if able" (Gorm the Great). */
+    AT_LEAST_TWO,
+
+    /**
+     * "Must be blocked by exactly one creature if able" (Nacatl War-Pride): a second blocker breaks
+     * the requirement. It is a requirement, not a restriction: where one blocker can't be obeyed
+     * (menace) or a stronger requirement pulls more creatures in (Lure), the creature may be blocked
+     * by several or by none.
+     */
+    EXACTLY_ONE,
+
+    /** "All creatures able to block this creature do so" (Lure): one requirement per able blocker. */
+    EVERY,
+}
+
 /**
  * Static counterpart of [com.wingedsheep.sdk.scripting.effects.MustBeBlockedEffect]: the source
- * creature must be blocked while this ability is active. With [allCreatures] = false (default), at
- * least one creature able to block it must do so ("must be blocked if able" — Frodo Baggins); with
- * true, every creature able to block it must (Lure-style). Typically wrapped in a
- * [com.wingedsheep.sdk.scripting.ConditionalStaticAbility] (e.g. gated on `SourceIsRingBearer`).
+ * creature must be blocked, by as many creatures as [quota] says, while this ability is active.
+ * Typically wrapped in a [com.wingedsheep.sdk.scripting.ConditionalStaticAbility] when gated (e.g. on
+ * `SourceIsRingBearer`, Frodo Baggins).
  *
  * [blockers] narrows which potential blockers can obey the requirement, evaluated with the
- * static's holder as the predicate source. With [allCreatures] it is the set the Lure binds: "All
- * Walls able to block this creature do so" (Marble Priest) is
- * `MustBeBlocked(allCreatures = true, blockers = GameObjectFilter.Creature.withSubtype("Wall"))`, and a
- * blocker outside it stays free to block anything. Without it, only a matching blocker satisfies the
- * "if able" requirement: "must be blocked by an Eldrazi if able" (Slayer's Cleaver) is
+ * static's holder as the predicate source. With [BlockerQuota.EVERY] it is the set the Lure binds:
+ * "All Walls able to block this creature do so" (Marble Priest) is
+ * `MustBeBlocked(quota = BlockerQuota.EVERY, blockers = GameObjectFilter.Creature.withSubtype("Wall"))`,
+ * and a blocker outside it stays free to block anything. With the other quotas, only a matching
+ * blocker satisfies the "if able" requirement: "must be blocked by an Eldrazi if able" (Slayer's
+ * Cleaver) is
  * `MustBeBlocked(filter = GroupFilter.attachedCreature(), blockers = GameObjectFilter.Creature.withSubtype("Eldrazi"))`
  * — one matching blocker is enough, and every other creature may block or not as it likes.
  */
 @SerialName("MustBeBlockedStatic")
 @Serializable
 data class MustBeBlocked(
-    val allCreatures: Boolean = false,
+    val quota: BlockerQuota = BlockerQuota.AT_LEAST_ONE,
     val filter: GroupFilter? = null,
     val blockers: GameObjectFilter? = null,
 ) : StaticAbility {
     override val description: String = buildString {
-        if (blockers != null && !allCreatures) {
-            append(if (filter == null) "This creature" else filter.description)
-            append(" must be blocked by ${blockers.indefiniteArticle} ${blockers.singularPermanentDescription} if able")
-            return@buildString
-        }
-        if (blockers != null) {
-            append("All ${blockers.permanentNounPhrase(plural = true)} able to block ")
-            append(if (filter == null) "this creature" else filter.description)
-            append(" do so")
-            return@buildString
-        }
-        append(if (filter == null) "This creature" else filter.description)
+        val subject = filter?.description ?: "This creature"
         append(
-            if (allCreatures) " must be blocked by all creatures able to block it"
-            else " must be blocked each combat if able"
+            when (quota) {
+                BlockerQuota.AT_LEAST_ONE ->
+                    if (blockers == null) "$subject must be blocked each combat if able"
+                    else "$subject must be blocked by ${blockers.indefiniteArticle} " +
+                        "${blockers.singularPermanentDescription} if able"
+                BlockerQuota.AT_LEAST_TWO ->
+                    "$subject must be blocked by two or more " +
+                        "${blockers?.permanentNounPhrase(plural = true) ?: "creatures"} if able"
+                BlockerQuota.EXACTLY_ONE ->
+                    "$subject must be blocked by exactly one " +
+                        "${blockers?.singularPermanentDescription ?: "creature"} if able"
+                BlockerQuota.EVERY ->
+                    if (blockers == null) "$subject must be blocked by all creatures able to block it"
+                    else "All ${blockers.permanentNounPhrase(plural = true)} able to block " +
+                        "${filter?.description ?: "this creature"} do so"
+            }
         )
     }
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
@@ -347,14 +437,21 @@ data class DivideCombatDamageFreely(
  * Elemental); a battlefield-scoped group covers every creature it matches, evaluated against the
  * source's controller (Zilortha, Apex of Ikoria — "for each non-Human creature you control, you may
  * have that creature assign its combat damage as though it weren't blocked").
+ *
+ * [optional] false means the creature simply does so, and nobody is asked at combat damage: it is what
+ * the printed text says (Outmaneuver), or the choice was already made: "you may have this creature assign its combat damage this turn
+ * as though it weren't blocked" (Gurzigost) is decided as the ability resolves.
  */
 @SerialName("AssignCombatDamageAsUnblocked")
 @Serializable
 data class AssignCombatDamageAsUnblocked(
-    val filter: GroupFilter = GroupFilter.source()
+    val filter: GroupFilter = GroupFilter.source(),
+    val optional: Boolean = true,
 ) : StaticAbility {
-    override val description: String = when (filter.scope) {
-        is Scope.Battlefield ->
+    override val description: String = when {
+        !optional ->
+            "${filter.eachDescription.replaceFirstChar(Char::uppercaseChar)} assigns its combat damage as though it weren't blocked"
+        filter.scope is Scope.Battlefield ->
             "For each ${filter.baseFilter.description}, you may have that creature assign its combat damage as though it weren't blocked"
         else -> "You may have ${filter.description} assign its combat damage as though it weren't blocked"
     }
@@ -445,7 +542,7 @@ data class ExertAsItAttacks(
  * The declaration is illegal up front when the controller doesn't control enough matching
  * permanents to pay (a cost you can't pay can't be paid), and otherwise the declare-attackers step
  * pauses for the choice of which to pay with, in the same window the generic-mana [AttackTax]
- * pauses to be paid. The attacking creature itself is never eligible.
+ * pauses to be paid. The attacking creature itself is never eligible, except under an [attackers] tax.
  *
  * Unlike [CantAttackOrBlockUnlessPay] this has no blocking half: the printed lines are attack-only,
  * and a blocking sibling would need its own pause in the blocker step.
@@ -456,8 +553,17 @@ data class CantAttackUnlessPermanentCost(
     val filter: GameObjectFilter,
     val count: Int = 1,
     val action: AttackPermanentCostAction = AttackPermanentCostAction.SACRIFICE,
+    /**
+     * Null: only this creature owes the cost. Otherwise every attacking creature matching this filter does,
+     * whoever controls it — "Green creatures can't attack unless their controller sacrifices a land for each
+     * green creature they control that's attacking" (Flooded Woodlands). An attacker may then pay with itself.
+     */
+    val attackers: GameObjectFilter? = null,
 ) : StaticAbility {
-    override val description: String = when (action) {
+    override val description: String = if (attackers != null) {
+        "${attackers.description} can't attack unless their controller sacrifices " +
+            "$count ${filter.description} for each such attacker"
+    } else when (action) {
         AttackPermanentCostAction.SACRIFICE ->
             "can't attack unless you sacrifice $count ${filter.description}"
         AttackPermanentCostAction.RETURN_TO_HAND ->
@@ -466,14 +572,16 @@ data class CantAttackUnlessPermanentCost(
 
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newAttackers = attackers?.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newAttackers !== attackers) copy(filter = newFilter, attackers = newAttackers) else this
     }
 }
 
 /**
  * What a [CantAttackUnlessPermanentCost] does with the permanents its controller pays with. Not
  * [com.wingedsheep.sdk.scripting.costs.PermanentCostAction]: that one prices variable-count spell
- * and ability costs (exile/sacrifice/tap), and an attack cost never taps or exiles.
+ * and ability costs (exile/sacrifice/tap), and this cost never taps or exiles
+ * (tapping other creatures to attack is [CantAttackOrBlockUnlessPay.tapUndeclared]).
  */
 @Serializable
 enum class AttackPermanentCostAction {
@@ -507,14 +615,18 @@ data class CantAttackUnless(
      * "can't attack **a player** unless …" wording, which leaves planeswalkers and battles free
      * to attack (Arboria). Same axis as [CantAttackYou.coversPlaneswalkers].
      */
-    val coversPlaneswalkers: Boolean = true
+    val coversPlaneswalkers: Boolean = true,
+    /** Permanent types excluded even when the defending player satisfies [condition]. */
+    val excludedDefenderTypes: Set<com.wingedsheep.sdk.core.CardType> = emptySet(),
 ) : StaticAbility {
     override val description: String =
         if (coversPlaneswalkers) "can't attack unless ${condition.description}"
         else "can't attack a player unless ${condition.description}"
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newCondition = condition.applyTextReplacement(replacer)
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        return if (newCondition === condition && newFilter === filter) this
+        else copy(condition = newCondition, filter = newFilter)
     }
 }
 
@@ -535,12 +647,16 @@ data class CantAttackUnless(
 @Serializable
 data class CantAttackUnlessCoAttacker(
     val coAttackerFilter: com.wingedsheep.sdk.scripting.GameObjectFilter,
-    val filter: GroupFilter = GroupFilter.source()
+    val filter: GroupFilter = GroupFilter.source(),
+    val minimum: Int = 1
 ) : StaticAbility {
-    override val description: String = "can't attack unless ${coAttackerFilter.description} also attacks"
+    override val description: String = if (minimum == 1) "can't attack unless ${coAttackerFilter.description} also attacks"
+        else "can't attack unless at least $minimum other creatures also attack"
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newCoAttackerFilter = coAttackerFilter.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newCoAttackerFilter !== coAttackerFilter)
+            copy(filter = newFilter, coAttackerFilter = newCoAttackerFilter) else this
     }
 }
 
@@ -576,10 +692,10 @@ data class CanOnlyAttackAlone(
 
 /**
  * This creature can't block unless a condition is met.
- * Checked at block declaration time when the attacking player is known.
+ * Checked separately for each attacker the creature would block.
  *
- * The condition is evaluated with "you" = the creature's controller and
- * "opponent" = the attacking player.
+ * The condition is evaluated with "you" = the creature's controller. The attacking player is
+ * `Player.ControllerOfIterationEntity`; `Player.EachOpponent` still means every opponent.
  *
  * @property condition The condition that must be met for the creature to block
  * @property filter What this ability applies to
@@ -592,8 +708,10 @@ data class CantBlockUnless(
 ) : StaticAbility {
     override val description: String = "can't block unless ${condition.description}"
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newCondition = condition.applyTextReplacement(replacer)
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        return if (newCondition === condition && newFilter === filter) this
+        else copy(condition = newCondition, filter = newFilter)
     }
 }
 
@@ -616,12 +734,16 @@ data class CantBlockUnless(
 @Serializable
 data class CantBlockUnlessCoBlocker(
     val coBlockerFilter: com.wingedsheep.sdk.scripting.GameObjectFilter,
-    val filter: GroupFilter = GroupFilter.source()
+    val filter: GroupFilter = GroupFilter.source(),
+    val minimum: Int = 1
 ) : StaticAbility {
-    override val description: String = "can't block unless ${coBlockerFilter.description} also blocks"
+    override val description: String = if (minimum == 1) "can't block unless ${coBlockerFilter.description} also blocks"
+        else "can't block unless at least $minimum other creatures also block"
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newCoBlockerFilter = coBlockerFilter.applyTextReplacement(replacer)
+        return if (newFilter !== filter || newCoBlockerFilter !== coBlockerFilter)
+            copy(filter = newFilter, coBlockerFilter = newCoBlockerFilter) else this
     }
 }
 
@@ -632,9 +754,8 @@ data class CantBlockUnlessCoBlocker(
  *
  * Only attacks on this permanent's controller are taxed — "creatures can't attack you" — unless
  * [coversPlaneswalkers] widens it to "you or planeswalkers you control" (Archangel of Tithes, Baird).
- * Attacks on a battle the controller protects are never taxed: no printed tax names battles, and a
- * battle is neither "you" nor a planeswalker. Multiple AttackTax effects from different permanents
- * stack additively.
+ * [coversAllDefenders] instead taxes every attacker, including creatures attacking battles
+ * and players other than the controller (War Tax). Several taxes stack additively.
  *
  * The per-attacker amount is a [DynamicAmount] so it can scale with game state
  * (e.g., [com.wingedsheep.sdk.dsl.DynamicAmounts.domain] for "{X} where X is your
@@ -663,32 +784,55 @@ data class AttackTax(
     val condition: Condition? = null,
     val coversPlaneswalkers: Boolean = false,
     val manaPerAttacker: ManaCost = ManaCost.ZERO,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val lifePerAttacker: Int = 0,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val coversPlayer: Boolean = true,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val coversAllDefenders: Boolean = false,
 ) : StaticAbility {
     init {
         require(manaPerAttacker.genericAmount == 0) { "AttackTax's generic part goes in amountPerAttacker, not manaPerAttacker" }
+        require(lifePerAttacker >= 0)
     }
 
     override val description: String = buildString {
         if (condition != null) append("As long as ${condition.description}, ")
-        append("creatures can't attack you")
-        if (coversPlaneswalkers) append(" or planeswalkers you control")
-        val price = when {
+        append("creatures can't attack")
+        if (!coversAllDefenders) {
+            if (coversPlayer) append(" you")
+            if (coversPlaneswalkers) append(if (coversPlayer) " or planeswalkers you control" else " planeswalkers you control")
+        }
+        val manaPrice = when {
+            lifePerAttacker > 0 && manaPerAttacker.isEmpty() && amountPerAttacker == DynamicAmount.Fixed(0) -> ""
             manaPerAttacker.isEmpty() -> "{${amountPerAttacker.description}}"
             amountPerAttacker == DynamicAmount.Fixed(0) -> manaPerAttacker.toString()
             else -> "{${amountPerAttacker.description}}$manaPerAttacker"
         }
+        val price = listOfNotNull(
+            manaPrice.ifEmpty { null }, if (lifePerAttacker > 0) "$lifePerAttacker life" else null
+        ).joinToString(" and ")
         append(" unless their controller pays $price for each ")
-        append(if (coversPlaneswalkers) "of those creatures" else "creature they control that's attacking you")
+        append(when {
+            coversAllDefenders -> "attacking creature"
+            coversPlaneswalkers -> "of those creatures"
+            else -> "creature they control that's attacking you"
+        })
     }
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newAmountPerAttacker = amountPerAttacker.applyTextReplacement(replacer)
         val newCondition = condition?.applyTextReplacement(replacer)
-        return if (newCondition !== condition) copy(condition = newCondition) else this
+        return if (newAmountPerAttacker === amountPerAttacker && newCondition === condition) this
+        else copy(amountPerAttacker = newAmountPerAttacker, condition = newCondition)
     }
 }
 
 /**
- * This permanent can't attack or block unless its controller pays [amount] generic mana for it
- * (CR 508.1a / 509.1a — the payment is part of the cost of declaring it).
+ * This permanent can't attack or block unless its controller pays [amount] generic mana or
+ * taps that many matching undeclared permanents as part of the declaration.
  *
  * The self-scoped counterpart of [AttackTax] and [BlockTax], which tax *other* players' creatures
  * from the side of the board they are aimed at. Here the taxed creature and the taxing permanent
@@ -699,11 +843,9 @@ data class AttackTax(
  * counter on it"), where [amount] counts the source's own counters — the reason the amount is a
  * [DynamicAmount] rather than an `Int`, since the price changes every upkeep.
  *
- * Attack and block are one ability rather than two flags because the printed line is one sentence.
- * A card that taxes only one half wants its own variant, not a boolean here.
- *
- * @property amount Generic mana the controller must pay to declare this creature as an attacker,
- *           and again to declare it as a blocker. Evaluated with this permanent as the source.
+ * @property amount Price per declaration, evaluated with the creature as the source.
+ * @property tapUndeclared When set, pay by tapping this many untapped permanents you control
+ *           matching the filter that weren't declared as attackers or blockers this combat.
  */
 @SerialName("CantAttackOrBlockUnlessPay")
 @Serializable
@@ -719,11 +861,27 @@ data class CantAttackOrBlockUnlessPay(
      * evaluation source.
      */
     val appliesToBlocking: Boolean = true,
+    val appliesToAttacking: Boolean = true,
+    /** Only charge for blocking if at least one assigned attacker matches (Hipparion). */
+    val blockedAttackers: GameObjectFilter? = null,
+    val tapUndeclared: GameObjectFilter? = null,
 ) : StaticAbility {
     override val description: String = buildString {
-        append("can't attack")
-        if (appliesToBlocking) append(" or block")
-        append(" unless you pay {${amount.description}}")
+        append("can't ")
+        if (appliesToAttacking) append("attack")
+        if (appliesToAttacking && appliesToBlocking) append(" or ")
+        if (appliesToBlocking) append("block")
+        blockedAttackers?.let { append(" ${it.description}") }
+        if (tapUndeclared == null) append(" unless you pay {${amount.description}}")
+        else append(" unless you tap ${amount.description} untapped ${tapUndeclared.description} you control " +
+            "not declared as an attacker or blocker this combat")
+    }
+    override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
+        val newAmount = amount.applyTextReplacement(replacer)
+        val newBlockedAttackers = blockedAttackers?.applyTextReplacement(replacer)
+        val newTap = tapUndeclared?.applyTextReplacement(replacer)
+        return if (newAmount === amount && newBlockedAttackers === blockedAttackers && newTap === tapUndeclared) this
+        else copy(amount = newAmount, blockedAttackers = newBlockedAttackers, tapUndeclared = newTap)
     }
 }
 
@@ -743,23 +901,47 @@ data class CantAttackOrBlockUnlessPay(
  * [com.wingedsheep.sdk.dsl.Conditions.SourceIsAttacking] ("As long as this creature is attacking, …").
  * When null (the default) the tax is always active.
  *
+ * With [attackers] set, the tax is about blocking *those* creatures: a player blocking at least one
+ * of them pays for each blocking creature they control (Heat Wave — "can't block creatures you
+ * control unless their controller pays 1 life for each blocking creature they control").
+ *
  * @property amountPerBlocker Generic mana to pay per blocking creature.
+ * @property lifePerBlocker Life to pay per blocking creature.
+ * @property attackers Which blocked creatures the tax is about, relative to the source's
+ *   controller; null = blocking anything.
  * @property condition Optional gate on the source's state; tax is inactive when it fails.
  */
 @SerialName("BlockTax")
 @Serializable
 data class BlockTax(
-    val amountPerBlocker: DynamicAmount,
+    val amountPerBlocker: DynamicAmount = DynamicAmount.Fixed(0),
     val condition: Condition? = null,
+    val lifePerBlocker: Int = 0,
+    val attackers: GroupFilter? = null,
 ) : StaticAbility {
     override val description: String = buildString {
         if (condition != null) append("As long as ${condition.description}, ")
-        append("creatures can't block unless their controller pays {${amountPerBlocker.description}} for each ")
-        append(if (condition != null) "of those creatures" else "creature they control that's blocking")
+        append("creatures can't block ")
+        if (attackers != null) append("${attackers.description.replaceFirstChar { it.lowercase() }} ")
+        append("unless their controller pays ")
+        append(listOfNotNull(
+            "{${amountPerBlocker.description}}".takeIf { amountPerBlocker != DynamicAmount.Fixed(0) },
+            "$lifePerBlocker life".takeIf { lifePerBlocker > 0 },
+        ).joinToString(" and "))
+        append(" for each ")
+        append(when {
+            attackers != null -> "blocking creature they control"
+            condition != null -> "of those creatures"
+            else -> "creature they control that's blocking"
+        })
     }
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {
         val newCondition = condition?.applyTextReplacement(replacer)
-        return if (newCondition !== condition) copy(condition = newCondition) else this
+        val newAmount = amountPerBlocker.applyTextReplacement(replacer)
+        val newAttackers = attackers?.applyTextReplacement(replacer)
+        return if (newCondition === condition && newAttackers === attackers &&
+            newAmount === amountPerBlocker) this
+        else copy(amountPerBlocker = newAmount, condition = newCondition, attackers = newAttackers)
     }
 }
 
@@ -855,8 +1037,14 @@ data class CantBeAttackedBy(
  */
 @SerialName("OpponentsMustAttackYou")
 @Serializable
-data object OpponentsMustAttackYou : StaticAbility {
-    override val description: String =
+data class OpponentsMustAttackYou(
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val anyDefender: Boolean = false,
+) : StaticAbility {
+    override val description: String = if (anyDefender)
+        "Each opponent must attack with at least one creature each combat if able"
+    else
         "Each opponent must attack you or a planeswalker you control with at least one creature each combat if able"
 }
 
@@ -981,7 +1169,8 @@ data class BlockerCountLimit(
 @SerialName("CanAttackAsThoughHasty")
 @Serializable
 data class CanAttackAsThoughHasty(
-    val filter: GroupFilter = GroupFilter.source()
+    val filter: GroupFilter = GroupFilter.source(),
+    val defendingPlayers: com.wingedsheep.sdk.scripting.references.Player = com.wingedsheep.sdk.scripting.references.Player.Each,
 ) : StaticAbility {
     override val description: String = "${filter.description} can attack as though they had haste"
     override fun applyTextReplacement(replacer: TextReplacer): StaticAbility {

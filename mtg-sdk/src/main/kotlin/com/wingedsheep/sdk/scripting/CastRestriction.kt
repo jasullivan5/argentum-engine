@@ -3,6 +3,8 @@ package com.wingedsheep.sdk.scripting
 import com.wingedsheep.sdk.core.Phase
 import com.wingedsheep.sdk.core.Step
 import com.wingedsheep.sdk.scripting.conditions.Condition
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
+import com.wingedsheep.sdk.scripting.text.TextReplacer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -13,19 +15,7 @@ import kotlinx.serialization.Serializable
  * The engine enforces these restrictions during legality checks.
  */
 @Serializable
-sealed interface CastRestriction {
-
-    /**
-     * Restrict casting based on timing rules (instant speed vs sorcery speed).
-     * Uses the shared [TimingRule] to ensure consistent definition of timing across
-     * both spell restrictions and activated ability timing.
-     *
-     * Example: An instant that says "Cast only as a sorcery" would use
-     * TimingRequirement(TimingRule.SorcerySpeed).
-     */
-    @SerialName("TimingRequirement")
-    @Serializable
-    data class TimingRequirement(val timing: TimingRule) : CastRestriction
+sealed interface CastRestriction : TextReplaceable<CastRestriction> {
 
     /**
      * Restrict casting to a specific phase.
@@ -49,13 +39,10 @@ sealed interface CastRestriction {
      */
     @SerialName("CastOnlyIfCondition")
     @Serializable
-    data class OnlyIfCondition(val condition: Condition) : CastRestriction
-
-    /**
-     * Composite restriction requiring multiple conditions.
-     * Example: "Cast only during the declare attackers step and only if you've been attacked."
-     */
-    @SerialName("CastAll")
-    @Serializable
-    data class All(val restrictions: List<CastRestriction>) : CastRestriction
+    data class OnlyIfCondition(val condition: Condition) : CastRestriction {
+        override fun applyTextReplacement(replacer: TextReplacer): CastRestriction {
+            val newCondition = condition.applyTextReplacement(replacer)
+            return if (newCondition !== condition) copy(condition = newCondition) else this
+        }
+    }
 }

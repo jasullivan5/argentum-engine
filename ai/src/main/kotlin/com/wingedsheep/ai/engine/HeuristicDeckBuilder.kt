@@ -4,6 +4,7 @@ import com.wingedsheep.ai.engine.deck.ManaFixing
 import com.wingedsheep.ai.engine.knowledge.CardIntentAnalyzer
 import com.wingedsheep.ai.engine.knowledge.DeckSynergy
 import com.wingedsheep.ai.engine.knowledge.IntentTag
+import com.wingedsheep.ai.engine.knowledge.LandSets
 import com.wingedsheep.ai.engine.knowledge.SynergyAxes
 import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.ManaCost
@@ -56,11 +57,14 @@ fun buildHeuristicSealedDeck(
     targetSize: Int = 40,
     resolveCard: (String) -> CardDefinition? = { null },
 ): Map<String, Int> {
-    val sanitizedLocked = locked.filterValues { it > 0 }
+    // Conspiracies start in the command zone, never in a deck (CR 315.3).
+    val (conspiracies, cards) = pool.partition { it.script.conspiracy != null }
+    val conspiracyNames = conspiracies.mapTo(mutableSetOf()) { it.name }
+    val sanitizedLocked = locked.filter { (name, count) -> count > 0 && name !in conspiracyNames }
     if (sanitizedLocked.isNotEmpty()) {
-        return completeSealedDeck(pool, sanitizedLocked, targetSize, resolveCard)
+        return completeSealedDeck(cards, sanitizedLocked, targetSize, resolveCard)
     }
-    return buildFreshSealedDeck(pool, targetSize)
+    return buildFreshSealedDeck(cards, targetSize)
 }
 
 /** Creatures a 40-card limited deck wants; scaled to the deck size. */
@@ -139,7 +143,7 @@ private fun buildFreshSealedDeck(pool: List<CardDefinition>, targetSize: Int): M
         minCreatures = targetSize * CREATURES_PER_40 / 40,
         minCheap = targetSize * CHEAP_CREATURES_PER_40 / 40,
     )
-    selection.feedPayoffs()
+    selection.feedPayoffs(lands = nonbasics.flatMap { (name, n) -> List(n) { landDefs.getValue(name) } })
     selection.supportPips(bestColors, nonbasicCount = nonbasics.values.sum(), targetSize = targetSize, fixedSources = fixedSources)
 
     // A pool too thin in the pair fills the gap with a light splash before it reaches for a
@@ -164,6 +168,7 @@ private fun buildFreshSealedDeck(pool: List<CardDefinition>, targetSize: Int): M
     val deckSpells = selection.selected.map { it.card } + splash?.cards.orEmpty()
     utilityLand(poolLands, bestColors + listOfNotNull(splash?.color), deckSpells)?.let { nonbasics[it.name] = 1 }
     addColorlessSources(nonbasics, poolLands, deckSpells)
+    if (splash == null) addLandSets(nonbasics, poolLands, bestColors, selection.selected.map { it.card }, targetSize, fixedSources)
 
     for (slot in selection.selected) {
         deck[slot.card.name] = (deck[slot.card.name] ?: 0) + 1
@@ -222,7 +227,7 @@ private fun lightSplash(
         val withSplash = mainColors + color
         val copies = mutableMapOf<String, Int>()
         val cards = offColour
-            .filter { fitsDeckColors(it, withSplash, fixed, colorless) && strictPips(it, color) == 1 && !DeckDependencies.inert(it, taken) }
+            .filter { fitsDeckColors(it, withSplash, fixed, colorless) && it.pipsPerCast(color) == 1 && !DeckDependencies.inert(it, taken) }
             .sortedByDescending { ratings[it] ?: 0.0 }
             .filter { card ->
                 val n = (takenNames[card.name] ?: 0) + (copies[card.name] ?: 0)
@@ -330,16 +335,17 @@ private class SpellSelection(private val ranked: List<RankedCopy>, private val s
      *
      * The feeding swaps go first, with every payoff kept; only then may a payoff still short of
      * fuel be cut. Swaps keep a card's role ([bestSynergySwap]) and never bring in a card that does
-     * nothing in this deck.
+     * nothing in this deck. The deck's nonbasic [lands] feed the payoffs that ask for them: Guildgates
+     * for a Gatebreaker Ram.
      */
-    fun feedPayoffs() {
+    fun feedPayoffs(lands: List<CardDefinition>) {
         var swaps = 0
         // Feed first, cut second: one swap at a time, cutting an unfed payoff always beats feeding
         // it a third of the way, though three feeding swaps beat the cut.
         for (keepPayoffs in listOf(true, false)) {
             while (swaps < SYNERGY_SWAPS) {
                 val candidates = ranked.map { it.slot }.filter { canTake(it) && !DeckDependencies.inert(it.card, cards()) }
-                val (out, inn) = bestSynergySwap(selected, candidates, keepPayoffs) { value[it] ?: 0.0 } ?: break
+                val (out, inn) = bestSynergySwap(selected, candidates, keepPayoffs, lands) { value[it] ?: 0.0 } ?: break
                 drop(out)
                 take(inn)
                 swaps++
@@ -365,13 +371,13 @@ private class SpellSelection(private val ranked: List<RankedCopy>, private val s
             if (PipDemand.shortfall(allocation, floors, fixedSources) == 0) return
 
             val minor = colors.minByOrNull { demand[it] ?: 0.0 } ?: return
-            val heaviest = selected.maxOfOrNull { strictPips(it.card, minor) } ?: return
+            val heaviest = selected.maxOfOrNull { it.card.pipsPerCast(minor) } ?: return
             if (heaviest == 0) return
-            val victim = selected.filter { strictPips(it.card, minor) == heaviest }
+            val victim = selected.filter { it.card.pipsPerCast(minor) == heaviest }
                 .minByOrNull { value[it] ?: 0.0 } ?: return
             excluded += victim.card.name
             selected.filter { it.card.name == victim.card.name }.forEach(::drop)
-            fill { strictPips(it.card, minor) < heaviest && !DeckDependencies.inert(it.card, cards()) }
+            fill { it.card.pipsPerCast(minor) < heaviest && !DeckDependencies.inert(it.card, cards()) }
         }
     }
 }
@@ -381,19 +387,21 @@ private class SpellSelection(private val ranked: List<RankedCopy>, private val s
  * the sum of [value], less [UNDERFED_COST] per payoff-share left unfed ([DeckSynergy.shortfall]) —
  * or null when none gains [MIN_SWAP_GAIN]. A swap keeps the card's role (creature for creature,
  * cheap creature for cheap creature), so it never undoes the creature minimum. With [keepPayoffs]
- * no payoff is swapped out.
+ * no payoff is swapped out. [lands] are the deck's nonbasics, which feed payoffs but are never swapped.
  */
 internal fun bestSynergySwap(
     selected: List<PoolSlot>,
     candidates: List<PoolSlot>,
     keepPayoffs: Boolean = false,
+    lands: List<CardDefinition> = emptyList(),
     value: (PoolSlot) -> Double,
 ): Pair<PoolSlot, PoolSlot>? {
     fun cheap(card: CardDefinition) = card.typeLine.isCreature && card.cmc <= 3
     fun sameRole(a: CardDefinition, b: CardDefinition) =
         a.typeLine.isCreature == b.typeLine.isCreature && cheap(a) == cheap(b)
+    val landProfiles = lands.map(SynergyAxes::inDeck)
     fun worth(slots: List<PoolSlot>) =
-        slots.sumOf(value) - UNDERFED_COST * DeckSynergy.shortfall(slots.map { SynergyAxes.of(it.card) })
+        slots.sumOf(value) - UNDERFED_COST * DeckSynergy.shortfall(slots.map { SynergyAxes.of(it.card) } + landProfiles)
 
     val current = worth(selected)
     var best: Pair<PoolSlot, PoolSlot>? = null
@@ -424,18 +432,20 @@ private val ANSWER_TAGS = setOf(
     IntentTag.REMOVAL, IntentTag.EXILE_REMOVAL, IntentTag.SWEEPER, IntentTag.NEUTRALIZE, IntentTag.FIGHT,
 )
 
-/** Plain colored pips of [color] in [card]'s cost — the pips no other color or generic can pay. */
-private fun strictPips(card: CardDefinition, color: Color): Int = card.manaCost.colorCount[color] ?: 0
-
 /**
  * [card]'s pips per deck color for the basic split: plain pips count 1; a hybrid pip counts 1 for
  * its only on-color side or ½ for each when both are; Phyrexian and `{2/C}` pips count ½, since
- * they can be paid another way.
+ * they can be paid another way. A split card asks for its more demanding half's in each color.
  */
 private fun pipsFor(card: CardDefinition, colors: Set<Color>): Map<Color, Double> {
+    val perCost = card.costsToPay.map { pipsFor(it, colors) }
+    return perCost.flatMapTo(mutableSetOf()) { it.keys }.associateWith { color -> perCost.maxOf { it[color] ?: 0.0 } }
+}
+
+private fun pipsFor(cost: ManaCost, colors: Set<Color>): Map<Color, Double> {
     val out = mutableMapOf<Color, Double>()
     fun add(color: Color, amount: Double) { if (color in colors) out[color] = (out[color] ?: 0.0) + amount }
-    for (symbol in card.manaCost.symbols) {
+    for (symbol in cost.symbols) {
         when (symbol) {
             is ManaSymbol.Colored -> add(symbol.color, 1.0)
             is ManaSymbol.Phyrexian -> add(symbol.color, 0.5)
@@ -456,7 +466,7 @@ private fun pipDemand(spells: List<Pair<CardDefinition, Int>>, colors: Set<Color
     val demand = mutableMapOf<Color, Double>()
     for ((card, count) in spells) {
         for ((color, pips) in pipsFor(card, colors)) {
-            demand[color] = (demand[color] ?: 0.0) + PipDemand.weight(pips, card.cmc.toDouble()) * count
+            demand[color] = (demand[color] ?: 0.0) + PipDemand.weight(pips, card.castingManaValue.toDouble()) * count
         }
     }
     return demand
@@ -465,8 +475,40 @@ private fun pipDemand(spells: List<Pair<CardDefinition, Int>>, colors: Set<Color
 /** Each color's source floor: what its most demanding card in [spells] needs ([PipDemand.sourcesNeeded]). */
 private fun sourceFloors(spells: List<Pair<CardDefinition, Int>>, colors: Set<Color>, landCount: Int): Map<Color, Int> =
     colors.associateWith { color ->
-        spells.maxOfOrNull { (card, _) -> PipDemand.sourcesNeeded(strictPips(card, color).toDouble(), landCount) } ?: 0
+        spells.maxOfOrNull { (card, _) -> PipDemand.sourcesNeeded(card.pipsPerCast(color).toDouble(), landCount) } ?: 0
     }
+
+/**
+ * Add the pool's lands that want other lands — an Urza's Mine, Tower and Power Plant, a run of
+ * Cloudposts — to [nonbasics] when they assemble ([LandSets]), in the land slots no colour's source
+ * floor needs: they make no colour, so the spells come first. A main colour's floor here is
+ * [PipDemand.mainColorSources], as in the Draftsim builder: one-pip cards alone ask for a splash's six.
+ */
+private fun addLandSets(
+    nonbasics: MutableMap<String, Int>,
+    poolLands: List<CardDefinition>,
+    colors: Set<Color>,
+    spells: List<CardDefinition>,
+    targetSize: Int,
+    fixedSources: (Color) -> Int,
+) {
+    val landDefs = poolLands.associateBy { it.name }
+    val landCount = targetSize - spells.size
+    val basicsNeeded = sourceFloors(spells.map { it to 1 }, colors, landCount).entries.sumOf { (color, hungriest) ->
+        val main = spells.count { it.pipsPerCast(color) > 0 } > PipDemand.LIGHT_COLOR_CARDS
+        val floor = if (main) maxOf(hungriest, PipDemand.mainColorSources(landCount)) else hungriest
+        (floor - fixedSources(color)).coerceAtLeast(0)
+    }
+    val played = (spells + nonbasics.flatMap { (name, n) -> List(n) { landDefs.getValue(name) } }).map(SynergyAxes::inDeck)
+    val picked = LandSets.pick(
+        // A `{C}` card may already have claimed some copies of a set's lands; the rest can still join them.
+        candidates = poolLands.groupBy { it.name }.flatMap { (name, copies) -> copies.drop(nonbasics[name] ?: 0) },
+        played = played,
+        room = landCount - nonbasics.values.sum() - basicsNeeded,
+        profile = SynergyAxes::inDeck,
+    )
+    for (land in picked) nonbasics.merge(land.name, 1, Int::plus)
+}
 
 /**
  * Completion mode: keep every locked card, then fill the remaining slots with the best on-color
@@ -589,7 +631,10 @@ private fun addBasicLands(
  * One physical card in the pool. Copies of the same name share a [CardDefinition] (equal, often the
  * same instance), so the builder tracks them by position to tell "the first Yargle" from the second.
  */
-internal data class PoolSlot(val index: Int, val card: CardDefinition)
+internal data class PoolSlot(val index: Int, val card: CardDefinition) {
+    /** [index] alone: slots are map keys, and hashing a whole card definition on each lookup is slow. */
+    override fun hashCode(): Int = index
+}
 
 /** A pool copy and what adding it to the deck is worth, given the copies of its name ranked above it. */
 internal data class RankedCopy(val slot: PoolSlot, val value: Double)
@@ -631,15 +676,7 @@ internal fun rankByMarginalValue(
  * devoid makes a card colorless (CR 702.114a) without making its `{U}` payable with any mana.
  */
 internal fun spellColors(card: CardDefinition): Set<Color> =
-    card.manaCost.colors + (card.colorIndicator ?: emptySet()) + facesToCast(card).flatMap { it.colors }
-
-/**
- * The costs a card with no mana cost of its own is cast for: each half of a split card or Room
- * (CR 709.3, 709.5) lives on its face. Empty for every other card — an Adventure's own cost is
- * the creature's, and its face is an alternative, not the price of the card.
- */
-private fun facesToCast(card: CardDefinition): List<ManaCost> =
-    if (card.manaCost.symbols.isEmpty()) card.cardFaces.map { it.manaCost }.filter { it.symbols.isNotEmpty() } else emptyList()
+    card.manaCost.colors + (card.colorIndicator ?: emptySet())
 
 /**
  * Whether a deck whose mana comes from [deckColors] basics can pay [card]'s mana cost. Every pip
@@ -652,13 +689,11 @@ private fun facesToCast(card: CardDefinition): List<ManaCost> =
  */
 internal fun castableWithColors(card: CardDefinition, deckColors: Set<Color>, colorless: Boolean = false): Boolean {
     if (card.manaCost.symbols.isEmpty()) {
-        // A split card or Room is cast one half at a time; a deck that can't cast every half is
-        // playing half a card (Funeral Room // Awakening Hall, {2}{B} // {6}{B}{B}, in a G/W deck).
-        val faces = facesToCast(card)
-        if (faces.isNotEmpty()) return faces.all { manaCostPayableWith(it, deckColors, colorless) }
         return (card.colorIndicator ?: emptySet()).all { it in deckColors }
     }
-    return manaCostPayableWith(card.manaCost, deckColors, colorless)
+    // A split card or Room is cast one half at a time; a deck that can't cast every half is
+    // playing half a card (Funeral Room // Awakening Hall, {2}{B} // {6}{B}{B}, in a G/W deck).
+    return card.costsToPay.all { manaCostPayableWith(it, deckColors, colorless) }
 }
 
 /**

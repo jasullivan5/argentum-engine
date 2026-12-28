@@ -3,6 +3,7 @@ package com.wingedsheep.sdk.scripting.costs
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
+import com.wingedsheep.sdk.scripting.text.applyTextReplacement
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -46,7 +47,7 @@ sealed interface PayCost : TextReplaceable<PayCost> {
      * [OwnManaCost]: the card names a *rule* for the amount, not the amount. It is lowered to a
      * concrete `CostAtom.PayLife` at payment time by `PayOrSufferExecutor`, which is the one place
      * that holds the `EffectContext` the amount may need — a pipeline-scoped amount such as
-     * `ManaValueSumOfCollection` can only be read there. A state-priced amount that
+     * `SumOfCollection` can only be read there. A state-priced amount that
      * `CostAtom.PayLife` itself admits (War Room's commander color-identity count) is spelled
      * `Atom(CostAtom.PayLife(..))` instead; this type is for pipeline-scoped amounts.
      *
@@ -95,8 +96,8 @@ sealed interface PayCost : TextReplaceable<PayCost> {
     ) : PayCost {
         override val description: String get() = options.joinToString(" or ") { it.description }
         override fun applyTextReplacement(replacer: TextReplacer): PayCost {
-            val newOptions = options.map { it.applyTextReplacement(replacer) }
-            return if (newOptions.zip(options).any { (a, b) -> a !== b }) copy(options = newOptions) else this
+            val newOptions = options.applyTextReplacement(replacer)
+            return if (newOptions !== options) copy(options = newOptions) else this
         }
     }
 }

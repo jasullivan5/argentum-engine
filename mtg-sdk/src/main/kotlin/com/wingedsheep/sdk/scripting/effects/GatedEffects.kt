@@ -6,6 +6,7 @@ import com.wingedsheep.sdk.scripting.AbilityId
 import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.targets.EffectTarget
 import com.wingedsheep.sdk.scripting.targets.SELF_NOUN_TOKEN
+import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.scripting.values.DynamicAmount
 import kotlinx.serialization.SerialName
@@ -41,7 +42,13 @@ import kotlinx.serialization.Serializable
 data class DynamicHint(
     val template: String,
     val amount: DynamicAmount
-) {
+) : TextReplaceable<DynamicHint> {
+
+    override fun applyTextReplacement(replacer: TextReplacer): DynamicHint {
+        val newAmount = amount.applyTextReplacement(replacer)
+        return if (newAmount !== amount) copy(amount = newAmount) else this
+    }
+
     companion object {
         /** The placeholder [template] substitutes. */
         const val PLACEHOLDER: String = "{n}"
@@ -76,7 +83,12 @@ data class ChoiceLabels(
     val yesDetail: String? = null,
     val noDetail: String? = null,
     val amount: DynamicAmount? = null
-)
+) : TextReplaceable<ChoiceLabels> {
+    override fun applyTextReplacement(replacer: TextReplacer): ChoiceLabels {
+        val newAmount = amount?.applyTextReplacement(replacer)
+        return if (newAmount !== amount) copy(amount = newAmount) else this
+    }
+}
 
 // =============================================================================
 // Gated effects — one resolution frame for the optional / gated-effect cluster
@@ -109,6 +121,10 @@ data class ChoiceLabels(
  *   Only the prompt is delegated; [then] still resolves under the original controller.
  * @property descriptionOverride Hand-written text to use instead of the gate-derived one.
  * @property hint Optional reminder text shown under the yes/no prompt.
+ * @property subject The object the question is about, shown to the player beside the prompt: the card
+ *   an opponent just chose, when paying decides whether they choose again (Shrouded Lore). It names
+ *   the object only for display and changes nothing about the gate. Null (the default) shows the
+ *   object an enclosing per-object loop is visiting, if any.
  */
 @SerialName("Gated")
 @Serializable
@@ -118,8 +134,15 @@ data class GatedEffect(
     val otherwise: Effect? = null,
     val decisionMaker: EffectTarget? = null,
     val descriptionOverride: String? = null,
-    val hint: String? = null
+    val hint: String? = null,
+    val subject: EffectTarget.SingleEntity? = null
 ) : Effect, SelfReferentialDescription {
+    init {
+        require((gate as? Gate.MayPayX)?.eachPlayer != true || otherwise == null) {
+            "An each-player X payment runs its payoff for the payers only"
+        }
+    }
+
     // Built twice from one renderer: once over each sub-effect's self-noun *template* (so the
     // type-aware render layer can say "tap this land" / name the card), once over the plain
     // descriptions. The two agree once the placeholder is default-resolved.
@@ -161,12 +184,13 @@ data class GatedEffect(
             }
             is Gate.DoAction -> buildString {
                 append(textOf(g.action).trim().removeSuffix(".").replaceFirstChar { it.uppercase() })
-                append(". If you do, ")
-                append(thenText.lowercaseFirst())
+                // "Sacrifice a creature. If you can't, …" has an empty `then`, as in MayPay above.
+                if (thenText.isNotBlank()) append(". If you do, ${thenText.lowercaseFirst()}")
                 if (otherwiseText != null) append(". If you don't, ${otherwiseText.lowercaseFirst()}")
             }
             is Gate.MayPayX -> buildString {
-                append("You may pay {X}${g.additionalManaCost}. If you do, ${thenText.lowercaseFirst()}")
+                if (g.eachPlayer) append("Each player may pay any amount of mana. Then each player ${thenText.lowercaseFirst()}")
+                else append("You may pay {X}${g.additionalManaCost}. If you do, ${thenText.lowercaseFirst()}")
                 if (otherwiseText != null) append(". Otherwise, ${otherwiseText.lowercaseFirst()}")
             }
             is Gate.MayPayAnyAmountOfLife -> buildString {
@@ -241,7 +265,15 @@ sealed interface Gate {
         val feasibility: FeasibilityCheck? = null,
         val choiceLabels: ChoiceLabels? = null
     ) : Gate {
-        override fun applyTextReplacement(replacer: TextReplacer): Gate = this
+        override fun applyTextReplacement(replacer: TextReplacer): Gate {
+            val newDynamicHint = dynamicHint?.applyTextReplacement(replacer)
+            val newFeasibility = feasibility?.applyTextReplacement(replacer)
+            val newChoiceLabels = choiceLabels?.applyTextReplacement(replacer)
+            return if (newDynamicHint !== dynamicHint || newFeasibility !== feasibility ||
+                newChoiceLabels !== choiceLabels)
+                copy(dynamicHint = newDynamicHint, feasibility = newFeasibility,
+                    choiceLabels = newChoiceLabels) else this
+        }
     }
 
     /**
@@ -331,7 +363,17 @@ sealed interface Gate {
      */
     @SerialName("Gate.MayPayX")
     @Serializable
-    data class MayPayX(val additionalManaCost: ManaCost = ManaCost.ZERO) : Gate {
+    data class MayPayX(
+        val additionalManaCost: ManaCost = ManaCost.ZERO,
+        /** Gather each player's optional X payment before running any of the outcomes. */
+        val eachPlayer: Boolean = false
+    ) : Gate {
+        init {
+            require(!eachPlayer || additionalManaCost.isEmpty()) {
+                "An each-player X payment has no fixed part"
+            }
+        }
+
         override fun applyTextReplacement(replacer: TextReplacer): Gate = this
     }
 

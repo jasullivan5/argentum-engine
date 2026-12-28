@@ -1,5 +1,7 @@
 package com.wingedsheep.engine.handlers.continuations
 
+import com.wingedsheep.engine.handlers.effects.combat.ChosenDamageSource
+import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.engine.core.*
 import com.wingedsheep.engine.handlers.effects.DamageUtils
 import com.wingedsheep.engine.handlers.EffectContext
@@ -64,66 +66,11 @@ class CombatContinuationResumer(
                     firstStrike = continuation.firstStrike)
             }
         },
-        resumer(CombatOptionalRedirectContinuation::class) { state, continuation, response, _ ->
-            resumeCombatOptionalRedirect(state, continuation, response)
-        },
-        resumer(OptionalRedirectEffectContinuation::class, ::resumeOptionalRedirectEffect)
     )
 
     private fun finishPileDeclaration(result: ExecutionResult): ExecutionResult {
         if (result.error != null || result.pendingDecision != null) return result
-        val next = CombatDefenders.defendingPlayersInApnapOrder(result.state).firstOrNull {
-            result.state.getEntity(it)?.has<com.wingedsheep.engine.state.components.combat.BlockersDeclaredThisCombatComponent>() != true
-        }
-        val priorityPlayer = next ?: result.state.activePlayerId ?: return result
-        return ExecutionResult.success(result.state.withPriority(priorityPlayer), result.events)
-    }
-
-    /**
-     * Record one "you may have that damage dealt to you instead" answer and re-run the combat damage
-     * step, which then asks about the next instance the shield covers (or deals the damage).
-     */
-    fun resumeCombatOptionalRedirect(
-        state: GameState,
-        continuation: CombatOptionalRedirectContinuation,
-        response: DecisionResponse
-    ): ExecutionResult {
-        if (response !is YesNoResponse) {
-            return ExecutionResult.error(state, "Expected yes/no response for optional damage redirection")
-        }
-        val recorded = com.wingedsheep.engine.handlers.effects.damage.OptionalDamageRedirect
-            .record(state, continuation.choiceKey, response.choice)
-        return services.combatManager.applyCombatDamage(recorded, firstStrike = continuation.firstStrike)
-    }
-
-    /** The non-combat counterpart: record the answer, then re-run the damage effect that asked. */
-    fun resumeOptionalRedirectEffect(
-        state: GameState,
-        continuation: OptionalRedirectEffectContinuation,
-        response: DecisionResponse,
-        checkForMore: CheckForMore
-    ): ExecutionResult {
-        if (response !is YesNoResponse) {
-            return ExecutionResult.error(state, "Expected yes/no response for optional damage redirection")
-        }
-        val recorded = com.wingedsheep.engine.handlers.effects.damage.OptionalDamageRedirect
-            .record(state, continuation.choiceKey, response.choice)
-        val result = services.effectExecutorRegistry.execute(
-            recorded,
-            continuation.effect,
-            continuation.effectContext
-        )
-        if (result.outcome is Outcome.Paused) {
-            return ExecutionResult.propagatePause(result.state, result.events)
-        }
-        // The re-run's stored numbers ("the damage dealt this way", excess damage) belong to the
-        // composite step after it, which now resumes from the frame beneath.
-        val published = exposeCollectionsToNextFrame(
-            result.state,
-            collections = emptyMap(),
-            numbers = result.updatedStoredNumbers
-        )
-        return checkForMore(published, result.events)
+        return ExecutionResult.success(CombatDefenders.handOnAfterBlockDeclaration(result.state), result.events)
     }
 
     fun resumeDamageAssignment(
@@ -157,32 +104,9 @@ class CombatContinuationResumer(
             return ExecutionResult.error(state, "Expected yes/no response for assign-as-unblocked decision")
         }
 
-        val newState = if (response.choice) {
-            // Player chose to assign damage to the defending player — store a manual assignment
-            // The amount it assigns, not its raw power: Doran-style "assigns equal to toughness"
-            // and "assigns no combat damage" riders still apply to the redirected assignment.
-            val power = com.wingedsheep.engine.mechanics.combat.CombatDamageUtils.getAssignedCombatDamage(
-                state, state.projectedState, continuation.attackerId, services.cardRegistry,
-                predicateEvaluator = services.predicateEvaluator
-            )
-            state.updateEntity(continuation.attackerId) { container ->
-                container.with(
-                    com.wingedsheep.engine.state.components.combat.DamageAssignmentComponent(
-                        mapOf(continuation.defendingPlayerId to power)
-                    )
-                )
-            }
-        } else {
-            // Declining suppresses the bypass question, but leaves normal assignment open:
-            // the combat board still asks when blockers allow a choice, otherwise it auto-distributes.
-            state.updateEntity(continuation.attackerId) { container ->
-                container.with(
-                    com.wingedsheep.engine.state.components.combat.DamageAssignmentComponent(emptyMap())
-                )
-            }
-        }
-
-        return services.combatManager.applyCombatDamage(newState, firstStrike = continuation.firstStrike)
+        return services.combatManager.resumeAssignAsUnblocked(
+            state, continuation.attackerId, asUnblocked = response.choice, firstStrike = continuation.firstStrike,
+        )
     }
 
     /**
@@ -369,8 +293,8 @@ class CombatContinuationResumer(
         }
 
         if (continuation.effect != null && continuation.context != null) {
-            // The division a DividedDamageEffect asked for at resolution is dealt as if it had
-            // been announced, through the effect's own executor, so its outputs are handed on.
+            // The division an effect (damage, or a prevention shield) asked for at resolution is
+            // applied as if it had been announced, through the effect's own executor, so its outputs are handed on.
             val result = services.effectExecutorRegistry.execute(state, continuation.effect,
                 continuation.context.copy(damageDistribution = response.distribution))
             if (result.outcome is Outcome.Paused) return ExecutionResult.propagatePause(result.state, result.events)
@@ -382,9 +306,24 @@ class CombatContinuationResumer(
                 continuation.sourceId, target, amount,
                 sourceRef = continuation.objectReferences.origin ?: continuation.sourceId?.let(state::objectRef))
         }
-        val result = com.wingedsheep.engine.handlers.effects.damage.DamageReplacementChain.deal(services.zones, state, instances)
+        val result = com.wingedsheep.engine.handlers.effects.damage.DamageReplacementChain.deal(services.zones, state, instances, continuation.controllerId)
         if (result.outcome is Outcome.Paused) return ExecutionResult.propagatePause(result.state, result.events)
         return checkForMore(result.state, result.events)
+    }
+
+    private fun chosenSource(choices: List<ChosenDamageSource>, response: DecisionResponse): ChosenDamageSource? = when (response) {
+        is CardsSelectedResponse -> choices.singleOrNull { it.reference.entityId == response.selectedCards.singleOrNull() }
+        is OptionChosenResponse -> choices.getOrNull(response.optionIndex)
+        else -> null
+    }
+
+    /** Ties the shield just made to the object [chosen], and to the properties it was chosen for (CR 609.7). */
+    private fun GameState.keepingChosenSource(chosen: ChosenDamageSource, eligible: GameObjectFilter?): GameState {
+        val shield = floatingEffects.last()
+        return copy(floatingEffects = floatingEffects.dropLast(1) + shield.copy(
+            referencedObjects = shield.referencedObjects.filter { it.entityId != chosen.reference.entityId } + chosen.reference,
+            eligibleSource = eligible,
+        ))
     }
 
     fun resumeDeflectDamageSourceChoice(
@@ -393,12 +332,9 @@ class CombatContinuationResumer(
         response: DecisionResponse,
         checkForMore: CheckForMore
     ): ExecutionResult {
-        if (response !is CardsSelectedResponse) {
-            return ExecutionResult.error(state, "Expected cards selected response for source selection")
-        }
-
-        val chosenSourceId = response.selectedCards.firstOrNull()
-            ?: return ExecutionResult.error(state, "No source selected")
+        val chosen = chosenSource(continuation.choices, response)
+            ?: return ExecutionResult.error(state, "Expected a legal damage source choice")
+        val chosenSourceId = chosen.reference.entityId
 
         val newState = state.installPreventAndReactShield(
             damageSourceId = chosenSourceId,
@@ -408,8 +344,9 @@ class CombatContinuationResumer(
             effectSourceName = continuation.sourceName,
             onPrevented = continuation.onPrevented,
             preventDamage = continuation.preventDamage,
-            objectReferences = continuation.objectReferences
-        )
+            objectReferences = continuation.objectReferences,
+            chosenSourceRef = chosen.reference
+        ).keepingChosenSource(chosen, continuation.eligibleSource)
 
         return checkForMore(newState, emptyList())
     }
@@ -418,19 +355,20 @@ class CombatContinuationResumer(
         state: GameState, continuation: RedirectDamageSourceContinuation,
         response: DecisionResponse, checkForMore: CheckForMore
     ): ExecutionResult {
-        val chosen = when (response) {
-            is CardsSelectedResponse -> continuation.choices.singleOrNull { it.reference.entityId == response.selectedCards.singleOrNull() }
-            is OptionChosenResponse -> continuation.choices.getOrNull(response.optionIndex)
-            else -> null
-        } ?: return ExecutionResult.error(state, "Expected a legal damage source choice")
+        val chosen = chosenSource(continuation.choices, response) ?: return ExecutionResult.error(state, "Expected a legal damage source choice")
+        val recipient = continuation.redirectToId
+            ?: DamageUtils.damageSourceController(state, state.projectedState, chosen.reference.entityId)
+            ?: state.getEntity(chosen.reference.entityId)?.get<CardComponent>()?.ownerId
+            ?: return checkForMore(state, emptyList())
         val next = state.addFloatingEffect(
             layer = Layer.ABILITY,
             modification = SerializableModification.RedirectNextDamage(
-                redirectToId = continuation.redirectToId, amount = continuation.amount,
+                redirectToId = recipient, amount = continuation.amount, scope = continuation.scope,
+                redirectToSourceController = continuation.redirectToId == null,
                 protectedFilter = continuation.protectedFilter, chosenSource = chosen,
                 protectedRef = continuation.protectedRef, redirectToRef = continuation.redirectToRef
             ),
-            affectedEntities = setOf(continuation.protectedId), duration = continuation.duration,
+            affectedEntities = setOfNotNull(continuation.protectedId), duration = continuation.duration,
             context = EffectContext(sourceId = continuation.sourceId, controllerId = continuation.controllerId,
                 objectReferences = continuation.objectReferences)
         )
@@ -474,18 +412,32 @@ class CombatContinuationResumer(
         response: DecisionResponse,
         checkForMore: CheckForMore
     ): ExecutionResult {
-        if (response !is CardsSelectedResponse) {
-            return ExecutionResult.error(state, "Expected cards selected response for source selection")
-        }
-
-        val chosenSourceId = response.selectedCards.firstOrNull()
-            ?: return ExecutionResult.error(state, "No source selected")
+        val chosen = chosenSource(continuation.choices, response)
+            ?: return ExecutionResult.error(state, "Expected a legal damage source choice")
+        val chosenSourceId = chosen.reference.entityId
 
         val context = EffectContext(
             sourceId = continuation.sourceId,
             objectReferences = continuation.objectReferences,
             controllerId = continuation.controllerId,
         )
+        // "The next time a source of your choice would deal damage this turn, prevent that damage"
+        // (Penance): the same recipientless reading, spent by the source's next damage event.
+        if (continuation.silenceChosenSource && continuation.amount == null && continuation.nextInstanceOnly) {
+            val shielded = state.installPreventAndReactShield(
+                damageSourceId = chosenSourceId,
+                protectedEntityId = null,
+                controllerId = continuation.controllerId,
+                effectSourceId = continuation.sourceId,
+                effectSourceName = continuation.sourceName,
+                onPrevented = continuation.onPrevented,
+                preventDamage = true,
+                objectReferences = continuation.objectReferences,
+                combatOnly = continuation.combatOnly,
+                chosenSourceRef = chosen.reference
+            ).keepingChosenSource(chosen, continuation.eligibleSource)
+            return checkForMore(shielded, emptyList())
+        }
         // "Prevent all damage that would be dealt this turn by a source of your choice", with no
         // recipient clause (Mourner's Shield): the shield belongs on the *source*, not on a
         // protected recipient, so it reuses the same `PreventAllDamageDealtBy` silence shield that a
@@ -498,7 +450,7 @@ class CombatContinuationResumer(
                 affectedEntities = setOf(chosenSourceId),
                 duration = com.wingedsheep.sdk.scripting.Duration.EndOfTurn,
                 context = context
-            )
+            ).keepingChosenSource(chosen, continuation.eligibleSource)
             return checkForMore(silenced, emptyList())
         }
 
@@ -507,7 +459,11 @@ class CombatContinuationResumer(
             // (Circle of Protection family) — single instance, then consumed.
             SerializableModification.PreventNextDamageInstanceFromSource(
                 damageSourceId = chosenSourceId,
-                halveRoundedDown = continuation.halvePreventedDamage
+                halveRoundedDown = continuation.halvePreventedDamage,
+                onPrevented = continuation.onPrevented,
+                recipientGroup = continuation.recipientGroup,
+                groupIncludesController = continuation.groupIncludesController,
+                gainLifeFromColors = continuation.gainLifeFromColors
             )
         } else if (continuation.amount == null) {
             // Prevent all damage from the chosen source for the rest of the turn (Samite Ministration)
@@ -538,7 +494,7 @@ class CombatContinuationResumer(
             affectedEntities = if (isGroupPool) emptySet() else setOf(continuation.targetId),
             duration = com.wingedsheep.sdk.scripting.Duration.EndOfTurn,
             context = context
-        )
+        ).keepingChosenSource(chosen, continuation.eligibleSource)
 
         return checkForMore(newState, emptyList())
     }

@@ -162,7 +162,8 @@
                                     "amount": 1
                                 }
                             },
-                            "storeSelected": "selected1"
+                            "storeSelected": "selected1",
+                            "randomDiscard": true
                         },
                         {
                             "type": "MoveCollection",
@@ -985,7 +986,7 @@
 // Assault // Battery
 {
     "name": "Assault // Battery",
-    "manaCost": "",
+    "manaCost": "{R}{3}{G}",
     "typeLine": "Sorcery",
     "oracleText": "Assault deals 2 damage to any target.\n//\nCreate a 3/3 green Elephant creature token.",
     "metadata": {
@@ -1045,8 +1046,7 @@
                 }
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Atalya, Samite Master
@@ -1546,7 +1546,7 @@
                 "condition": "WasKicked"
             },
             {
-                "type": "EntersWithKeywords",
+                "type": "EntersWithAbilities",
                 "keywords": [
                     "FIRST_STRIKE"
                 ],
@@ -2007,7 +2007,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature tapped"
+                        "group": {
+                            "baseFilter": "creature tapped"
+                        }
                     },
                     "storeAs": "gathered0"
                 },
@@ -2015,7 +2017,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature untapped"
+                        "group": {
+                            "baseFilter": "creature untapped"
+                        }
                     },
                     "storeAs": "gathered1"
                 },
@@ -3308,71 +3312,6 @@
     ]
 }
 
-// Crown of Flames
-{
-    "name": "Crown of Flames",
-    "manaCost": "{R}",
-    "typeLine": "Enchantment — Aura",
-    "oracleText": "Enchant creature\n{R}: Enchanted creature gets +1/+0 until end of turn.\n{R}: Return this Aura to its owner's hand.",
-    "script": {
-        "activatedAbilities": [
-            {
-                "id": "Crown of Flames:1",
-                "cost": {
-                    "type": "CostAtomWrapper",
-                    "atom": {
-                        "type": "AtomMana",
-                        "cost": "{R}"
-                    }
-                },
-                "effect": {
-                    "type": "ModifyStats",
-                    "powerModifier": {
-                        "type": "Fixed",
-                        "amount": 1
-                    },
-                    "toughnessModifier": {
-                        "type": "Fixed",
-                        "amount": 0
-                    },
-                    "target": "EnchantedCreature"
-                },
-                "descriptionOverride": "{R}: Enchanted creature gets +1/+0 until end of turn."
-            },
-            {
-                "id": "Crown of Flames:2",
-                "cost": {
-                    "type": "CostAtomWrapper",
-                    "atom": {
-                        "type": "AtomMana",
-                        "cost": "{R}"
-                    }
-                },
-                "effect": {
-                    "type": "MoveToZone",
-                    "target": "Self",
-                    "destination": "Hand"
-                },
-                "descriptionOverride": "{R}: Return this Aura to its owner's hand."
-            }
-        ],
-        "auraTarget": {
-            "type": "TargetObject",
-            "filter": {
-                "baseFilter": "creature"
-            }
-        }
-    },
-    "metadata": {
-        "collectorNumber": "142",
-        "artist": "Christopher Moeller",
-        "imageUri": "https://cards.scryfall.io/normal/front/5/a/5a46239c-3de7-48ca-8f5c-b51f307fd0e5.jpg?1562913336"
-    },
-    "colorIdentityOverride": [
-        "RED"
-    ]
-}
-
 // Crusading Knight
 {
     "name": "Crusading Knight",
@@ -4085,9 +4024,15 @@
     "script": {
         "replacementEffects": [
             {
-                "type": "CapDamage",
-                "maxAmount": 3,
-                "appliesTo": "DamageEvent"
+                "type": "SetDamageAmount",
+                "amount": 3,
+                "appliesTo": {
+                    "type": "DamageEvent",
+                    "amount": {
+                        "type": "AmountAtLeast",
+                        "value": 4
+                    }
+                }
             }
         ]
     },
@@ -4116,7 +4061,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature",
+                        "group": {
+                            "baseFilter": "creature"
+                        },
                         "player": {
                             "type": "BoundVariable",
                             "name": "t0"
@@ -4417,11 +4364,13 @@
                                     "type": "GatherCards",
                                     "source": {
                                         "type": "BattlefieldMatching",
-                                        "filter": {
-                                            "cardPredicates": [
-                                                "IsCreature",
-                                                "HasChosenColor"
-                                            ]
+                                        "group": {
+                                            "baseFilter": {
+                                                "cardPredicates": [
+                                                    "IsCreature",
+                                                    "HasChosenColor"
+                                                ]
+                                            }
                                         }
                                     },
                                     "storeAs": "gathered0"
@@ -4510,7 +4459,7 @@
                 "condition": "WasKicked"
             },
             {
-                "type": "EntersWithKeywords",
+                "type": "EntersWithAbilities",
                 "keywords": [
                     "FEAR"
                 ],
@@ -5085,7 +5034,7 @@
                 "condition": "WasKicked"
             },
             {
-                "type": "EntersWithKeywords",
+                "type": "EntersWithAbilities",
                 "keywords": [
                     "FLYING"
                 ],
@@ -5633,55 +5582,97 @@
     "oracleText": "Each player chooses from the lands they control a land of each basic land type, then sacrifices the rest.",
     "script": {
         "spellEffect": {
-            "type": "ForEach",
-            "space": {
-                "type": "IterationSpace.Players",
-                "players": "Each"
-            },
-            "body": {
-                "type": "Composite",
-                "effects": [
-                    {
-                        "type": "GatherCards",
-                        "source": {
-                            "type": "ControlledPermanents",
-                            "filter": "land"
-                        },
-                        "storeAs": "gathered0"
+            "type": "Composite",
+            "effects": [
+                {
+                    "type": "GatherCards",
+                    "source": {
+                        "type": "BattlefieldMatching",
+                        "group": {
+                            "baseFilter": "land"
+                        }
                     },
-                    {
-                        "type": "SelectFromCollection",
-                        "from": "gathered0",
-                        "selection": "ChooseAnyNumber",
-                        "storeSelected": "selected1",
-                        "storeRemainder": "remainder1",
-                        "prompt": "Choose a land of each basic land type to keep; the rest are sacrificed.",
-                        "selectedLabel": "Keep",
-                        "remainderLabel": "Sacrifice",
-                        "useTargetingUI": true,
-                        "restrictions": [
-                            "OnePerBasicLandType"
-                        ],
-                        "alwaysPrompt": true
-                    },
-                    {
-                        "type": "MoveCollection",
-                        "from": "remainder1",
-                        "destination": {
-                            "type": "ToZone",
-                            "zone": "Graveyard"
+                    "storeAs": "gathered0"
+                },
+                {
+                    "type": "ChooseOnePerCategory",
+                    "from": "gathered0",
+                    "categories": [
+                        {
+                            "cardPredicates": [
+                                {
+                                    "type": "HasBasicLandType",
+                                    "landType": "Plains"
+                                }
+                            ]
                         },
-                        "moveType": "Sacrifice"
-                    }
-                ]
-            }
+                        {
+                            "cardPredicates": [
+                                {
+                                    "type": "HasBasicLandType",
+                                    "landType": "Island"
+                                }
+                            ]
+                        },
+                        {
+                            "cardPredicates": [
+                                {
+                                    "type": "HasBasicLandType",
+                                    "landType": "Swamp"
+                                }
+                            ]
+                        },
+                        {
+                            "cardPredicates": [
+                                {
+                                    "type": "HasBasicLandType",
+                                    "landType": "Mountain"
+                                }
+                            ]
+                        },
+                        {
+                            "cardPredicates": [
+                                {
+                                    "type": "HasBasicLandType",
+                                    "landType": "Forest"
+                                }
+                            ]
+                        }
+                    ],
+                    "storeAs": "kept1"
+                },
+                {
+                    "type": "FilterCollection",
+                    "from": "gathered0",
+                    "collectionFilter": {
+                        "type": "ExcludeOtherCollection",
+                        "otherCollectionName": "kept1"
+                    },
+                    "storeMatching": "matching2"
+                },
+                {
+                    "type": "MoveCollection",
+                    "from": "matching2",
+                    "destination": {
+                        "type": "ToZone",
+                        "zone": "Graveyard"
+                    },
+                    "moveType": "Sacrifice"
+                }
+            ]
         }
     },
     "metadata": {
         "collectorNumber": "18",
         "rarity": "RARE",
         "artist": "Greg Staples",
-        "imageUri": "https://cards.scryfall.io/normal/front/3/3/336474b4-2cf5-44c0-b72c-f75f1a7ed928.jpg?1562905357"
+        "imageUri": "https://cards.scryfall.io/normal/front/3/3/336474b4-2cf5-44c0-b72c-f75f1a7ed928.jpg?1562905357",
+        "rulings": [
+            {
+                "date": "2004-10-04",
+                "text": "If a land counts as multiple basic land types, you can choose it for either or for both of those land types."
+            }
+        ]
     },
     "colorIdentityOverride": [
         "WHITE"
@@ -6820,7 +6811,7 @@
                 "condition": "WasKicked"
             },
             {
-                "type": "EntersWithKeywords",
+                "type": "EntersWithAbilities",
                 "keywords": [
                     "TRAMPLE"
                 ],
@@ -6942,7 +6933,8 @@
                             "type": "BoundVariable",
                             "name": "t0"
                         },
-                        "destination": "Battlefield"
+                        "destination": "Battlefield",
+                        "fromZone": "Exile"
                     }
                 }
             ]
@@ -7294,128 +7286,6 @@
     },
     "colorIdentityOverride": [
         "RED"
-    ]
-}
-
-// Lobotomy
-{
-    "name": "Lobotomy",
-    "manaCost": "{2}{U}{B}",
-    "typeLine": "Sorcery",
-    "oracleText": "Target player reveals their hand, then you choose a card other than a basic land card from it. Search that player's graveyard, hand, and library for all cards with the same name as the chosen card and exile them. Then that player shuffles.",
-    "script": {
-        "spellEffect": {
-            "type": "Composite",
-            "effects": [
-                {
-                    "type": "RevealHand",
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "t0"
-                    }
-                },
-                {
-                    "type": "GatherCards",
-                    "source": {
-                        "type": "FromZone",
-                        "zone": "Hand",
-                        "player": {
-                            "type": "BoundVariable",
-                            "name": "t0"
-                        }
-                    },
-                    "storeAs": "gathered1"
-                },
-                {
-                    "type": "SelectFromCollection",
-                    "from": "gathered1",
-                    "selection": {
-                        "type": "ChooseExactly",
-                        "count": {
-                            "type": "Fixed",
-                            "amount": 1
-                        }
-                    },
-                    "filter": {
-                        "cardPredicates": [
-                            {
-                                "type": "Not",
-                                "predicate": "IsBasicLand"
-                            }
-                        ]
-                    },
-                    "storeSelected": "selected2",
-                    "prompt": "Choose a card other than a basic land card",
-                    "showAllCards": true,
-                    "alwaysPrompt": true
-                },
-                {
-                    "type": "StoreCardName",
-                    "from": "selected2",
-                    "storeAs": "cardName3"
-                },
-                {
-                    "type": "GatherCards",
-                    "source": {
-                        "type": "FromMultipleZones",
-                        "zones": [
-                            "Graveyard",
-                            "Hand",
-                            "Library"
-                        ],
-                        "player": {
-                            "type": "BoundVariable",
-                            "name": "t0"
-                        },
-                        "filter": {
-                            "cardPredicates": [
-                                {
-                                    "type": "NameEqualsChosen",
-                                    "variableName": "cardName3"
-                                }
-                            ]
-                        }
-                    },
-                    "storeAs": "gathered4",
-                    "search": true
-                },
-                {
-                    "type": "MoveCollection",
-                    "from": "gathered4",
-                    "destination": {
-                        "type": "ToZone",
-                        "zone": "Exile",
-                        "player": {
-                            "type": "BoundVariable",
-                            "name": "t0"
-                        }
-                    }
-                },
-                {
-                    "type": "ShuffleLibrary",
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "t0"
-                    }
-                }
-            ]
-        },
-        "targetRequirements": [
-            {
-                "type": "TargetPlayer",
-                "id": "t0"
-            }
-        ]
-    },
-    "metadata": {
-        "collectorNumber": "255",
-        "rarity": "UNCOMMON",
-        "artist": "D. Alexander Gregory",
-        "imageUri": "https://cards.scryfall.io/normal/front/f/f/ff307dbb-4ab6-457b-be56-47106864bf61.jpg?1562946537"
-    },
-    "colorIdentityOverride": [
-        "BLUE",
-        "BLACK"
     ]
 }
 
@@ -8308,7 +8178,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "artifact|creature|land"
+                        "group": {
+                            "baseFilter": "artifact|creature|land"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -8673,7 +8545,7 @@
 // Pain // Suffering
 {
     "name": "Pain // Suffering",
-    "manaCost": "",
+    "manaCost": "{B}{3}{R}",
     "typeLine": "Sorcery",
     "oracleText": "Target player discards a card.\n//\nDestroy target land.",
     "metadata": {
@@ -8772,8 +8644,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Phyrexian Altar
@@ -9483,7 +9354,7 @@
                 "condition": "WasKicked"
             },
             {
-                "type": "EntersWithKeywords",
+                "type": "EntersWithAbilities",
                 "keywords": [
                     "HASTE"
                 ],
@@ -10040,7 +9911,9 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": "creature Reflection"
+                                "group": {
+                                    "baseFilter": "creature Reflection"
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -10178,56 +10051,6 @@
     "colorIdentityOverride": [
         "BLACK",
         "RED"
-    ]
-}
-
-// Quirion Elves
-{
-    "name": "Quirion Elves",
-    "manaCost": "{1}{G}",
-    "typeLine": "Creature — Elf Druid",
-    "oracleText": "As this creature enters, choose a color.\n{T}: Add {G}.\n{T}: Add one mana of the chosen color.",
-    "creatureStats": {
-        "power": 1,
-        "toughness": 1
-    },
-    "script": {
-        "activatedAbilities": [
-            {
-                "id": "Quirion Elves:1",
-                "cost": "CostTap",
-                "effect": {
-                    "type": "AddMana",
-                    "color": "GREEN"
-                },
-                "timing": "ManaAbility",
-                "isManaAbility": true
-            },
-            {
-                "id": "Quirion Elves:2",
-                "cost": "CostTap",
-                "effect": {
-                    "type": "AddManaOfChoice",
-                    "colorSet": "ManaColorSet.SourceChosenColor"
-                },
-                "timing": "ManaAbility",
-                "isManaAbility": true
-            }
-        ],
-        "replacementEffects": [
-            {
-                "type": "EntersWithChoice",
-                "choiceType": "COLOR"
-            }
-        ]
-    },
-    "metadata": {
-        "collectorNumber": "203",
-        "artist": "Douglas Shuler",
-        "imageUri": "https://cards.scryfall.io/normal/front/c/6/c660a748-82a9-4d6a-8023-56aeafe1bdce.jpg?1562934752"
-    },
-    "colorIdentityOverride": [
-        "GREEN"
     ]
 }
 
@@ -11407,7 +11230,9 @@
                     "type": "GatherCards",
                     "source": {
                         "type": "BattlefieldMatching",
-                        "filter": "creature"
+                        "group": {
+                            "baseFilter": "creature"
+                        }
                     },
                     "storeAs": "destroyAll_gathered"
                 },
@@ -11806,9 +11631,8 @@
         "spellEffect": {
             "type": "CreateToken",
             "count": {
-                "type": "Count",
+                "type": "AggregateBattlefield",
                 "player": "You",
-                "zone": "Battlefield",
                 "filter": "creature"
             },
             "power": 1,
@@ -12144,9 +11968,8 @@
                 "body": {
                     "type": "DealDamage",
                     "amount": {
-                        "type": "Count",
+                        "type": "AggregateBattlefield",
                         "player": "You",
-                        "zone": "Battlefield",
                         "filter": {
                             "cardPredicates": [
                                 "IsCreature",
@@ -12332,54 +12155,6 @@
     "colorIdentityOverride": [
         "RED",
         "GREEN"
-    ]
-}
-
-// Shimmering Wings
-{
-    "name": "Shimmering Wings",
-    "manaCost": "{U}",
-    "typeLine": "Enchantment — Aura",
-    "oracleText": "Enchant creature\nEnchanted creature has flying.\n{U}: Return this Aura to its owner's hand.",
-    "script": {
-        "activatedAbilities": [
-            {
-                "id": "Shimmering Wings:1",
-                "cost": {
-                    "type": "CostAtomWrapper",
-                    "atom": {
-                        "type": "AtomMana",
-                        "cost": "{U}"
-                    }
-                },
-                "effect": {
-                    "type": "MoveToZone",
-                    "target": "Self",
-                    "destination": "Hand"
-                },
-                "descriptionOverride": "{U}: Return this Aura to its owner's hand."
-            }
-        ],
-        "staticAbilities": [
-            {
-                "type": "GrantKeyword",
-                "keyword": "FLYING"
-            }
-        ],
-        "auraTarget": {
-            "type": "TargetObject",
-            "filter": {
-                "baseFilter": "creature"
-            }
-        }
-    },
-    "metadata": {
-        "collectorNumber": "72",
-        "artist": "Carl Critchlow",
-        "imageUri": "https://cards.scryfall.io/normal/front/9/6/9615a6c2-1732-4a04-9be1-cc0a8d39de3f.jpg?1562925242"
-    },
-    "colorIdentityOverride": [
-        "BLUE"
     ]
 }
 
@@ -12987,54 +12762,6 @@
     ]
 }
 
-// Soul Burn
-{
-    "name": "Soul Burn",
-    "manaCost": "{X}{2}{B}",
-    "typeLine": "Sorcery",
-    "oracleText": "Spend only black and/or red mana on X.\nSoul Burn deals X damage to any target. You gain life equal to the amount of black mana spent this way.",
-    "script": {
-        "spellEffect": {
-            "type": "Composite",
-            "effects": [
-                {
-                    "type": "DealDamage",
-                    "amount": "XValue",
-                    "target": {
-                        "type": "BoundVariable",
-                        "name": "t0"
-                    }
-                },
-                {
-                    "type": "GainLife",
-                    "amount": {
-                        "type": "ManaSpentOnX",
-                        "color": "BLACK"
-                    }
-                }
-            ]
-        },
-        "targetRequirements": [
-            {
-                "type": "AnyTarget",
-                "id": "t0"
-            }
-        ],
-        "xManaRestriction": [
-            "BLACK",
-            "RED"
-        ]
-    },
-    "metadata": {
-        "collectorNumber": "124",
-        "artist": "Andrew Goldhawk",
-        "imageUri": "https://cards.scryfall.io/normal/front/7/0/70515cd2-97d5-4491-a758-bc7188fdc6dc.jpg?1562917470"
-    },
-    "colorIdentityOverride": [
-        "BLACK"
-    ]
-}
-
 // Sparring Golem
 {
     "name": "Sparring Golem",
@@ -13138,7 +12865,15 @@
             {
                 "type": "TargetObject",
                 "filter": {
-                    "baseFilter": "creature ctrl:opponent"
+                    "baseFilter": {
+                        "cardPredicates": [
+                            "IsCreature"
+                        ],
+                        "controllerPredicate": {
+                            "type": "ControllerNot",
+                            "predicate": "ControlledByYou"
+                        }
+                    }
                 },
                 "id": "t0"
             }
@@ -13272,7 +13007,7 @@
 // Spite // Malice
 {
     "name": "Spite // Malice",
-    "manaCost": "",
+    "manaCost": "{3}{U}{3}{B}",
     "typeLine": "Instant",
     "oracleText": "Counter target noncreature spell.\n//\nDestroy target nonblack creature. It can't be regenerated.",
     "metadata": {
@@ -13352,8 +13087,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Spreading Plague
@@ -13379,16 +13113,18 @@
                             "type": "GatherCards",
                             "source": {
                                 "type": "BattlefieldMatching",
-                                "filter": {
-                                    "cardPredicates": [
-                                        "IsCreature",
-                                        {
-                                            "type": "SharesColorWith",
-                                            "entity": "TriggeringEntity"
-                                        }
-                                    ]
-                                },
-                                "excludeTriggering": true
+                                "group": {
+                                    "baseFilter": {
+                                        "cardPredicates": [
+                                            "IsCreature",
+                                            {
+                                                "type": "SharesColorWith",
+                                                "entity": "TriggeringEntity"
+                                            }
+                                        ]
+                                    },
+                                    "excludeTriggeringEntity": true
+                                }
                             },
                             "storeAs": "destroyAll_gathered"
                         },
@@ -13513,7 +13249,7 @@
 // Stand // Deliver
 {
     "name": "Stand // Deliver",
-    "manaCost": "",
+    "manaCost": "{W}{2}{U}",
     "typeLine": "Instant",
     "oracleText": "Prevent the next 2 damage that would be dealt to target creature this turn.\n//\nReturn target permanent to its owner's hand.",
     "metadata": {
@@ -13581,8 +13317,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Stand or Fall
@@ -14613,7 +14348,12 @@
         "spellEffect": {
             "type": "Composite",
             "effects": [
-                "DestroySourceOfTargetedAbility",
+                {
+                    "type": "MoveToZone",
+                    "target": "SourceOfAbility",
+                    "destination": "Graveyard",
+                    "byDestruction": true
+                },
                 {
                     "type": "Counter",
                     "target": "CounterTarget.SpellOrAbility"
@@ -14643,7 +14383,15 @@
                                 }
                             }
                         ],
-                        "controllerPredicate": "ControlledByOpponent"
+                        "controllerPredicate": "ControlledByOpponent",
+                        "anyOf": [
+                            {},
+                            {
+                                "cardPredicates": [
+                                    "IsActivatedOrTriggeredAbility"
+                                ]
+                            }
+                        ]
                     },
                     "zone": "Stack"
                 },
@@ -17039,23 +16787,21 @@
                         "condition": "WasKicked"
                     },
                     "then": {
-                        "type": "GrantTriggeredAbility",
-                        "ability": {
-                            "id": "Vigorous Charge:1",
-                            "trigger": {
+                        "type": "CreateDelayedTrigger",
+                        "effect": {
+                            "type": "GainLife",
+                            "amount": {
+                                "type": "ContextProperty",
+                                "key": "TRIGGER_DAMAGE_AMOUNT"
+                            }
+                        },
+                        "trigger": {
+                            "event": {
                                 "type": "DealsDamageEvent",
                                 "damageType": "DamageCombat"
-                            },
-                            "effect": {
-                                "type": "GainLife",
-                                "amount": {
-                                    "type": "ContextProperty",
-                                    "key": "TRIGGER_DAMAGE_AMOUNT"
-                                }
-                            },
-                            "descriptionOverride": "Whenever this creature deals combat damage, you gain life equal to that damage."
+                            }
                         },
-                        "target": {
+                        "watchedTarget": {
                             "type": "BoundVariable",
                             "name": "t0"
                         }
@@ -17407,22 +17153,24 @@
                                 "type": "GatherCards",
                                 "source": {
                                     "type": "BattlefieldMatching",
-                                    "filter": {
-                                        "cardPredicates": [
-                                            {
-                                                "type": "Or",
-                                                "predicates": [
-                                                    "IsArtifact",
-                                                    "IsCreature"
-                                                ]
-                                            },
-                                            {
-                                                "type": "CompareNumericProperty",
-                                                "property": "MANA_VALUE",
-                                                "operator": "EQ",
-                                                "amount": "XValue"
-                                            }
-                                        ]
+                                    "group": {
+                                        "baseFilter": {
+                                            "cardPredicates": [
+                                                {
+                                                    "type": "Or",
+                                                    "predicates": [
+                                                        "IsArtifact",
+                                                        "IsCreature"
+                                                    ]
+                                                },
+                                                {
+                                                    "type": "CompareNumericProperty",
+                                                    "property": "MANA_VALUE",
+                                                    "operator": "EQ",
+                                                    "amount": "XValue"
+                                                }
+                                            ]
+                                        }
                                     }
                                 },
                                 "storeAs": "destroyAll_gathered"
@@ -17636,10 +17384,12 @@
                         "type": "GatherCards",
                         "source": {
                             "type": "BattlefieldMatching",
-                            "filter": {
-                                "cardPredicates": [
-                                    "HasChosenColor"
-                                ]
+                            "group": {
+                                "baseFilter": {
+                                    "cardPredicates": [
+                                        "HasChosenColor"
+                                    ]
+                                }
                             }
                         },
                         "storeAs": "gathered0"
@@ -17670,7 +17420,7 @@
 // Wax // Wane
 {
     "name": "Wax // Wane",
-    "manaCost": "",
+    "manaCost": "{G}{W}",
     "typeLine": "Instant",
     "oracleText": "Target creature gets +2/+2 until end of turn.\n//\nDestroy target enchantment.",
     "metadata": {
@@ -17743,8 +17493,7 @@
                 ]
             }
         }
-    ],
-    "hasNoManaCost": true
+    ]
 }
 
 // Wayfaring Giant
@@ -18125,7 +17874,7 @@
                 "newDestination": "Exile",
                 "appliesTo": {
                     "type": "ZoneChangeEvent",
-                    "filter": "own:you",
+                    "filter": "nontoken own:you",
                     "to": "Graveyard"
                 }
             }

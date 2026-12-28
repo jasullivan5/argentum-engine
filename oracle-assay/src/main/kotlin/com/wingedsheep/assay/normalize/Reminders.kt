@@ -61,7 +61,7 @@ object Reminders {
         is KeywordAbility.Simple -> simpleGloss(ability.keyword, self)
         is KeywordAbility.Ward -> wardGloss(ability, self)
         is KeywordAbility.Cycling -> ability.cost.let { "$it, Discard this card: Draw a card." }
-            .takeIf { ability.searchFilter == null }
+            .takeIf { ability.searchFilter == null && ability.nonManaCost == null }
 
         is KeywordAbility.Numeric -> numericGloss(ability, self)
         is KeywordAbility.Affinity ->
@@ -112,7 +112,7 @@ object Reminders {
     private fun suspendGloss(ability: KeywordAbility.Suspend, self: String): String {
         val base =
             "Rather than cast this card from your hand, you may pay ${ability.cost} and exile it with " +
-                "${counted(ability.timeCounters, "time counter")} on it. At the beginning of your upkeep, remove a time " +
+                "${ability.timeCounters?.let { counted(it, "time counter") } ?: "X time counters"} on it. At the beginning of your upkeep, remove a time " +
                 "counter. When the last is removed, you may cast it without paying its mana cost."
 
         return if (self == "this creature") "$base It has haste." else base
@@ -132,6 +132,7 @@ object Reminders {
     }
 
     private fun numericGloss(ability: KeywordAbility.Numeric, self: String): String? {
+        if (ability.amount != null) return null
         val n = ability.n
         return when (ability.keyword) {
             Keyword.CREW -> "Tap any number of creatures you control with total power $n or more: " +

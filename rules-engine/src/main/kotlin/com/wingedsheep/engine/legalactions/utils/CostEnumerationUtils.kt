@@ -3,8 +3,18 @@ package com.wingedsheep.engine.legalactions.utils
 import com.wingedsheep.engine.handlers.actions.ability.tapXExcludedSource
 import com.wingedsheep.engine.state.LifePaymentPurpose
 
+import com.wingedsheep.engine.handlers.costs.CollectEvidenceResolver
+import com.wingedsheep.engine.handlers.costs.CostAtomAmounts
+import com.wingedsheep.engine.handlers.costs.GraveyardTotalExileResolver
+import com.wingedsheep.engine.mechanics.cost.CostPaymentService
+import com.wingedsheep.engine.mechanics.cost.CounterRemovalPool
 import com.wingedsheep.engine.mechanics.cost.PlayerCounterPayment
+import com.wingedsheep.engine.mechanics.cost.PutOnLibraryCost
 import com.wingedsheep.engine.mechanics.cost.SacrificeCostLegality
+import com.wingedsheep.engine.mechanics.cost.SameNameDiscardCost
+import com.wingedsheep.engine.mechanics.cost.SharedColorRevealCost
+import com.wingedsheep.engine.mechanics.cost.SharedCreatureTypeTapCost
+import com.wingedsheep.engine.mechanics.cost.VariablePermanentsCost
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.legalactions.*
@@ -20,6 +30,8 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.AttachedToComponent
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
+import com.wingedsheep.engine.state.components.battlefield.NotedCreatureTypesComponent
+import com.wingedsheep.engine.state.components.battlefield.NotedOpponentComponent
 import com.wingedsheep.engine.state.components.battlefield.TappedComponent
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.sdk.core.Color
@@ -174,7 +186,7 @@ class CostEnumerationUtils(
             if (entityId == excludeEntityId) return@filter false
             val container = state.getEntity(entityId) ?: return@filter false
             container.get<CardComponent>() ?: return@filter false
-            if (container.has<TappedComponent>()) return@filter false
+            if (!state.canTapForCost(entityId, container)) return@filter false
             predicateEvaluator.matches(state, projected, entityId, filter, predicateContext)
         }
     }
@@ -189,18 +201,141 @@ class CostEnumerationUtils(
         state: GameState,
         playerId: EntityId,
         atom: com.wingedsheep.sdk.scripting.costs.CostAtom.TapPermanents,
-        excludeEntityId: EntityId? = null
+        excludeEntityId: EntityId? = null,
+        sourceId: EntityId? = null
     ): List<EntityId> {
-        if (!atom.untaps) return findAbilityTapTargets(state, playerId, atom.filter, excludeEntityId)
-        val predicateContext = PredicateContext(controllerId = playerId)
+        if (!atom.untaps) return findAbilityTapTargets(state, playerId, atom.filter, excludeEntityId, sourceId)
+        val predicateContext = PredicateContext(controllerId = playerId, sourceId = sourceId)
         val projected = state.projectedState
-        return projected.getBattlefieldControlledBy(playerId).filter { entityId ->
+        val pool = if (atom.opponentControlled) state.getBattlefield() else projected.getBattlefieldControlledBy(playerId)
+        return pool.filter { entityId ->
             if (entityId == excludeEntityId) return@filter false
             val container = state.getEntity(entityId) ?: return@filter false
             container.get<CardComponent>() ?: return@filter false
             if (!container.has<TappedComponent>()) return@filter false
             if (projected.hasKeyword(entityId, com.wingedsheep.sdk.core.AbilityFlag.CANT_BECOME_UNTAPPED)) return@filter false
             predicateEvaluator.matches(state, projected, entityId, atom.filter, predicateContext)
+        }
+    }
+
+    /**
+     * The permanents that can be part of a legal payment of [atom] for the ability on [sourceId]:
+     * [findTapCostTargets] narrowed by the atom's shared-creature-type rule. The ability's own
+     * permanent is left out for "another", and when the same cost already taps it
+     * ([sourcePaysTapSymbol]: cohort, Loam Dryad). No {T} symbol is involved, so summoning sickness
+     * doesn't matter (CR 302.6). One definition for every zone an ability is activated from.
+     */
+    fun tapCostCandidates(
+        state: GameState,
+        playerId: EntityId,
+        atom: CostAtom.TapPermanents,
+        sourceId: EntityId,
+        sourcePaysTapSymbol: Boolean = false,
+    ): List<EntityId> = SharedCreatureTypeTapCost.eligible(
+        state, atom,
+        findTapCostTargets(
+            state, playerId, atom,
+            excludeEntityId = if (atom.excludeSelf || sourcePaysTapSymbol) sourceId else null, sourceId = sourceId
+        )
+    )
+
+    /**
+     * The payload of a graveyard exile with a total to reach — collect evidence (CR 701.59b) or
+     * [CostAtom.ExileFromGraveyardForTotal] — or null when the graveyard can't reach it, which makes
+     * the cost unpayable.
+     */
+    fun graveyardTotalCostInfo(
+        state: GameState,
+        playerId: EntityId,
+        atom: CostAtom,
+        sourceId: EntityId,
+    ): AdditionalCostData? = when (atom) {
+        is CostAtom.CollectEvidence -> CollectEvidenceResolver.costInfo(
+            state, playerId, CostAtomAmounts.evaluate(state, atom.amount), predicateEvaluator = predicateEvaluator,
+        )
+        is CostAtom.ExileFromGraveyardForTotal -> GraveyardTotalExileResolver.costInfo(
+            state, playerId, atom, excludeCardId = sourceId.takeIf { atom.excludeSelf }, predicateEvaluator = predicateEvaluator,
+        )
+        else -> null
+    }
+
+    // --- Affordability of a cost atom ---
+
+    /**
+     * Whether [playerId] has what the non-mana [atom] of the ability on [sourceId] asks for (CR 118.3).
+     * It answers for every atom, so an enumerator that doesn't treat one specially still never offers
+     * an activation that payment would reject. Mana is the solver's question and always passes here.
+     */
+    fun canPayAbilityCostAtom(
+        state: GameState,
+        playerId: EntityId,
+        atom: CostAtom,
+        sourceId: EntityId,
+        lifePurpose: LifePaymentPurpose,
+    ): Boolean {
+        fun self(exclude: Boolean) = if (exclude) sourceId else null
+        fun librarySize() = state.getZone(ZoneKey(playerId, Zone.LIBRARY)).size
+        return when (atom) {
+            is CostAtom.Mana -> true
+            is CostAtom.TapPermanents ->
+                tapCostCandidates(state, playerId, atom, sourceId).size >= atom.count
+            is CostAtom.Sacrifice ->
+                findAbilitySacrificeTargets(state, playerId, atom.filter, self(atom.excludeSelf), sourceId).size >= atom.count
+            is CostAtom.ReturnToHand ->
+                findAbilityBounceTargets(state, playerId, atom.filter, atom.youControl, sourceId).size >= atom.count
+            is CostAtom.Discard -> SameNameDiscardCost.eligible(
+                state, atom, findDiscardTargets(state, playerId, atom.filter, sourceId)
+            ).size >= atom.count
+            is CostAtom.ExileFrom -> {
+                val targets = findExileTargets(state, playerId, atom, self(atom.excludeSelf), sourceId)
+                targets.size >= atom.count &&
+                    (!atom.distinctNames || CostPaymentService.distinctNameCount(state, targets) >= atom.count)
+            }
+            is CostAtom.CollectEvidence, is CostAtom.ExileFromGraveyardForTotal ->
+                graveyardTotalCostInfo(state, playerId, atom, sourceId) != null
+            // "Exile one or more other [filter] you control" (Fabrication Foundry): the player picks
+            // which during activation. A total-power floor (Mossbridge Troll) must be reachable too.
+            is CostAtom.VariablePermanents ->
+                findVariablePermanentCostTargets(state, playerId, atom, self(atom.excludeSelf), sourceId).size >= atom.minCount &&
+                    (atom.minMeasure <= 0 || VariablePermanentsCost.canPay(state, playerId, atom, sourceId, predicateEvaluator))
+            // The activation handler asks for the cards and their order.
+            is CostAtom.PutOnLibrary ->
+                PutOnLibraryCost.candidates(state, playerId, sourceId, atom, predicateEvaluator).size >= atom.count
+            // CR 119.4 / 119.8, and a cost-scoped prohibition such as Karn's Sylex.
+            is CostAtom.PayLife -> CostAtomAmounts.canPayLife(
+                state, playerId, CostAtomAmounts.life(state, atom, playerId, predicateEvaluator, sourceId), lifePurpose
+            )
+            // Only a source that can't have counters put on it (Solemnity) can't pay (CR 614.17b).
+            is CostAtom.PutCountersOnSelf -> state.projectedState.canReceiveCounters(sourceId, atom.counterType)
+            // CR 118.3 — too few matching (for a shared-color reveal, same-colored) cards in hand. The
+            // choice of cards is raised by ActivateAbilityHandler as a pause.
+            is CostAtom.RevealFromHand -> SharedColorRevealCost.eligible(
+                state, atom, findDiscardTargets(state, playerId, atom.filter, sourceId)
+            ).size >= atom.count
+            // PayCost-only (Tourach's Chant); no activated ability pays it.
+            is CostAtom.PutCountersOnPermanent -> true
+            // Every card goes, and an empty hand discards nothing (CR 118.3).
+            is CostAtom.DiscardHand -> true
+            is CostAtom.SacrificeAll -> canPaySacrificeAll(state, playerId, atom, sourceId)
+            // Only the player who made the secret choice can reveal it.
+            is CostAtom.RevealChosenOpponent ->
+                state.getEntity(sourceId)?.get<NotedOpponentComponent>()?.canReveal(playerId) == true
+            is CostAtom.RevealNotedCreatureType -> state.getEntity(sourceId)?.get<NotedCreatureTypesComponent>()
+                ?.let { it.secretTo == playerId && it.types.isNotEmpty() } == true
+            // "Unattach this Equipment" (Sunforger). The granter-scoped form (Toralf's Hammer) is
+            // the battlefield enumerator's to answer: only it knows the granter.
+            is CostAtom.Unattach -> !atom.ofGrantingPermanent &&
+                state.getEntity(sourceId)?.get<AttachedToComponent>()?.targetId != null
+            // CR 701.17b, and CR 118.3 for exiling the top N: a library too shallow can't pay.
+            is CostAtom.Mill -> librarySize() >= atom.count
+            is CostAtom.ExileTopOfLibrary -> librarySize() >= atom.count
+            is CostAtom.PayPlayerCounters ->
+                PlayerCounterPayment.available(state, playerId, atom.counterType) >= CostAtomAmounts.evaluate(state, atom.amount)
+            is CostAtom.RemoveCounters -> {
+                val needed = (atom.count as? DynamicAmount.Fixed)?.amount ?: 0
+                needed <= 0 || needed <= if (atom.self) CounterRemovalPool.countersOn(state, sourceId, atom.counterType)
+                else buildRemoveCountersPermanents(state, playerId, atom, sourceId).sumOf { it.availableCounters }
+            }
         }
     }
 
@@ -216,9 +351,10 @@ class CostEnumerationUtils(
         state: GameState,
         playerId: EntityId,
         filter: GameObjectFilter,
-        youControl: Boolean = true
+        youControl: Boolean = true,
+        sourceId: EntityId? = null
     ): List<EntityId> {
-        val predicateContext = PredicateContext(controllerId = playerId)
+        val predicateContext = PredicateContext(controllerId = playerId, sourceId = sourceId)
         val projected = state.projectedState
         val pool = if (youControl) projected.getBattlefieldControlledBy(playerId) else state.getBattlefield()
         return pool.filter { entityId ->
@@ -235,16 +371,21 @@ class CostEnumerationUtils(
      * consumer of a whole [CostAtom.ExileFrom] should make, so none of them silently narrows a
      * widened pool (a processor cost's "a card an opponent owns from exile" lives in the
      * opponents' exile, never the payer's).
+     *
+     * [sourceId] is the object whose ability carries the cost, so a source-relative filter ("a card
+     * exiled with this creature", Void Maw) resolves the way payment resolves it; null for a
+     * spell's cost.
      */
     fun findExileTargets(
         state: GameState,
         playerId: EntityId,
         atom: CostAtom.ExileFrom,
         excludeSelfId: EntityId? = null,
+        sourceId: EntityId? = null,
     ): List<EntityId> = findExileTargets(
         state, playerId, atom.filter, atom.zone, atom.anyPlayersZone, atom.singleZone, atom.count,
-        excludeSelfId = excludeSelfId,
-    )
+        excludeSelfId = excludeSelfId, sourceId = sourceId,
+    ).let { if (atom.topOnly) it.takeLast(atom.count) else it }
 
     /**
      * The cards an exile cost may be paid with.
@@ -267,8 +408,9 @@ class CostEnumerationUtils(
         count: Int = 1,
         /** The cost's source, left out of the pool for an "exile **another** …" cost. */
         excludeSelfId: EntityId? = null,
+        sourceId: EntityId? = null,
     ): List<EntityId> {
-        val predicateContext = PredicateContext(controllerId = playerId)
+        val predicateContext = PredicateContext(controllerId = playerId, sourceId = sourceId)
         // "Exile a spell you control" (Nivmagus Elemental): the payer's spells on the one stack.
         if (zone == Zone.STACK) {
             return state.spellsControlledBy(playerId).filter { entityId ->
@@ -278,7 +420,9 @@ class CostEnumerationUtils(
         }
         val owners = if (anyPlayersZone) state.turnOrder else listOf(playerId)
         val matchesByOwner = owners.map { owner ->
-            state.getZone(ZoneKey(owner, zone)).filter { entityId ->
+            val pool = if (zone == Zone.BATTLEFIELD) state.projectedState.getBattlefieldControlledBy(owner)
+                else state.getZone(ZoneKey(owner, zone))
+            pool.filter { entityId ->
                 entityId != excludeSelfId &&
                     predicateEvaluator.matches(state, state.projectedState, entityId, filter, predicateContext)
             }
@@ -294,60 +438,19 @@ class CostEnumerationUtils(
      * Find cards in the player's hand matching the filter — used for discard costs on
      * activated abilities (e.g., "Discard a land card: ...").
      */
-    fun findDiscardTargets(state: GameState, playerId: EntityId, filter: GameObjectFilter): List<EntityId> {
+    fun findDiscardTargets(
+        state: GameState,
+        playerId: EntityId,
+        filter: GameObjectFilter,
+        sourceId: EntityId? = null
+    ): List<EntityId> {
         val handZone = ZoneKey(playerId, Zone.HAND)
         val hand = state.getZone(handZone)
-        val predicateContext = PredicateContext(controllerId = playerId)
+        val predicateContext = PredicateContext(controllerId = playerId, sourceId = sourceId)
         return hand.filter { predicateEvaluator.matches(state, state.projectedState, it, filter, predicateContext) }
     }
 
     // --- Morph cost targets ---
-
-    fun findMorphDiscardTargets(state: GameState, playerId: EntityId, filter: GameObjectFilter): List<EntityId> =
-        findDiscardTargets(state, playerId, filter)
-
-    fun findMorphRevealTargets(state: GameState, playerId: EntityId, filter: GameObjectFilter): List<EntityId> {
-        return findMorphDiscardTargets(state, playerId, filter) // Same logic
-    }
-
-    fun findMorphSacrificeTargets(
-        state: GameState,
-        playerId: EntityId,
-        filter: GameObjectFilter,
-        excludeEntityId: EntityId
-    ): List<EntityId> {
-        val predicateContext = PredicateContext(controllerId = playerId)
-        val projected = state.projectedState
-        return projected.getBattlefieldControlledBy(playerId).filter { entityId ->
-            if (entityId == excludeEntityId) return@filter false
-            val container = state.getEntity(entityId) ?: return@filter false
-            container.get<CardComponent>() ?: return@filter false
-            predicateEvaluator.matches(state, projected, entityId, filter, predicateContext)
-        }
-    }
-
-    fun findMorphExileTargets(state: GameState, playerId: EntityId, filter: GameObjectFilter, zone: Zone): List<EntityId> {
-        val zoneKey = ZoneKey(playerId, zone)
-        val cards = state.getZone(zoneKey)
-        val predicateContext = PredicateContext(controllerId = playerId)
-        return cards.filter { predicateEvaluator.matches(state, state.projectedState, it, filter, predicateContext) }
-    }
-
-    fun findReturnToHandTargets(
-        state: GameState,
-        playerId: EntityId,
-        filter: GameObjectFilter,
-        excludeEntityId: EntityId
-    ): List<EntityId> {
-        val predicateContext = PredicateContext(controllerId = playerId)
-        val projected = state.projectedState
-        return projected.getBattlefieldControlledBy(playerId).filter { entityId ->
-            if (entityId == excludeEntityId) return@filter false
-            val container = state.getEntity(entityId) ?: return@filter false
-            container.get<CardComponent>() ?: return@filter false
-            predicateEvaluator.matches(state, projected, entityId, filter, predicateContext)
-        }
-    }
 
     // --- Convoke ---
 
@@ -357,7 +460,7 @@ class CostEnumerationUtils(
             val container = state.getEntity(entityId) ?: return@mapNotNull null
             val cardComponent = container.get<CardComponent>() ?: return@mapNotNull null
             if (!projected.isCreature(entityId)) return@mapNotNull null
-            if (container.has<TappedComponent>()) return@mapNotNull null
+            if (!state.canTapForCost(entityId, container)) return@mapNotNull null
             // Projected colours, so the list offered here is the list `AlternativePaymentHandler`
             // will accept — a creature turned another colour convokes for that colour.
             ConvokeCreatureData(entityId, cardComponent.name, projectedColorsOf(projected, entityId))
@@ -438,7 +541,7 @@ class CostEnumerationUtils(
             val container = state.getEntity(entityId) ?: return@mapNotNull null
             val cardComponent = container.get<CardComponent>() ?: return@mapNotNull null
             if (!eligibility.matches(projected, entityId)) return@mapNotNull null
-            if (container.has<TappedComponent>()) return@mapNotNull null
+            if (!state.canTapForCost(entityId, container)) return@mapNotNull null
             TapForGenericPermanentData(entityId, cardComponent.name, projected.isCreature(entityId))
         }
     }
@@ -486,7 +589,7 @@ class CostEnumerationUtils(
             val container = state.getEntity(entityId) ?: return@mapNotNull null
             val cardComponent = container.get<CardComponent>() ?: return@mapNotNull null
             if (!projected.isCreature(entityId)) return@mapNotNull null
-            if (container.has<TappedComponent>()) return@mapNotNull null
+            if (!state.canTapForCost(entityId, container)) return@mapNotNull null
             val power = (projected.getPower(entityId) ?: 0).coerceAtLeast(0)
             HarmonizeCreatureData(entityId, cardComponent.name, power)
         }
@@ -641,7 +744,7 @@ class CostEnumerationUtils(
      */
     fun canPayTapCost(state: GameState, entityId: EntityId): Boolean {
         val container = state.getEntity(entityId) ?: return false
-        if (container.has<TappedComponent>()) return false
+        if (!state.canTapForCost(entityId, container)) return false
         // Read creature-ness / haste from projected state so a Vehicle or animated permanent
         // that is currently a creature is gated. Gating on `isCreature` alone (no `isLand`
         // carve-out) is already correct for plain lands — a land that isn't also a creature
@@ -662,45 +765,35 @@ class CostEnumerationUtils(
         val attachedId = container.get<AttachedToComponent>()?.targetId
             ?: return false
         val attachedEntity = state.getEntity(attachedId) ?: return false
-        if (attachedEntity.has<TappedComponent>()) return false
-        // Read creature-ness / haste from projected state so a Vehicle or animated permanent
-        // currently being a creature is gated.
-        if (state.projectedState.isCreature(attachedId) &&
-            SummoningSicknessRules.blocksTapOrUntapCost(attachedId, attachedEntity, state.projectedState)
-        ) return false
+        if (!state.canTapForCost(attachedId, attachedEntity)) return false
         return true
     }
 
     /**
      * Build counter removal info for [CostAtom.RemoveCounters] — the general atom that
      * works for any counter type (or any type when null) and any [GameObjectFilter].
-     * Each permanent matching [filter] that has counters of the relevant type is surfaced
+     * Each object in the cost's [CounterRemovalPool] that has counters of the relevant type is surfaced
      * with a per-type breakdown so the client can offer a distributed counter-removal UI.
      */
     fun buildRemoveCountersPermanents(
         state: GameState,
         playerId: EntityId,
-        filter: GameObjectFilter,
-        counterType: CounterType?,
+        atom: CostAtom.RemoveCounters,
         sourceId: EntityId? = null
     ): List<CounterRemovalCreatureData> {
-        // The ability's source, so a "from among other …" filter (`notSourceItself()`) excludes it.
-        val context = PredicateContext(controllerId = playerId, sourceId = sourceId)
-        val projected = state.projectedState
-        return projected.getBattlefieldControlledBy(playerId).mapNotNull { eid ->
-            if (!predicateEvaluator.matches(state, projected, eid, filter, context)) return@mapNotNull null
+        val counterType = atom.counterType
+        return CounterRemovalPool.members(state, playerId, atom, sourceId, predicateEvaluator).mapNotNull { eid ->
             val container = state.getEntity(eid) ?: return@mapNotNull null
-            val counters = container.get<CountersComponent>() ?: return@mapNotNull null
+            val counters = CounterRemovalPool.removable(state, eid)
             val card = container.get<CardComponent>() ?: return@mapNotNull null
 
             // Keyed by the printed spelling: the client shows these keys and echoes them back in
             // `DistributedCounterRemoval.counterType`.
             val (total, byType) = if (counterType != null) {
-                val count = counters.getCount(counterType)
-                if (count <= 0) return@mapNotNull null
+                val count = counters[counterType] ?: return@mapNotNull null
                 count to mapOf(counterType.printed to count)
             } else {
-                val nonZero = counters.counters.filterValues { it > 0 }
+                val nonZero = counters.filter { (type, _) -> atom.accepts(type) }
                 if (nonZero.isEmpty()) return@mapNotNull null
                 nonZero.values.sum() to nonZero.mapKeys { (type, _) -> type.printed }
             }
@@ -799,7 +892,7 @@ class CostEnumerationUtils(
 
         if (abilityCost == AbilityCost.LoyaltyX) {
             val loyalty = sourceId?.let { state.getEntity(it)?.get<CountersComponent>() }
-                ?.getCount(com.wingedsheep.sdk.core.CounterType.LOYALTY) ?: 0
+                ?.getCount(CounterType.LOYALTY) ?: 0
             maxX = minOf(maxX, loyalty + loyaltySurcharge)
         }
 
@@ -846,6 +939,15 @@ class CostEnumerationUtils(
             }
         }
 
+        // Cap by the hand cards a RevealX cost could reveal, when a `{X}` mana symbol makes this an
+        // X-picker ability.
+        val revealXCosts = when (abilityCost) {
+            is AbilityCost.Composite -> abilityCost.costs.filterIsInstance<AbilityCost.RevealX>()
+            is AbilityCost.RevealX -> listOf(abilityCost)
+            else -> emptyList()
+        }
+        revealXCosts.forEach { cost -> maxX = minOf(maxX, findDiscardTargets(state, playerId, cost.filter, sourceId).size) }
+
         // Cap by the counters available for any X-valued counter-removal cost. Use projected
         // battlefield characteristics so animated/type-changing permanents are included correctly.
         val removeXAtoms = when (abilityCost) {
@@ -861,7 +963,6 @@ class CostEnumerationUtils(
             else -> emptyList()
         }
         if (removeXAtoms.isNotEmpty()) {
-            val projected = state.projectedState
             val counterCaps = removeXAtoms.map { atom ->
                     // A self-scoped removal ("remove any number of counters from ~") comes off the
                     // source alone; counting every matching permanent would overstate the cap.
@@ -871,19 +972,7 @@ class CostEnumerationUtils(
                         return@map if (type != null) counters?.getCount(type) ?: 0
                         else counters?.counters?.values?.sum() ?: 0
                     }
-                    val type = atom.counterType
-                    projected.getBattlefieldControlledBy(playerId).sumOf { entityId ->
-                        if (!predicateEvaluator.matches(
-                                state, projected, entityId, atom.filter,
-                                PredicateContext(controllerId = playerId, sourceId = sourceId)
-                            )
-                        ) 0
-                        else {
-                            val counters = state.getEntity(entityId)?.get<CountersComponent>()
-                            if (type != null) counters?.getCount(type) ?: 0
-                            else counters?.counters?.values?.sum() ?: 0
-                        }
-                    }
+                    CounterRemovalPool.available(state, playerId, atom, sourceId, predicateEvaluator)
                 }
             if (counterCaps.isNotEmpty()) maxX = minOf(maxX, counterCaps.minOrNull()!!)
         }
@@ -920,5 +1009,16 @@ class CostEnumerationUtils(
         }
 
         return maxX
+    }
+
+    companion object {
+        /** The "choose what to tap" payload for [atom], offering [candidates]. */
+        fun tapCostInfo(atom: CostAtom.TapPermanents, candidates: List<EntityId>): AdditionalCostData =
+            AdditionalCostData(
+                description = atom.description.replaceFirstChar { it.uppercase() },
+                costType = "TapPermanents",
+                validTapTargets = candidates,
+                tapCount = atom.count,
+            )
     }
 }

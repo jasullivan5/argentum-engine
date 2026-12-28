@@ -67,6 +67,7 @@ object TokenArt {
             "Fox" to "https://cards.scryfall.io/art_crop/front/d/3/d31d906e-e5c2-48ad-b7b0-f740ea4447ff.jpg?1717190096",
             "Frog" to "https://cards.scryfall.io/art_crop/front/e/3/e3c84944-23b8-40d7-9b25-c746b08b4dc4.jpg?1748704089",
             "Giant" to "https://cards.scryfall.io/art_crop/front/0/6/0661166a-7d6c-4cba-8190-8d3eedf7f58c.jpg?1561756604",
+            "Gnome" to "https://cards.scryfall.io/art_crop/front/e/3/e32673cc-bec9-49b3-bc34-e2b3982ca245.jpg?1783905790",
             "Goat" to "https://cards.scryfall.io/art_crop/front/9/0/90f67615-8a09-4ab9-9927-899a15e72c03.jpg?1561757576",
             "Goblin" to "https://cards.scryfall.io/art_crop/front/f/b/fbd728ed-d5dc-44b3-9159-6c86cab3be0c.jpg?1761614931",
             "Golem" to "https://cards.scryfall.io/art_crop/front/4/0/406e2960-f560-48bb-b4a6-4bd35889a8f8.jpg?1712318018",
@@ -91,6 +92,7 @@ object TokenArt {
             "Lizard" to "https://cards.scryfall.io/art_crop/front/8/3/83790fd3-f371-494c-97a2-3aa469a399f1.jpg?1561757482",
             "Mercenary" to "https://cards.scryfall.io/art_crop/front/5/f/5f04607f-eed2-462e-897f-82e41e5f7049.jpg?1712316319",
             "Merfolk" to "https://cards.scryfall.io/art_crop/front/f/b/fb1b292b-2da6-4601-9f93-5eb273ce3a50.jpg?1562636943",
+            "Minion" to "https://cards.scryfall.io/art_crop/front/f/8/f85b3716-0352-4401-afae-e5927f2acae0.jpg?1794305276",
             "Minotaur" to "https://cards.scryfall.io/art_crop/front/6/2/62a8926c-94d7-4399-ad38-f235bbfd1a7e.jpg?1561757290",
             "Monk" to "https://cards.scryfall.io/art_crop/front/1/e/1e498e42-f55c-4afa-b2e2-02345f91cdb5.jpg?1561756357",
             // Monkey (MMQ — Monkey Cage, errata'd from Ape). No generic Monkey token was ever
@@ -129,6 +131,7 @@ object TokenArt {
             // Scryfall token typed plain Spawn (Warhammer 40,000 Commander).
             "Spawn" to "https://cards.scryfall.io/art_crop/front/b/c/bc938f2e-2d6e-4afd-9a88-34eeaf0b51e3.jpg?1783920661",
             "Spider" to "https://cards.scryfall.io/art_crop/front/7/d/7df0de51-8d05-475a-832e-de8a0f60849e.jpg?1562279134",
+            "Spike" to "https://cards.scryfall.io/art_crop/front/2/7/2713de6c-b754-435c-8d11-5215fd602a40.jpg?1783946546", // Spike Worker (STH)
             "Spirit" to "https://cards.scryfall.io/art_crop/front/1/4/14ef4815-3dfe-47b3-ad81-1506925280d3.jpg?1561756700",
             "Squirrel" to "https://cards.scryfall.io/art_crop/front/5/a/5a6ec62e-0e9b-4312-bfe8-cc85d76fd9e0.jpg?1721425294",
             "Thopter" to "https://cards.scryfall.io/art_crop/front/7/8/78e52380-13a1-44fe-b762-e71261cac3d0.jpg?1738355254",

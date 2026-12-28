@@ -1,6 +1,9 @@
 package com.wingedsheep.sdk.scripting
 
 import com.wingedsheep.sdk.core.CounterType
+import com.wingedsheep.sdk.core.PlayerDesignation
+import com.wingedsheep.sdk.core.Step
+import com.wingedsheep.sdk.scripting.references.Player
 import com.wingedsheep.sdk.scripting.util.numberToWord
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -82,6 +85,18 @@ sealed interface Duration {
     }
 
     /**
+     * "This turn and next turn" (Peace Talks): ends at the cleanup of the next turn anyone takes,
+     * extra turns included. Unlike [EndOfYourNextTurn] it doesn't wait for a particular player's
+     * turn, so only the turn-number floor (`expiresAfterTurn = turnNumber + 1`) matters. Honoured by
+     * the floating-effect path and `ProhibitTargetingEffect`.
+     */
+    @SerialName("EndOfNextTurn")
+    @Serializable
+    data object EndOfNextTurn : Duration {
+        override val description = "until the end of next turn"
+    }
+
+    /**
      * Effect lasts until the end of your next upkeep step — it outlives the upkeep it was created
      * in (and every other player's turn) and ends as your following upkeep step ends, so it is
      * still in force while that upkeep's triggers resolve.
@@ -131,6 +146,34 @@ sealed interface Duration {
     }
 
     /**
+     * Effect lasts until a step other than [step] begins — "until a step or phase that isn't an upkeep
+     * step begins" (forecast, CR 702.57b, with [Step.UPKEEP]). An extra [step] that directly follows
+     * this one keeps it going, and a skipped step never begins, so it doesn't end it.
+     *
+     * Honoured by a reveal in hand: [com.wingedsheep.sdk.scripting.effects.RevealCardInHandEffect] and
+     * [AbilityCost.RevealSelf], and by the card-targeted
+     * [com.wingedsheep.sdk.scripting.effects.CantPlayCardsFromHandEffect] beside them.
+     */
+    @SerialName("UntilStepOtherThan")
+    @Serializable
+    data class UntilStepOtherThan(val step: Step) : Duration {
+        override val description = "until a step other than ${step.displayName} begins"
+    }
+
+    /**
+     * Effect lasts until the affected permanent is turned face down — "until this creature is
+     * turned face down, it becomes a copy of that creature" (Vesuvan Shapeshifter). It ends the
+     * moment the permanent turns face down, before its face-down characteristics (and the morph
+     * cost it can be turned up for) are read, so the permanent is face down as its own card. Only
+     * a copy effect ([com.wingedsheep.sdk.scripting.EntersAsCopy.duration]) honours it.
+     */
+    @SerialName("UntilTurnedFaceDown")
+    @Serializable
+    data object UntilTurnedFaceDown : Duration {
+        override val description = "until it's turned face down"
+    }
+
+    /**
      * Effect lasts until end of combat.
      * Example: Fog effects, combat tricks
      */
@@ -148,6 +191,17 @@ sealed interface Duration {
     @Serializable
     data object Permanent : Duration {
         override val description = ""
+    }
+
+    /**
+     * Ends as soon as any player finishes casting a creature spell (CR 601.2i), before anything that
+     * triggers on the cast and even if the spell is countered. A spell cast face down is a creature
+     * spell. Floating effects and every kind of granted ability honour it.
+     */
+    @SerialName("UntilCreatureSpellCast")
+    @Serializable
+    data object UntilCreatureSpellCast : Duration {
+        override val description = "until a player casts a creature spell"
     }
 
     /**
@@ -263,23 +317,19 @@ sealed interface Duration {
     }
 
     /**
-     * Effect lasts until a specific phase.
-     * Example: "Until your next end step"
+     * "For as long as [player] is the monarch" / "has the initiative" (Garland, Royal Kidnapper with
+     * [Player.TriggeringPlayer]). [player] is read once, as the effect would begin: if they don't
+     * hold [designation] then, the effect does nothing (CR 611.2b). It ends for good when the title
+     * passes to anyone else, even if they get it back later. Read by continuous effects on
+     * permanents (control, stats, keywords), not by granted abilities.
      */
-    @SerialName("UntilPhase")
+    @SerialName("WhilePlayerHasDesignation")
     @Serializable
-    data class UntilPhase(val phase: String) : Duration {
-        override val description = "until the $phase"
-    }
-
-    /**
-     * Effect lasts until a condition is met.
-     * Example: "Until that creature leaves the battlefield"
-     */
-    @SerialName("UntilCondition")
-    @Serializable
-    data class UntilCondition(val conditionDescription: String) : Duration {
-        override val description = "until $conditionDescription"
+    data class WhilePlayerHasDesignation(val player: Player, val designation: PlayerDesignation) : Duration {
+        override val description = "for as long as ${player.description} " + when (designation) {
+            PlayerDesignation.MONARCH -> "is ${designation.noun}"
+            PlayerDesignation.INITIATIVE -> "has ${designation.noun}"
+        }
     }
 
     /**
@@ -293,13 +343,14 @@ sealed interface Duration {
      */
     @SerialName("UntilAfterAffectedControllersNextUntap")
     @Serializable
-    data class UntilAfterAffectedControllersNextUntap(val count: Int = 1) : Duration {
+    data class UntilAfterAffectedControllersNextUntap(val count: Int = 1, val beforeUntap: Boolean = false) : Duration {
         init {
             require(count >= 1) { "count must be at least 1, was $count" }
         }
 
         override val description =
-            if (count == 1) "doesn't untap during its controller's next untap step"
+            if (beforeUntap) "until its controller's next untap step"
+            else if (count == 1) "doesn't untap during its controller's next untap step"
             else "during its controller's next ${numberToWord(count)} untap steps"
     }
 
@@ -428,6 +479,32 @@ sealed interface Duration {
     }
 
     /**
+     * Effect lasts for as long as each *affected* permanent is enchanted — has at least one Aura
+     * attached to it (CR 611.2b "for as long as that creature is enchanted"; CR 303.4: an Aura
+     * *enchants* the permanent it's attached to). Which Aura, and whose, doesn't matter: swapping
+     * one Aura for another without a gap keeps the effect alive.
+     *
+     * The adjective sibling of [WhileAffectedTapped] and [WhileAffectedHasCounter]; neither takes
+     * this axis (one reads the tapped status, the other a counter), and a general
+     * "while the affected object matches a filter" duration can't be gated mid-projection, where
+     * the filter evaluator would need the projection being built. Attachment is base state, so
+     * `StateProjector` can read it per frame.
+     *
+     * Per-affected and one-way (CR 611.2b): once an affected permanent stops being enchanted the
+     * effect ends for it for good — `EndedDurationExpiryCheck` physically removes it, so a later
+     * Aura does NOT restart the effect. A creature that isn't enchanted when the effect would
+     * begin gets nothing (the duration ended before it began).
+     *
+     * Used by Rootwater Matriarch — "{T}: Gain control of target creature for as long as that
+     * creature is enchanted."
+     */
+    @SerialName("WhileAffectedEnchanted")
+    @Serializable
+    data object WhileAffectedEnchanted : Duration {
+        override val description = "for as long as that creature is enchanted"
+    }
+
+    /**
      * Effect lasts while the source permanent remains tapped AND each affected entity's
      * projected power stays less than or equal to the source's projected power. Gated
      * per-frame by `StateProjector`: the source-tapped half is enforced when the floating
@@ -461,7 +538,8 @@ sealed interface Duration {
      * it ends the moment that object's controller becomes a different player ("for as long
      * as you control it"). Evaluated against the *projected* controller, so it responds to
      * every kind of control-changing effect (one-shot steals, Threaten, and static control
-     * Auras alike). One-way (CR 611.2b): the instant the controller loses the object the effect
+     * Auras alike). A spell on the stack is judged by its current controller, and the effect carries
+     * over to the permanent it becomes (CR 400.7a). One-way (CR 611.2b): the instant the controller loses the object the effect
      * ends for good — `EndedDurationExpiryCheck` removes it, so regaining control does not
      * restart it.
      *
@@ -537,7 +615,7 @@ sealed interface Duration {
      * first graveyard cast it authorizes ("you may cast a creature spell from your graveyard this
      * turn", Chainer, Nightmare Adept) — or, on a `GrantFlashToSpellsEffect`, the next matching
      * spell its holder casts this turn ("the next sorcery spell you cast this turn can be cast as
-     * though it had flash", Quicken).
+     * though it had flash", Quicken) or card they play (Scout's Warning).
      */
     @SerialName("NextUse")
     @Serializable
@@ -555,6 +633,7 @@ object Durations {
     val EndOfTurn = Duration.EndOfTurn
     val UntilYourNextTurn = Duration.UntilYourNextTurn
     val EndOfYourNextTurn = Duration.EndOfYourNextTurn
+    val EndOfNextTurn = Duration.EndOfNextTurn
     val UntilNextEndStep = Duration.UntilNextEndStep
     val EndOfCombat = Duration.EndOfCombat
     val Permanent = Duration.Permanent
@@ -567,13 +646,11 @@ object Durations {
         Duration.WhileSourceTapped(source)
 
     val WhileAffectedTapped = Duration.WhileAffectedTapped
+    val WhileAffectedEnchanted = Duration.WhileAffectedEnchanted
 
     fun whileYouControlSource(source: String = "this permanent") =
         Duration.WhileYouControlSource(source)
 
     fun whileAffectedHasCounter(counterType: CounterType) =
         Duration.WhileAffectedHasCounter(counterType)
-
-    fun untilPhase(phase: String) = Duration.UntilPhase(phase)
-    fun until(condition: String) = Duration.UntilCondition(condition)
 }

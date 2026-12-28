@@ -22,7 +22,6 @@ import com.wingedsheep.engine.handlers.effects.BattlefieldFilterUtils
 import com.wingedsheep.engine.handlers.effects.player.AnyPlayerMayPayPrompt
 import com.wingedsheep.engine.mechanics.mana.ManaPaymentWindow
 import com.wingedsheep.engine.mechanics.mana.ManaPool
-import com.wingedsheep.engine.mechanics.mana.ManaSolver
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.ZoneKey
 import com.wingedsheep.engine.state.components.battlefield.CountersComponent
@@ -49,6 +48,7 @@ class SacrificeAndPayContinuationResumer(
         resumer(PayOrSufferMillOrderContinuation::class, ::resumePayOrSufferMillOrder),
         resumer(PayOrSufferChoiceContinuation::class, ::resumePayOrSufferChoice),
         resumer(AnyPlayerMayPayContinuation::class, ::resumeAnyPlayerMayPay),
+        resumer(UntapTypeContinuation::class, ::resumeUntapType),
         resumer(UntapChoiceContinuation::class, ::resumeUntapChoice),
         resumer(UntapStepSkipChoiceContinuation::class, ::resumeUntapStepSkipChoice)
     )
@@ -75,7 +75,11 @@ class SacrificeAndPayContinuationResumer(
                 continuation.count, continuation.sourceId,
                 chosen = continuation.chosen + SacrificeChoice(playerId, selectedPermanents),
                 perPlayerCounts = continuation.perPlayerCounts,
-                chosenValues = continuation.chosenValues
+                // A game saved before the frame carried its context resumes with the plain one.
+                filterContext = continuation.filterContext ?: com.wingedsheep.engine.handlers.EffectContext(
+                    sourceId = continuation.sourceId, controllerId = playerId,
+                    objectReferences = continuation.objectReferences,
+                )
             )
             if (result.outcome is Outcome.Paused) {
                 return ExecutionResult.propagatePause(result.state, result.events.toList())
@@ -91,12 +95,9 @@ class SacrificeAndPayContinuationResumer(
         // Capture characteristics BEFORE the zone change so sibling effects can read the
         // sacrificed permanents' supertypes / subtypes / controllers / token-ness (Rise of the
         // Witch-king "if you sacrificed a creature this way…" rider; Exploit's `EmitExploitedEventEffect`
-        // reading `wasToken` for Skull Skaab's "exploits a nontoken creature"). The GameState overload
-        // records token-ness ([TokenComponent], not a projected value) too.
+        // reading `wasToken` for Skull Skaab's "exploits a nontoken creature").
         val snapshots = if (selectedPermanents.isNotEmpty()) {
-            com.wingedsheep.engine.state.components.stack.captureEntitySnapshots(
-                selectedPermanents, newState
-            )
+            services.predicateEvaluator.lastKnownInformation(newState, selectedPermanents)
         } else {
             emptyList()
         }
@@ -109,13 +110,9 @@ class SacrificeAndPayContinuationResumer(
             newState = ZoneTransitionService.trackPermanentSacrifice(newState, selectedPermanents, playerId)
         }
 
-        for (permanentId in selectedPermanents) {
-            val transitionResult = services.zones.moveToZone(
-                newState, permanentId, Zone.GRAVEYARD
-            )
-            newState = transitionResult.state
-            events.addAll(transitionResult.events)
-        }
+        val transitionResult = services.zones.moveToZoneBatch(newState, selectedPermanents, Zone.GRAVEYARD)
+        newState = transitionResult.state
+        events.addAll(transitionResult.events)
 
         newState = withSacrificeSnapshots(newState, snapshots)
 
@@ -179,7 +176,7 @@ class SacrificeAndPayContinuationResumer(
 
         val result = ForceExileMultiZoneExecutor.exileEntities(
             services.zones,
-            state, continuation.playerId, response.selectedCards
+            state, response.selectedCards, continuation.exiledBy
         )
 
         return checkForMore(result.state, result.events.toList())
@@ -237,9 +234,12 @@ class SacrificeAndPayContinuationResumer(
             // executePayOrSufferConsequence), not the player who declined the costs.
             val context = EffectContext(
                 resolvingTriggeredAbility = continuation.resolvingTriggeredAbility,
+                xValue = continuation.xValue,
+                chosenColor = continuation.chosenColor,
                 sourceId = continuation.sourceId,
             objectReferences = continuation.objectReferences,
                 controllerId = continuation.abilityControllerId ?: continuation.playerId,
+                effectControllerId = continuation.effectControllerId,
                 targets = continuation.targets,
                 pipeline = PipelineState(
                     namedTargets = continuation.namedTargets,
@@ -267,9 +267,12 @@ class SacrificeAndPayContinuationResumer(
         )
         val context = EffectContext(
             resolvingTriggeredAbility = continuation.resolvingTriggeredAbility,
+            xValue = continuation.xValue,
+            chosenColor = continuation.chosenColor,
             sourceId = continuation.sourceId,
             objectReferences = continuation.objectReferences,
             controllerId = continuation.abilityControllerId ?: continuation.playerId,
+            effectControllerId = continuation.effectControllerId,
             targets = continuation.targets,
             pipeline = PipelineState(
                 namedTargets = continuation.namedTargets,
@@ -322,7 +325,7 @@ class SacrificeAndPayContinuationResumer(
     ): ExecutionResult {
         val result = com.wingedsheep.engine.handlers.effects.EffectDiscardDestinations.payUnlessDiscard(
             services.effectExecutorRegistry, state, continuation.playerId, cards,
-            demandedBy = continuation.abilityControllerId, sourceId = continuation.sourceId,
+            demandedBy = continuation.effectControllerId ?: continuation.abilityControllerId, sourceId = continuation.sourceId,
             origin = com.wingedsheep.engine.handlers.effects.composite.EffectProgramInterpreter
                 .startedBy(SacrificeAndPayContinuationResumer::class, continuation.programOrigin),
         ).toExecutionResult()
@@ -415,13 +418,9 @@ class SacrificeAndPayContinuationResumer(
         events.add(PermanentsSacrificedEvent(playerId, selectedPermanents, permanentNames))
         newState = ZoneTransitionService.trackPermanentSacrifice(newState, selectedPermanents, playerId)
 
-        for (permanentId in selectedPermanents) {
-            val transitionResult = services.zones.moveToZone(
-                newState, permanentId, Zone.GRAVEYARD
-            )
-            newState = transitionResult.state
-            events.addAll(transitionResult.events)
-        }
+        val transitionResult = services.zones.moveToZoneBatch(newState, selectedPermanents, Zone.GRAVEYARD)
+        newState = transitionResult.state
+        events.addAll(transitionResult.events)
 
         return checkForMore(newState, events)
     }
@@ -454,11 +453,9 @@ class SacrificeAndPayContinuationResumer(
         var newState = state
         val events = mutableListOf<GameEvent>()
 
-        for (permanentId in selectedPermanents) {
-            val transitionResult = services.zones.moveToZone(newState, permanentId, Zone.HAND)
-            newState = transitionResult.state
-            events.addAll(transitionResult.events)
-        }
+        val transitionResult = services.zones.moveToZoneBatch(newState, selectedPermanents, Zone.HAND)
+        newState = transitionResult.state
+        events.addAll(transitionResult.events)
 
         return checkForMore(newState, events)
     }
@@ -668,38 +665,13 @@ class SacrificeAndPayContinuationResumer(
             return ExecutionResult.error(state, "Expected card selection response for pay or suffer exile")
         }
 
-        val playerId = continuation.playerId
-        val selectedCards = response.selectedCards
-
-        // If player didn't select enough cards, execute the suffer effect
-        if (selectedCards.size < continuation.requiredCount) {
+        val selected = response.selectedCards
+        if (selected.size < continuation.requiredCount) {
             return executePayOrSufferConsequence(state, continuation, checkForMore)
         }
 
-        // Player paid the cost - exile the selected cards
-        val sourceZone = continuation.zone ?: Zone.HAND
-        val fromZone = ZoneKey(playerId, sourceZone)
-        val exileZone = ZoneKey(playerId, Zone.EXILE)
-        var newState = state
-        val events = mutableListOf<GameEvent>()
-
-        for (cardId in selectedCards) {
-            val cardName = newState.getEntity(cardId)?.get<CardComponent>()?.name ?: "Unknown"
-            val oldObject = newState.objectRef(cardId)
-            newState = newState.removeFromZone(fromZone, cardId)
-            newState = newState.addToZone(exileZone, cardId)
-            events.add(
-                ZoneChangeEvent(
-                    entityId = cardId,
-                    entityName = cardName,
-                    fromZone = sourceZone,
-                    toZone = Zone.EXILE,
-                    ownerId = playerId, oldObject = oldObject, newObject = newState.objectRef(cardId)
-                )
-            )
-        }
-
-        return checkForMore(newState, events)
+        val moved = services.zones.moveToZoneBatch(state, selected, Zone.EXILE)
+        return checkForMore(moved.state, moved.events)
     }
 
     /**
@@ -751,12 +723,17 @@ class SacrificeAndPayContinuationResumer(
             services.zones,
             state, inner.playerId, continuation.manaCost, response, continuation.availableSources, services
         )
+        if (!floated.paid && ManaPaymentWindow.isHandPicked(response)) {
+            return ExecutionResult.error(state, "Selected sources cannot pay the cost")
+        }
         if (!floated.paid) return executePayOrSufferConsequence(floated.state, inner, checkForMore)
 
         // Settle directly rather than re-entering the yes-branch: that would notice a short
         // submission and raise the window a second time, which is a loop with a stubborn client.
-        // Coming up short here is simply a failure to pay, so the consequence runs.
-        return settleManaPayment(floated.state, inner, continuation.manaCost, floated.events, checkForMore)
+        return settleManaPayment(
+            floated.state, inner, continuation.manaCost, floated.events, checkForMore,
+            handPicked = ManaPaymentWindow.isHandPicked(response),
+        )
     }
 
     /**
@@ -801,7 +778,8 @@ class SacrificeAndPayContinuationResumer(
         continuation: PayOrSufferContinuation,
         manaCost: ManaCost,
         priorEvents: List<GameEvent>,
-        checkForMore: CheckForMore
+        checkForMore: CheckForMore,
+        handPicked: Boolean = false,
     ): ExecutionResult {
         val playerId = continuation.playerId
         val playerEntity = state.getEntity(playerId)
@@ -831,7 +809,8 @@ class SacrificeAndPayContinuationResumer(
         // either they had the mana floating, or the source window put it there. Auto-tapping the
         // shortfall would silently overrule what they picked.
         val newPool = currentPool.pay(manaCost)
-            ?: return executePayOrSufferConsequence(state, continuation, checkForMore)
+            ?: return if (handPicked) ExecutionResult.error(state, "Selected sources cannot pay the cost")
+            else executePayOrSufferConsequence(state, continuation, checkForMore)
 
         currentState = currentState.updateEntity(playerId) { container ->
             container.with(
@@ -879,7 +858,10 @@ class SacrificeAndPayContinuationResumer(
             sourceId = sourceId,
             objectReferences = continuation.objectReferences,
             controllerId = continuation.abilityControllerId ?: continuation.playerId,
+            effectControllerId = continuation.effectControllerId,
             targets = continuation.targets,
+            xValue = continuation.xValue,
+            chosenColor = continuation.chosenColor,
             pipeline = PipelineState(
                 namedTargets = continuation.namedTargets,
                 // Carried across the pause so a collection-reading suffer effect still resolves —
@@ -942,11 +924,9 @@ class SacrificeAndPayContinuationResumer(
                 val events = mutableListOf<GameEvent>()
                 events.add(PermanentsSacrificedEvent(playerId, selectedPermanents))
                 newState = ZoneTransitionService.trackPermanentSacrifice(newState, selectedPermanents, playerId)
-                for (permanentId in selectedPermanents) {
-                    val transitionResult = services.zones.moveToZone(newState, permanentId, Zone.GRAVEYARD)
-                    newState = transitionResult.state
-                    events.addAll(transitionResult.events)
-                }
+                val transitionResult = services.zones.moveToZoneBatch(newState, selectedPermanents, Zone.GRAVEYARD)
+                newState = transitionResult.state
+                events.addAll(transitionResult.events)
                 return runAnyPlayerMayPayConsequence(newState, continuation, continuation.consequence, events, checkForMore, payer = playerId)
             }
 
@@ -1118,7 +1098,8 @@ class SacrificeAndPayContinuationResumer(
                     // CR 810.9a — team's shared total; CR 119.8 — a life-loss lock forbids paying.
                     val life = CostAtomAmounts.life(state, atom, nextPlayerId, services.predicateEvaluator, continuation.sourceId)
                     if (CostAtomAmounts.canPayLife(state, nextPlayerId, life, LifePaymentPurpose.OTHER)) {
-                        val prompt = "Pay $life life to prevent ${continuation.sourceName}'s effect?"
+                        val prompt = continuation.prompt
+                            ?: "Pay $life life to prevent ${continuation.sourceName}'s effect?"
                         val question = { decisionId: String -> YesNoDecision(
                             id = decisionId,
                             playerId = nextPlayerId,
@@ -1155,6 +1136,12 @@ class SacrificeAndPayContinuationResumer(
     fun resumeUntapStepSkipChoice(state: GameState, continuation: UntapStepSkipChoiceContinuation,
         response: DecisionResponse, checkForMore: CheckForMore): ExecutionResult {
         val result = services.turnManager.beginningPhaseManager.resumeUntapStepSkipChoice(state, continuation, response)
+        return if (result.outcome is Outcome.Done) checkForMore(result.state, result.events) else result
+    }
+
+    private fun resumeUntapType(state: GameState, continuation: UntapTypeContinuation,
+        response: DecisionResponse, checkForMore: CheckForMore): ExecutionResult {
+        val result = services.turnManager.beginningPhaseManager.resumeUntapType(state, continuation, response)
         return if (result.outcome is Outcome.Done) checkForMore(result.state, result.events) else result
     }
 
@@ -1201,6 +1188,8 @@ class SacrificeAndPayContinuationResumer(
             newState = afterUntap
             events.addAll(untapEvents)
         }
+
+        newState = services.turnManager.beginningPhaseManager.returnDuringUntap(newState, continuation.untappingTeam, events)
 
         // Remove WhileSourceTapped (and the power-gated variant) floating effects whose
         // source is no longer tapped. The power-comparison half of the variant duration is

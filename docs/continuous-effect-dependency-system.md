@@ -247,27 +247,36 @@ Confiscate loses its layer-2 fight against a later "each player gains control of
 own" (The Fall of Lord Konda), and a later Confiscate beats an earlier Act of Treason. A static
 ability granted by an effect takes the later of its holder's timestamp and the grant's.
 
-### Affects-filter dependencies inside Layer 4
+"Loses all abilities" follows the same rule against an ability another effect gives its recipients: the removal
+doesn't change what the grant applies to or does, so the two are independent (613.8a) and the later one wins.
+Humility takes the flying an older Levitation gave and leaves a newer one's. Only when both have one timestamp
+("Enchanted creature loses all abilities and has '…'") does `EffectSorter` put the removal first. A removal that
+strips the *source* of a static grant is a dependency: it ends the grant whatever the timestamps. The exception is a
+grant that belongs to an effect begun before Layer 6 ("this creature is black, gets +1/+1 and has '…'"): that effect
+goes on without its ability (613.6), so the removal doesn't change its existence and timestamps order the two. A newer
+removal takes the granted ability from the creatures it affects, an older one leaves it. Abilities the
+layers don't carry are compared by their own readers, through `ProjectedState.abilityGrantLost` (given by a
+resolved effect) and `abilityGrantFromLost` (given by another permanent's static or an emblem).
 
-`EffectSorter.dependsOn` compares the two effects' **already-resolved** `affectedEntities` sets, which
-cannot see one class of Rule 613.8a dependency: an effect whose *affected set* is only populated **by**
-another effect in the same layer. Lifecraft Engine is the case that surfaced it — "Vehicle creatures you
-control are the chosen creature type" affects nothing until something animates a Vehicle, and crew's
-animation is itself a Layer 4 effect. At sort time the grant's set is empty, so no edge is found, and a
-flat single-pass Layer 4 would apply the grant before the animation and silently do nothing.
+### Dependencies inside Layer 4
 
-`StateProjector` handles it with the same two-phase move it already uses *between* layer bands, applied
-*within* Layer 3–4:
+`TypeLayerPass` applies the type-changing effects. It is the trial application of section 2, run against the
+projection built so far:
 
-1. apply the effects whose filters don't read creature status, in dependency + timestamp order;
-2. then, for each effect whose filter *is* creature-dependent (`AffectsFilterResolver
-   .isCreatureDependentFilter`), re-resolve its affected set against the now-updated projection and
-   apply it.
+* Effect A depends on effect B when applying B to a copy of the projection changes which objects A applies to
+  (its filter is re-resolved, its condition re-evaluated), or takes away the ability A comes from. "All Forests
+  are creatures" waits for Yavimaya, Cradle of Growth; "Vehicle creatures you control are the chosen type" for a
+  crew animation; Urborg, Tomb of Yawgmoth for the Blood Moon that sets its land type (CR 305.7).
+* The parts of one CR 613.6 group are tried, ordered and applied as one effect, each to the objects its own filter
+  names. A group that started in Layer 3 and names no new objects keeps its set, so it depends on nothing.
+* The next effect to apply is the earliest by timestamp whose dependencies are all inside a loop it is part of
+  (CR 613.8b). The answer is recomputed after every effect (CR 613.8c).
+* A trial runs only when A reads a kind of type (card type or subtype) that B writes, or B sets A's source to a
+  basic land type. Effects on a fixed object (an Aura, a resolved animation) read nothing, so a board without
+  type-reading groups applies Layer 4 in plain timestamp order.
 
-Phase 2 is the dependency: such an effect applies after every Layer 4 type change regardless of
-timestamp, which is what CR 613.8a requires. A CR 613.6 locked group keeps its frozen set through the
-re-resolve (`lockAffected` short-circuits), and the extra work is one filter re-resolution for the small
-subset of Layer 4 effects that read creature status.
+`EffectSorter` only sorts Layers 3 and 4 by timestamp. After Layer 4, the filters of Layers 5-7 that read types
+(`AffectsFilterResolver.isTypeDependentFilter`) are re-resolved, so "Forests have haste" sees the new Forests.
 
 ### Keyword-filter dependencies inside Layer 6
 
@@ -277,7 +286,8 @@ resolved before Jump applied. `EffectSorter.dependsOn` therefore makes such an e
 `HasKeyword`/`NotKeyword` predicates, read through `And`/`Or`/`Not` by `keywordsReadBy`) depend on every
 same-layer `GrantKeyword`/`RemoveKeyword` of one of those keywords, and on `RemoveAllAbilities`,
 `GrantLandwalkFromChosen` and `GrantKeywordsOfCards`; `StateProjector` re-resolves the keyword-reading set
-where it applies (a CR 613.6 locked group keeps its frozen set).
+where it applies. A set that a CR 613.6 group already used before Layer 6 is frozen, so what it reads makes the group
+depend on nothing (`EffectStarts.choseObjectsBeforeAbility`); a set first named in Layer 6 still waits.
 
 A static whose **condition** reads a keyword depends the same way: Manor Gargoyle's "has indestructible as long
 as it has defender" must apply after its own activation's newer "loses defender until end of turn", or the older
@@ -291,6 +301,16 @@ continuous effects (CR 613.11), so `StateProjector` defers `SetCantAttack` and `
 re-resolves their keyword-reading sets there: Moat's "creatures without flying can't attack" sees the flying
 a newer Jump granted. Layer 7 re-resolves keyword-reading filters too, so "creatures with flying get +1/+1"
 sees the flying Layer 6 settled.
+
+### Filters that read colors
+
+Layer 5 is over before anything in Layer 6 applies, so a set that **reads colors**
+(`AffectsFilterResolver.isColorDependentFilter`: "blue creatures", "monocolored creatures") needs no ordering,
+only a re-resolve at the same three points: where a Layer 5-6 effect applies, in Layer 7, and with the
+deferred rules effects. Deepchannel Mentor's "blue creatures you control can't be blocked" follows a creature
+Cerulean Wisps turned blue. A CR 613.6 group that starts by changing the color it reads keeps the set it found.
+Inside Layer 5 itself, effects still apply in timestamp order: no printed card reads a color to decide which
+objects' colors it changes, so there is no dependency search there.
 
 ## 6. Cross-Layer Grouping (Rule 613.6)
 
@@ -316,13 +336,20 @@ spanning multiple layers. `StaticAbilityHandler.toGroupedEffectData` stamps ever
 `ContinuousEffectData.groupId` (unique per source permanent; single-layer abilities keep `groupId = null`). The
 `StateProjector` then enforces 613.6 for each group, keyed by `(sourceId, groupId)`:
 
-* **Same set of objects** — `lockAffected` records the affected-object set the *first* time a group is resolved. Because
-  the projector processes effects in ascending layer order, that's the group's earliest applicable layer. Every later
-  layer reuses the frozen set instead of re-resolving its filter (which could otherwise drift — a "noncreature artifact"
-  filter matches nothing once Layer 4 has made the artifacts creatures).
+* **Same set of objects** — `AffectedSets.lock` records the affected-object set the *first* time a part of the group is
+  resolved, keyed by the group and the part's filter. Because the projector processes effects in ascending layer order,
+  that's the earliest layer that names those objects. Every later part with the same filter
+  reuses the frozen set instead of re-resolving its filter (which could otherwise drift — a "noncreature artifact"
+  filter matches nothing once Layer 4 has made the artifacts creatures). A part with another filter keeps a set of its
+  own: Angelic Field Marshal's "this creature gets +2/+2 and creatures you control have vigilance" is one effect that
+  gives the vigilance to all of them and the +2/+2 only to itself.
 * **Survives ability removal** — the Layer-7 "source lost all abilities" suppression (which correctly kills a standalone
   lord anthem removed by Humility) is *skipped* for a group whose earliest layer is before Layer 6 (ABILITY). Such a
-  group "started to apply" before the removal, so per 613.6 its later-layer parts keep applying.
+  group "started to apply" before the removal, so per 613.6 its later-layer parts keep applying. Its Layer-6 part
+  applies in timestamp order against that removal: `EffectSorter` asks the same `EffectStarts` as `StateProjector`.
+  When that part grants a static ability with an effect of its own (Dan Lewis's "Equipped creature gets +1/+0"), the
+  holders' effect outlasts the granter's loss too (`ContinuousEffect.grantStartedBeforeAbility`); only the holder's own
+  loss, if newer than the grant, ends it.
 
 That suppression only ever applies to effects generated by a **static ability** (`ContinuousEffect.fromStaticAbility`,
 true for everything collected from a `ContinuousEffectSourceComponent`). A static ability generates its effect only for

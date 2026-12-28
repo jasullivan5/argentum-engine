@@ -57,6 +57,15 @@ class CardAsksTest : FunSpec({
         answers("New Perspectives", "Grizzly Bears") shouldBe false
     }
 
+    test("a free-echo static asks for the deck's echo permanents") {
+        // Thick-Skinned Goblin: "you may pay {0} rather than pay the echo cost for permanents you
+        // control" — echo cards feed it, whatever their echo costs; a card with no echo doesn't.
+        read("Thick-Skinned Goblin").asks shouldHaveSize 1
+        answers("Thick-Skinned Goblin", "Mogg War Marshal") shouldBe true
+        answers("Thick-Skinned Goblin", "Deepcavern Imp") shouldBe true
+        answers("Thick-Skinned Goblin", "Grizzly Bears") shouldBe false
+    }
+
     test("a discount scoped to one alternative cost asks for the cards that have that cost") {
         // Warbringer: "Dash costs you pay cost {2} less" cheapens only dash cards, so the deck's
         // dash cards feed it and a card without dash doesn't — not every spell, as an unscoped
@@ -151,6 +160,14 @@ class CardAsksTest : FunSpec({
                 answers(asker, "Bonesplitter") shouldBe false
                 answers(asker, "Grizzly Bears") shouldBe false
             }
+        }
+    }
+
+    test("an Aura buffing a host of one colour asks for the deck's creatures of that colour") {
+        // Clout of the Dominus: "as long as enchanted creature is blue … as long as it is red …".
+        withClue("asks ${read("Clout of the Dominus").asks}") {
+            answers("Clout of the Dominus", "Merrow Wavebreakers") shouldBe true
+            answers("Clout of the Dominus", "Grizzly Bears") shouldBe false
         }
     }
 })

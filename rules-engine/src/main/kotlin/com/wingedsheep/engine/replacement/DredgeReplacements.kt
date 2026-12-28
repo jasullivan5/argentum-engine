@@ -7,6 +7,7 @@ import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
 import com.wingedsheep.engine.state.components.identity.DredgeComponent
 import com.wingedsheep.engine.state.components.identity.GrantsDredgeToGraveyardCardsComponent
+import com.wingedsheep.engine.state.components.identity.TextChanges
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.EventPattern
@@ -40,8 +41,10 @@ internal object DredgeReplacements {
         // granter that has lost all its abilities grants nothing.
         val projected = state.projectedState
         val grants = state.controlledBattlefield(player)
-            .filterNot { projected.hasLostAllAbilities(it) }
-            .mapNotNull { state.getEntity(it)?.get<GrantsDredgeToGraveyardCardsComponent>() }
+            .filterNot { projected.hasNoPrintedAbilities(it) }
+            .mapNotNull { granter ->
+                state.getEntity(granter)?.get<GrantsDredgeToGraveyardCardsComponent>()?.let { granter to it }
+            }
         val predicateContext = PredicateContext(controllerId = player)
 
         val result = mutableListOf<GatheredReplacement>()
@@ -53,12 +56,16 @@ internal object DredgeReplacements {
                 if (librarySize < amount) return
                 result.add(dredgeOption(id, card.get<CardComponent>()?.name, abilityIndex, amount, replacement, player))
             }
-            card.get<DredgeComponent>()?.let { dredge ->
+            // Yixlid Jailer: the printed dredge is gone, as is a grant the removal postdates (CR 613.7).
+            card.get<DredgeComponent>()?.takeUnless { projected.hasLostAbilitiesInGraveyard(id) }?.let { dredge ->
                 dredge.amounts.forEachIndexed { i, amount -> offer(amount, dredge.replacements[i]) }
             }
-            for (grant in grants) {
+            for ((granterId, grant) in grants) {
+                if (projected.graveyardGrantFromLost(id, granterId)) continue
+                val text = TextChanges.of(state, granterId)
                 grant.grants.forEachIndexed { i, ability ->
-                    if (predicateEvaluator.matches(state, projected, id, ability.filter, predicateContext)) {
+                    val filter = text?.let(ability.filter::applyTextReplacement) ?: ability.filter
+                    if (predicateEvaluator.matches(state, projected, id, filter, predicateContext)) {
                         offer(ability.amount, grant.replacements[i])
                     }
                 }

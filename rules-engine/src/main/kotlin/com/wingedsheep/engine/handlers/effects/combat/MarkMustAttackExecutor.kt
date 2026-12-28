@@ -39,27 +39,27 @@ class MarkMustAttackExecutor : EffectExecutor<MarkMustAttackEffect> {
         effect: MarkMustAttackEffect,
         context: EffectContext
     ): EffectResult {
-        val targetId = context.resolveTarget(effect.target)
+        val targetId = context.resolveTarget(effect.target, state)
             ?: return EffectResult.success(state)
 
         if (targetId !in state.getBattlefield()) {
             return EffectResult.success(state)
         }
 
+        val defender = effect.defender
+        if (defender != null && (effect.window == MustAttackWindow.ThisCombat || effect.window == MustAttackWindow.ThisTurn)) {
+            val named = resolveDefender(state, defender, context) ?: return EffectResult.success(state)
+            return EffectResult.success(state.updateEntity(targetId) { container ->
+                val existing = container.get<MustAttackDefendersThisTurnComponent>() ?: MustAttackDefendersThisTurnComponent()
+                container.with(
+                    if (effect.window == MustAttackWindow.ThisCombat) existing.copy(thisCombat = existing.thisCombat + named)
+                    else existing.copy(defenders = existing.defenders + named)
+                )
+            })
+        }
+
         val newState = when (effect.window) {
-            MustAttackWindow.ThisTurn -> {
-                val defender = effect.defender
-                if (defender == null) {
-                    state.updateEntity(targetId) { it.with(MustAttackThisTurnComponent) }
-                } else {
-                    val named = resolveDefender(state, defender, context)
-                        ?: return EffectResult.success(state)
-                    state.updateEntity(targetId) { container ->
-                        val existing = container.get<MustAttackDefendersThisTurnComponent>()?.defenders ?: NamedAttackDefenders()
-                        container.with(MustAttackDefendersThisTurnComponent(existing + named))
-                    }
-                }
-            }
+            MustAttackWindow.ThisTurn -> state.updateEntity(targetId) { it.with(MustAttackThisTurnComponent) }
             // "Attacks this combat if able": a floating requirement that the end of this combat
             // phase sweeps away, so an extra combat later in the turn doesn't inherit it.
             MustAttackWindow.ThisCombat -> state.addFloatingEffect(
@@ -69,6 +69,17 @@ class MarkMustAttackExecutor : EffectExecutor<MarkMustAttackEffect> {
                 duration = Duration.EndOfCombat,
                 context = context
             )
+            MustAttackWindow.ThroughYourNextTurn -> {
+                val player = effect.defender?.let { context.resolvePlayerTarget(it, state) }
+                    ?: return EffectResult.success(state)
+                state.addFloatingEffect(
+                    layer = Layer.ABILITY,
+                    modification = SerializableModification.SetMustAttack(MustAttackDefender.Source, namedPlayer = player),
+                    affectedEntities = setOf(targetId),
+                    duration = Duration.EndOfYourNextTurn,
+                    context = context
+                )
+            }
             MustAttackWindow.ControllersNextTurn -> {
                 val named = effect.defender?.let {
                     resolveDefender(state, it, context) ?: return EffectResult.success(state)

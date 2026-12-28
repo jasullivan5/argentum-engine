@@ -1,6 +1,10 @@
 package com.wingedsheep.engine.handlers.effects
 
-import com.wingedsheep.engine.state.components.battlefield.GrantsDamageToYouAsThoughInfectComponent
+import com.wingedsheep.engine.core.GameLimits
+import com.wingedsheep.engine.state.components.battlefield.GrantsDamageAsThoughSourceHadComponent
+import com.wingedsheep.engine.state.components.battlefield.entitiesChoice
+import com.wingedsheep.sdk.scripting.ChoiceSlot
+import com.wingedsheep.sdk.scripting.AsThoughDamageRecipients
 import com.wingedsheep.engine.mechanics.ControllerGrants
 import com.wingedsheep.engine.mechanics.targeting.TypeQualityProtection
 import com.wingedsheep.engine.mechanics.FaceUpInstead
@@ -16,17 +20,18 @@ import com.wingedsheep.engine.core.DamagePreventedEvent
 import com.wingedsheep.engine.core.EffectResult
 import com.wingedsheep.engine.core.LifeChangedEvent
 import com.wingedsheep.engine.core.LifeChangeReason
-import com.wingedsheep.engine.core.PermanentsSacrificedEvent
 import com.wingedsheep.engine.core.ZoneChangeEvent
 import com.wingedsheep.engine.core.GameEvent as EngineGameEvent
 import com.wingedsheep.engine.handlers.EffectContext
 import com.wingedsheep.sdk.scripting.Duration
+import com.wingedsheep.engine.handlers.ObjectReferenceEnvironment
 import com.wingedsheep.engine.handlers.PredicateContext
-import com.wingedsheep.engine.handlers.effects.library.KeywordActionAmountModifier
 import com.wingedsheep.engine.handlers.PredicateEvaluator
+import com.wingedsheep.engine.state.isFaceDownInExile
 import com.wingedsheep.engine.state.nameVisibleToAll
 import com.wingedsheep.engine.replacement.PendingReplacementRider
 import com.wingedsheep.engine.state.GameState
+import com.wingedsheep.engine.state.ObjectRef
 import com.wingedsheep.engine.state.innermostResolvingFrame
 import com.wingedsheep.engine.core.FinishResolvingAbilityContinuation
 import com.wingedsheep.engine.core.FinishResolvingSpellContinuation
@@ -53,7 +58,6 @@ import com.wingedsheep.engine.state.components.battlefield.DamageDealtThisTurnCo
 import com.wingedsheep.engine.state.components.battlefield.WasDealtDamageThisTurnComponent
 import com.wingedsheep.engine.state.components.battlefield.ReplacementEffectSourceComponent
 import com.wingedsheep.engine.state.components.stack.SpellGrantedKeywordsComponent
-import com.wingedsheep.engine.handlers.effects.damage.OptionalDamageRedirect
 import com.wingedsheep.engine.state.components.stack.SpellOnStackComponent
 import com.wingedsheep.engine.state.components.stack.ChosenTarget
 import com.wingedsheep.engine.state.components.stack.TargetsComponent
@@ -79,7 +83,6 @@ import com.wingedsheep.sdk.core.CounterType
 import com.wingedsheep.sdk.core.Keyword
 import com.wingedsheep.sdk.core.Zone
 import com.wingedsheep.sdk.model.EntityId
-import com.wingedsheep.sdk.scripting.CapDamage
 import com.wingedsheep.sdk.scripting.DamageCantBePrevented
 import com.wingedsheep.sdk.scripting.DoubleDamage
 import com.wingedsheep.sdk.scripting.EventPattern
@@ -95,9 +98,6 @@ import com.wingedsheep.sdk.scripting.PreventDamage
 import com.wingedsheep.sdk.scripting.PreventLifeGain
 import com.wingedsheep.sdk.scripting.RedirectDamage
 import com.wingedsheep.sdk.scripting.effects.RedirectScope
-import com.wingedsheep.sdk.scripting.DamageCounterRecipient
-import com.wingedsheep.sdk.scripting.ReplaceDamageWithCounters
-import com.wingedsheep.sdk.scripting.ReplaceDamageWithMill
 import com.wingedsheep.sdk.scripting.ReplacementEffect
 import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.events.DamageType
@@ -146,26 +146,6 @@ data class ActiveDamageDoubler(
             else -> "multiplied by $multiplier"
         }
 }
-
-/**
- * What [DamageUtils.applyDamagePreventionShields] did to one damage instance.
- *
- * @property lifeGains life owed to each life-gaining shield's controller for the damage those
- *   shields prevented ("you gain life equal to the damage prevented this way", Candles' Glow). The
- *   caller grants it, so a combat damage step can credit a whole simultaneous event as one gain.
- */
-data class PreventionShieldResult(
-    val state: GameState,
-    val remainingDamage: Int,
-    val lifeGains: Map<EntityId, Int> = emptyMap(),
-)
-
-/** Partial prevention whose counter removal must be emitted even for unpreventable damage. */
-data class CounterPreventionResult(
-    val state: GameState,
-    val remainingDamage: Int,
-    val events: List<EngineGameEvent>,
-)
 
 /**
  * Utility functions for dealing damage, applying damage prevention/amplification/redirection,
@@ -233,12 +213,15 @@ object DamageUtils {
          * "Excess damage is dealt to that creature's controller instead.").
          */
         excessToController: Boolean = false,
-        damageSourceRef: com.wingedsheep.engine.state.ObjectRef? = sourceId?.let(state::objectRef)
+        damageSourceRef: com.wingedsheep.engine.state.ObjectRef? = sourceId?.let(state::objectRef),
+        /** The controller of the spell or ability dealing the damage; null when none does. */
+        causeControllerId: EntityId? = null
     ): EffectResult {
         return com.wingedsheep.engine.handlers.effects.damage.DamageReplacementChain.deal(
             zones, state,
             listOf(com.wingedsheep.engine.handlers.effects.damage.DamageReplacementChain.Instance(
                 sourceId, targetId, amount, isCombatDamage, cantBePrevented, damageSourceRef)),
+            causeControllerId,
             excessToController = excessToController
         )
     }
@@ -287,7 +270,7 @@ object DamageUtils {
                 newState, targetId, effectiveAmount, sourceId, isCombatDamage, causedLifeLoss = false, sourceSnapshot = sourceSnapshot
             )
             newState = givePoisonCounters(
-                newState, targetId, effectiveAmount, damageSourceController(newState, projected, sourceId, sourceSnapshot),
+                newState, targetId, effectiveAmount, damageResultPlayer(newState, projected, sourceId, sourceSnapshot),
                 events, zones.predicateEvaluator
             )
         } else if (lifeComponent != null) {
@@ -301,7 +284,7 @@ object DamageUtils {
             var lifeLossAmount = applyStaticLifeLossModification(newState, targetId, effectiveAmount, predicateEvaluator = zones.predicateEvaluator)
             lifeLossAmount = applyLifeLossFloors(newState, targetId, currentLife, lifeLossAmount, predicateEvaluator = zones.predicateEvaluator)
             val firstLoss = isFirstLifeLossThisTurn(newState, targetId)
-            val (written, newLife) = writeLifeReduction(newState, targetId, currentLife, currentLife - lifeLossAmount, zones.predicateEvaluator)
+            val (written, newLife) = writeLifeReduction(newState, targetId, currentLife, GameLimits.subClamped(currentLife, lifeLossAmount), zones.predicateEvaluator)
             // A loss a floor or replacement cancelled isn't a loss: it mustn't spend "first time this turn".
             newState = trackDamageReceivedByPlayer(
                 written, targetId, effectiveAmount, sourceId, isCombatDamage, causedLifeLoss = newLife < currentLife, sourceSnapshot = sourceSnapshot
@@ -357,8 +340,12 @@ object DamageUtils {
             // It's a creature - mark damage (or place -1/-1 counters if source has wither)
             val hasWither = sourceId != null && (
                 sourceHasKeyword(state, projected, sourceId, Keyword.WITHER, sourceSnapshot) ||
-                (sourceSnapshot == null && state.getEntity(sourceId)?.get<SpellGrantedKeywordsComponent>()?.keywords?.contains(Keyword.WITHER.name) == true) ||
-                hasInfect
+                // A spell isn't projected, so its wither — printed (Puncture Blast), stamped on
+                // the spell, or granted to its type — is read off the spell-grant channels.
+                (sourceSnapshot == null && sourceHasGrantedDamageKeyword(zones.cardRegistry, state, sourceId, Keyword.WITHER)) ||
+                hasInfect ||
+                // Everlasting Torment: all damage is dealt as though its source had wither.
+                dealtDamageAsThoughWither(newState, targetId, zones.predicateEvaluator)
             )
             if (hasWither) {
                 // Wither (CR 702.80) and infect (CR 702.90c): damage to creatures is dealt in the
@@ -373,7 +360,9 @@ object DamageUtils {
                 // CR 702.80a / 122.6a: the -1/-1 counters are put on the creature by the wither
                 // source's controller, so "whenever you put counters" triggers see them as yours —
                 // and, being a counter placement, they go through the placement replacements.
-                val witherPlacer = newState.projectedState.getController(sourceId)
+                // A spell or a card off the battlefield has no projected controller; read it the way
+                // infect's poison does.
+                val witherPlacer = damageResultPlayer(newState, projected, sourceId, sourceSnapshot)
                 val witherCounters = ReplacementEffectUtils.applyCounterPlacementModifiers(
                     newState, targetId, CounterType.MINUS_ONE_MINUS_ONE, effectiveAmount,
                     placerId = witherPlacer, predicateEvaluator = zones.predicateEvaluator, byEffect = true
@@ -399,10 +388,7 @@ object DamageUtils {
                 if (sourceHasDeathtouch(zones.cardRegistry, newState, projected, sourceId, sourceSnapshot)) {
                     newState = newState.updateEntity(targetId) { container ->
                         val existing = container.get<DamageComponent>()
-                        container.with(DamageComponent(
-                            amount = existing?.amount ?: 0,
-                            deathtouchDamageReceived = true
-                        ))
+                        container.with((existing ?: DamageComponent(0)).copy(deathtouchDamageReceived = true))
                     }
                 }
             } else {
@@ -421,10 +407,9 @@ object DamageUtils {
                 // Excess redirection was already split before the shared replacement chain.
                 val markedOnCreature = effectiveAmount
                 newState = newState.updateEntity(targetId) { container ->
-                    container.with(DamageComponent(
-                        amount = currentDamage + markedOnCreature,
-                        deathtouchDamageReceived = hasDeathtouch || (existingDamage?.deathtouchDamageReceived == true)
-                    ))
+                    val source = sourceSnapshot?.objectRef ?: damageSourceRef
+                    container.with(existingDamage?.mark(source, markedOnCreature, hasDeathtouch)
+                        ?: DamageComponent(markedOnCreature, hasDeathtouch, source))
                 }
             }
             // Each final recipient's damage is tallied separately.
@@ -454,7 +439,7 @@ object DamageUtils {
         // above this is not battlefield-only: a resolving burn spell is a source that dealt damage
         // just as much as a creature is (Case of the Burning Masks).
         if (sourceId != null && effectiveAmount > 0) {
-            newState = trackDamageSourceForController(newState, sourceId, sourceSnapshot)
+            newState = trackDamageSourceForController(newState, sourceId, sourceSnapshot, effectiveAmount)
         }
 
         val sourceName = if (sourceSnapshot != null) sourceSnapshot.name.takeUnless { sourceSnapshot.wasFaceDown }
@@ -497,6 +482,7 @@ object DamageUtils {
                 sourceName = sourceName,
                 targetName = targetName,
                 targetIsPlayer = targetIsPlayer,
+                sourcesFirstToPlayersThisTurn = targetIsPlayer && isFirstDamageToPlayersThisTurn(state, sourceId),
                 targetWasFaceDown = targetIsFaceDown,
                 targetLastKnown = targetLastKnown,
                 excessAmount = creatureExcessDamage,
@@ -541,24 +527,29 @@ object DamageUtils {
             }
         }
 
-        // Lifelink: if the source has lifelink, its controller gains life equal to the damage dealt
-        // (CR 120.3f / 702.15b). The lifelink damage causes a life-gain event, so ModifyLifeGain
-        // (Alhammarret's Archive, Leyline of Hope) replaces the actual amount gained.
-        if (sourceId != null) {
-            val projected = newState.projectedState
-            if (sourceHasKeyword(newState, projected, sourceId, Keyword.LIFELINK, sourceSnapshot) ||
-                (sourceSnapshot == null && sourceHasGrantedDamageKeyword(zones.cardRegistry, newState, sourceId, Keyword.LIFELINK))
-            ) {
-                val controllerId = damageSourceController(newState, projected, sourceId, sourceSnapshot)
-                if (controllerId != null) {
-                    val (gainedState, gainEvent) = gainLife(newState, controllerId, effectiveAmount, predicateEvaluator = zones.predicateEvaluator)
-                    newState = gainedState
-                    if (gainEvent != null) events.add(gainEvent)
-                }
-            }
-        }
-
         return EffectResult.success(newState, events)
+    }
+
+    /**
+     * The life each lifelink source's controller gains from one damage event (CR 120.3f / 702.15b),
+     * as controller to amount. One source makes one life-gain event however many recipients it
+     * damages; several sources make separate ones (CR 702.15e).
+     */
+    internal fun lifelinkGains(
+        cardRegistry: CardRegistry,
+        state: GameState,
+        instances: List<com.wingedsheep.engine.handlers.effects.damage.DamageReplacementChain.Instance>,
+    ): List<Pair<EntityId, Int>> {
+        val projected = state.projectedState
+        return instances.filter { it.sourceId != null && it.amount > 0 }
+            .groupBy { it.sourceId!! to it.sourceSnapshot }
+            .mapNotNull { (source, dealt) ->
+                val (sourceId, snapshot) = source
+                val hasLifelink = sourceHasKeyword(state, projected, sourceId, Keyword.LIFELINK, snapshot) ||
+                    (snapshot == null && sourceHasGrantedDamageKeyword(cardRegistry, state, sourceId, Keyword.LIFELINK))
+                if (!hasLifelink) return@mapNotNull null
+                damageResultPlayer(state, projected, sourceId, snapshot)?.let { it to dealt.sumOf { damage -> damage.amount } }
+            }
     }
 
     /**
@@ -628,6 +619,15 @@ object DamageUtils {
                 val sources = container.get<com.wingedsheep.engine.state.components.player.DamageReceivedSourcesThisTurnComponent>()
                     ?: com.wingedsheep.engine.state.components.player.DamageReceivedSourcesThisTurnComponent()
                 updated = updated.with(sources.adding(damageSource, isCombatDamage))
+                if (isCombatDamage && damageSource.sourceWasCreature && damageSource.sourceName != null) {
+                    val names = container.get<com.wingedsheep.engine.state.components.player.CombatDamageCreatureNamesComponent>()
+                        ?.names.orEmpty()
+                    if (damageSource.sourceName !in names) {
+                        updated = updated.with(com.wingedsheep.engine.state.components.player.CombatDamageCreatureNamesComponent(
+                            names + damageSource.sourceName
+                        ))
+                    }
+                }
             }
             if (sourceIsArtifact) {
                 val existingArtifact = container.get<com.wingedsheep.engine.state.components.player.DamageReceivedFromArtifactsThisTurnComponent>()
@@ -655,7 +655,7 @@ object DamageUtils {
                 ?: com.wingedsheep.engine.state.components.player.LifeGainedAmountThisTurnComponent()
             container
                 .with(com.wingedsheep.engine.state.components.player.LifeGainedThisTurnComponent)
-                .with(com.wingedsheep.engine.state.components.player.LifeGainedAmountThisTurnComponent(existing.amount + amount))
+                .with(com.wingedsheep.engine.state.components.player.LifeGainedAmountThisTurnComponent(GameLimits.addClamped(existing.amount, amount)))
         }
     }
 
@@ -690,7 +690,7 @@ object DamageUtils {
                 .with(com.wingedsheep.engine.state.components.player.LifeLostThisTurnComponent)
                 .with(
                     com.wingedsheep.engine.state.components.player.LifeLostAmountThisTurnComponent(
-                        existing.amount + amount.coerceAtLeast(0)
+                        GameLimits.addClamped(existing.amount, amount.coerceAtLeast(0))
                     )
                 )
         }
@@ -739,19 +739,22 @@ object DamageUtils {
         } else {
             amount
         }
-        if (applyLifeLossModification && amount > 0 &&
-            lifeLossBecomesGain(state, playerId, reason, predicateEvaluator)) {
+        val converter = if (applyLifeLossModification && amount > 0)
+            lifeLossConverter(state, playerId, reason, predicateEvaluator) else null
+        if (converter != null) {
             // GainLifeInsteadOfLosingLife (Strong, the Brutish Thespian): the affected player orders
             // it against ModifyLifeLoss (CR 616.1) — the increases first, then the conversion, which
             // leaves every reduction with no loss to modify.
             var gain = amount
-            forEachLifeLossReplacement<ModifyLifeLoss>(state, playerId, predicateEvaluator, { it.restrictions }) {
-                if (it.multiplier >= 1 && it.modifier >= 0) gain = gain * it.multiplier + it.modifier
+            forEachLifeLossReplacement<ModifyLifeLoss>(state, playerId, predicateEvaluator, { it.restrictions }) { effect, _ ->
+                if (effect.multiplier >= 1 && effect.modifier >= 0) gain = GameLimits.scaleClamped(gain, effect.multiplier, effect.modifier)
             }
-            return gainLife(state, playerId, gain, predicateEvaluator = predicateEvaluator)
+            // The gain is the converting ability's doing.
+            return gainLife(state, playerId, gain, converter, predicateEvaluator = predicateEvaluator)
         }
-        val (written, newLife) = writeLifeReduction(state, playerId, currentLife, currentLife - lossAmount, predicateEvaluator)
-        if (newLife == currentLife && lossAmount > 0) return written to null
+        val (written, newLife) = writeLifeReduction(state, playerId, currentLife, GameLimits.subClamped(currentLife, lossAmount), predicateEvaluator)
+        // A loss of zero cannot consume the first loss of the turn, or enable spectacle.
+        if (newLife == currentLife) return written to null
         val firstLoss = isFirstLifeLossThisTurn(written, playerId)
         val newState = markLifeLostThisTurn(written, playerId, currentLife - newLife)
         return newState to LifeChangedEvent(playerId, currentLife, newLife, reason, firstLoss)
@@ -803,20 +806,62 @@ object DamageUtils {
         sourceSnapshot: EntitySnapshot? = null
     ): Boolean {
         if (sourceSnapshot != null) return keyword.name in sourceSnapshot.keywords
-        if (projected.hasKeyword(sourceId, keyword)) return true
-        val lastKnown = state.getEntity(sourceId)?.get<LastKnownPermanentComponent>() ?: return false
-        return keyword.name in lastKnown.snapshot.keywords && sourceId !in state.getBattlefield()
+        if (projected.getProjectedValues(sourceId) != null) return projected.hasKeyword(sourceId, keyword)
+        val lastKnown = state.getEntity(sourceId)?.get<LastKnownPermanentComponent>()
+        if (lastKnown != null) return keyword.name in lastKnown.snapshot.keywords
+        if (state.logicalZone(sourceId)?.zoneType != Zone.EXILE) return false
+        return keyword.name in projected.offBattlefieldGrantedKeywords(state, sourceId) ||
+            exiledSourceCard(state, sourceId)?.baseKeywords?.contains(keyword) == true
     }
+
+    /** A card exiled face down has no characteristics (CR 406.3a). */
+    internal fun exiledSourceCard(state: GameState, sourceId: EntityId): CardComponent? {
+        if (state.logicalZone(sourceId)?.zoneType != Zone.EXILE || isFaceDownInExile(state, sourceId)) return null
+        return state.getEntity(sourceId)?.get<CardComponent>()
+    }
+
+    /** Who [shield] sends the damage to: its fixed recipient, or the source's controller as the damage is dealt. */
+    internal fun redirectRecipient(
+        state: GameState,
+        shield: SerializableModification.RedirectNextDamage,
+        sourceSnapshot: EntitySnapshot? = null,
+        sourceId: EntityId? = null
+    ): EntityId {
+        if (!shield.redirectToSourceController) return shield.redirectToId
+        val source = shield.chosenSource?.reference?.entityId ?: sourceId ?: return shield.redirectToId
+        return damageSourceController(state, state.projectedState, source, sourceSnapshot) ?: shield.redirectToId
+    }
+
+    /** Whether the damage passes between the two players chosen for [host], in either direction. */
+    internal fun betweenChosenPlayers(
+        state: GameState, host: EntityId, sourceId: EntityId?, targetId: EntityId,
+        snapshot: EntitySnapshot? = null
+    ): Boolean {
+        val pair = state.getEntity(host)?.entitiesChoice(ChoiceSlot.PLAYER)?.entityIds ?: return false
+        val from = damageSourceController(state, state.projectedState, sourceId ?: return false, snapshot)
+        val to = if (targetId in state.turnOrder) targetId else state.projectedState.getController(targetId)
+        return from != to && from in pair && to in pair
+    }
+
+    /** A card with no controller uses its owner to gain life or put counters on the recipient (CR 108.4a). */
+    private fun damageResultPlayer(
+        state: GameState, projected: ProjectedState, sourceId: EntityId, snapshot: EntitySnapshot?
+    ): EntityId? = damageSourceController(state, projected, sourceId, snapshot)
+        ?: snapshot?.ownerId ?: state.getEntity(sourceId)?.get<CardComponent>()?.ownerId
 
     /** The damage object's controller, using its frozen characteristics after departure. */
     internal fun damageSourceController(
         state: GameState, projected: ProjectedState, sourceId: EntityId,
         sourceSnapshot: EntitySnapshot? = null
-    ): EntityId? = if (sourceSnapshot != null) sourceSnapshot.controllerId else
-        projected.getController(sourceId)
+    ): EntityId? {
+        if (sourceSnapshot != null) return sourceSnapshot.controllerId
+        // A live exiled card has no controller. damageResultPlayer still uses its owner for life and counters.
+        if (state.logicalZone(sourceId)?.zoneType == Zone.EXILE) return null
+        return projected.getController(sourceId)
             ?: state.getEntity(sourceId)?.get<SpellOnStackComponent>()?.casterId
             ?: state.getEntity(sourceId)?.get<ControllerComponent>()?.playerId
             ?: state.getEntity(sourceId)?.get<LastKnownPermanentComponent>()?.snapshot?.controllerId
+    }
 
     fun sourceHasInfect(
         state: GameState, projected: ProjectedState, sourceId: EntityId,
@@ -827,14 +872,38 @@ object DamageUtils {
 
     /**
      * Whether damage dealt to [playerId] right now is dealt as though its source had infect,
-     * whatever the source — [playerId] controls a permanent granting
-     * [com.wingedsheep.sdk.scripting.DamageToYouAsThoughInfect] whose gate holds (Phyrexian
-     * Unlife). Only the damage-to-player result reads this; damage to permanents doesn't.
+     * whatever the source (Phyrexian Unlife's gated grant). Only the damage-to-player result reads
+     * this; creatures read [dealtDamageAsThoughWither].
      */
     fun playerDealtDamageAsThoughInfect(state: GameState, playerId: EntityId, predicateEvaluator: PredicateEvaluator): Boolean =
-        ControllerGrants.anyGranting<GrantsDamageToYouAsThoughInfectComponent>(
+        dealtDamageAsThough(state, Keyword.INFECT, playerId, predicateEvaluator)
+
+    /**
+     * Whether damage dealt to the creature [recipientId] right now takes wither's form (-1/-1
+     * counters, CR 120.3d) whatever its source: a [com.wingedsheep.sdk.scripting.DamageAsThoughSourceHad]
+     * of WITHER or INFECT reaches it (Everlasting Torment).
+     */
+    fun dealtDamageAsThoughWither(state: GameState, recipientId: EntityId, predicateEvaluator: PredicateEvaluator): Boolean =
+        dealtDamageAsThoughAny(state, WITHER_FORM_KEYWORDS, recipientId, predicateEvaluator)
+
+    private val WITHER_FORM_KEYWORDS = setOf(Keyword.WITHER, Keyword.INFECT)
+
+    /**
+     * Whether a permanent on the battlefield currently makes damage dealt to [recipientId] be dealt
+     * as though its source had [keyword] ([com.wingedsheep.sdk.scripting.DamageAsThoughSourceHad]):
+     * an ALL grant reaches every recipient, a YOU grant only its controller (the player).
+     */
+    fun dealtDamageAsThough(state: GameState, keyword: Keyword, recipientId: EntityId, predicateEvaluator: PredicateEvaluator): Boolean =
+        dealtDamageAsThoughAny(state, setOf(keyword), recipientId, predicateEvaluator)
+
+    /** [dealtDamageAsThough] for any of [keywords], in one battlefield scan. */
+    private fun dealtDamageAsThoughAny(state: GameState, keywords: Set<Keyword>, recipientId: EntityId, predicateEvaluator: PredicateEvaluator): Boolean =
+        ControllerGrants.anyGrantingWhere<GrantsDamageAsThoughSourceHadComponent>(
             state, predicateEvaluator = predicateEvaluator
-        ) { it == playerId }
+        ) { marker, controllerId ->
+            marker.keyword in keywords &&
+                (marker.recipients == AsThoughDamageRecipients.ALL || controllerId == recipientId)
+        }
 
     /**
      * [placerId] gives [playerId] [amount] poison counters as the result of damage — infect
@@ -902,6 +971,10 @@ object DamageUtils {
      *   false for the few sites that gain a fixed, already-determined amount the replacement
      *   pipeline must not touch (the prevent-from-source shield's color-matched gain).
      *
+     * [causeControllerId] is the controller of the spell or ability causing the gain — an effect's
+     * [com.wingedsheep.engine.handlers.EffectContext.causeControllerId] — and null when none does: lifelink
+     * on combat damage, a cost. Replacements scoped to it ([com.wingedsheep.sdk.scripting.LifeChangeCause]) read it.
+     *
      * Returns the updated state paired with the emitted event, or `state to null` when the
      * gain is prevented, modified to ≤ 0, or [playerId] has no life total (no mutation
      * performed) so callers can skip the no-op cleanly.
@@ -910,28 +983,30 @@ object DamageUtils {
         state: GameState,
         playerId: EntityId,
         amount: Int,
+        causeControllerId: EntityId?,
         applyLifeGainModification: Boolean = true,
         predicateEvaluator: PredicateEvaluator
     ): Pair<GameState, LifeChangedEvent?> {
-        if (isLifeGainPrevented(state, playerId)) return state to null
-        if (com.wingedsheep.engine.handlers.effects.life.LifeGainReplacements.applies(state, playerId, amount, predicateEvaluator)) {
-            return com.wingedsheep.engine.handlers.effects.life.LifeGainReplacements.queue(state, playerId, amount) to null
+        // "Gains no life instead" is one of the replacements the player orders (CR 616.1), not a prohibition.
+        if (isLifeGainPrevented(state, playerId, prohibitionsOnly = true)) return state to null
+        if (com.wingedsheep.engine.handlers.effects.life.LifeGainReplacements.applies(state, playerId, amount, causeControllerId, predicateEvaluator)) {
+            return com.wingedsheep.engine.handlers.effects.life.LifeGainReplacements.queue(state, playerId, amount, causeControllerId) to null
         }
         val gainAmount = if (applyLifeGainModification) {
-            LifeGainModifiers.apply(state, playerId, amount, predicateEvaluator = predicateEvaluator)
+            LifeGainModifiers.apply(state, playerId, amount, causeControllerId, predicateEvaluator = predicateEvaluator)
         } else {
             amount
         }
-        return gainLifePrimitive(state, playerId, gainAmount)
+        return gainLifePrimitive(state, playerId, gainAmount, causeControllerId)
     }
 
     /** Apply a gain whose replacement chain has already completed. */
-    fun gainLifePrimitive(state: GameState, playerId: EntityId, gainAmount: Int): Pair<GameState, LifeChangedEvent?> {
+    fun gainLifePrimitive(state: GameState, playerId: EntityId, gainAmount: Int, causeControllerId: EntityId?): Pair<GameState, LifeChangedEvent?> {
         if (gainAmount <= 0 || isLifeGainPrevented(state, playerId)) return state to null
         // Presence guard stays per-player; the value is the team's shared total (CR 810.9a).
         if (state.getEntity(playerId)?.get<LifeTotalComponent>() == null) return state to null
         val currentLife = state.lifeTotal(playerId)
-        val newLife = currentLife + gainAmount
+        val newLife = GameLimits.addClamped(currentLife, gainAmount)
         // First life gain this turn for this player? Read before markLifeGainedThisTurn sets the
         // flag, so "whenever you gain life for the first time each turn" (Leech Collector) fires
         // only on the turn's first gaining event.
@@ -939,7 +1014,7 @@ object DamageUtils {
             ?.has<com.wingedsheep.engine.state.components.player.LifeGainedThisTurnComponent>() != true
         var newState = state.withLifeTotal(playerId, newLife)
         newState = markLifeGainedThisTurn(newState, playerId, gainAmount)
-        return newState to LifeChangedEvent(playerId, currentLife, newLife, LifeChangeReason.LIFE_GAIN, firstThisTurn)
+        return newState to LifeChangedEvent(playerId, currentLife, newLife, LifeChangeReason.LIFE_GAIN, firstThisTurn, causeControllerId)
     }
 
     /**
@@ -1176,6 +1251,10 @@ object DamageUtils {
         }
     }
 
+    /** Whether [sourceId] has yet to deal damage to a player this turn. Read before [trackDamageDealt] records the hit. */
+    fun isFirstDamageToPlayersThisTurn(state: GameState, sourceId: EntityId?): Boolean =
+        sourceId?.let(state::getEntity)?.get<HasDealtDamageComponent>()?.toPlayer?.lastTurn != state.turnNumber
+
     /**
      * Add [amount] to the cast record of the spell [spellId] — "the damage dealt by one of those
      * sorcery spells this turn" (Backdraft). Matched by the record's stack entity id, so a copy
@@ -1270,7 +1349,7 @@ object DamageUtils {
      * new object it is (CR 400.7). A source that isn't a permanent — a spell resolving off the
      * stack — carries no timestamp and is identified by its entity alone.
      */
-    fun trackDamageSourceForController(state: GameState, sourceId: EntityId, sourceSnapshot: EntitySnapshot? = null): GameState {
+    fun trackDamageSourceForController(state: GameState, sourceId: EntityId, sourceSnapshot: EntitySnapshot? = null, amount: Int = 0, creatureHitPlayerInCombat: Boolean = false): GameState {
         val container = state.getEntity(sourceId).takeIf { sourceSnapshot == null }
         val controllerId = damageSourceController(state, state.projectedState, sourceId, sourceSnapshot)
             ?: container?.get<ControllerComponent>()?.playerId
@@ -1285,11 +1364,18 @@ object DamageUtils {
                 ?: 0L
         )
         val existing = state.getEntity(controllerId)?.get<DamageSourcesThisTurnComponent>()
-        if (existing != null && identity in existing.sources) return state
+        if (existing != null && identity in existing.sources && existing.greatestAmount >= amount &&
+            (!creatureHitPlayerInCombat || identity in existing.creaturesThatHitPlayersInCombat)
+        ) return state
         return state.updateEntity(controllerId) { playerContainer ->
             val current = playerContainer.get<DamageSourcesThisTurnComponent>()
                 ?: DamageSourcesThisTurnComponent()
-            playerContainer.with(current.adding(identity))
+            val added = current.adding(identity, amount)
+            playerContainer.with(
+                if (creatureHitPlayerInCombat) added.copy(
+                    creaturesThatHitPlayersInCombat = added.creaturesThatHitPlayersInCombat + identity
+                ) else added
+            )
         }
     }
 
@@ -1326,14 +1412,14 @@ object DamageUtils {
             sourceWasCreature = sourceSnapshot.typeLine?.isCreature == true,
             sourceWasLegendary = sourceSnapshot.typeLine?.isLegendary == true,
             sourceCardTypes = sourceSnapshot.typeLine?.cardTypes.orEmpty(),
+            sourceColors = sourceSnapshot.colors.orEmpty(),
             sourceName = sourceSnapshot.name.takeUnless { sourceSnapshot.wasFaceDown },
             amount = amount,
             // The departed source's object as it dealt the damage, never its new one (CR 400.7).
             sourceObject = sourceSnapshot.objectRef,
         )
         val projected = state.projectedState
-        val controllerId = projected.getController(sourceId)
-            ?: state.getEntity(sourceId)?.get<ControllerComponent>()?.playerId
+        val controllerId = damageSourceController(state, projected, sourceId)
             ?: state.getEntity(sourceId)?.get<CardComponent>()?.ownerId
             ?: return null
         val subtypes = projected.getSubtypes(sourceId)
@@ -1349,13 +1435,13 @@ object DamageUtils {
                 (sourceId !in state.getBattlefield() &&
                     state.getEntity(sourceId)?.get<CardComponent>()?.typeLine?.isLegendary == true),
             // A resolving spell has no projection entry; its types are the card's own.
+            sourceColors = projected.colorsOf(sourceId),
             sourceCardTypes = projected.getTypes(sourceId)
                 .mapNotNull { type -> CardType.entries.firstOrNull { it.name == type } }
                 .toSet()
                 .ifEmpty { state.getEntity(sourceId)?.get<CardComponent>()?.typeLine?.cardTypes ?: emptySet() },
             sourceName = state.getEntity(sourceId)
-                ?.takeUnless { it.has<com.wingedsheep.engine.state.components.identity.FaceDownComponent>() }
-                ?.let { projected.getName(sourceId) ?: it.get<CardComponent>()?.name },
+                ?.let { com.wingedsheep.engine.mechanics.ObjectNames.of(it, projected.getName(sourceId)) },
             amount = amount,
             sourceObject = state.objectRef(sourceId),
         )
@@ -1372,7 +1458,7 @@ object DamageUtils {
      * themselves are the same floating effects `MarkExileOnDeathExecutor` and
      * `CantBeRegeneratedExecutor` place.
      *
-     * Reads **granted** statics only ([GameState.grantedStaticAbilities]), the point-of-use shape
+     * Reads **granted** statics only (`ProjectedState.liveStaticGrants`), the point-of-use shape
      * `CombatDamageUtils` documents. No card prints this ability — Runesword grants it for a turn.
      * The printed "if a creature dealt damage by this creature this turn would die, exile it
      * instead" (Frostwielder, Kumano) is deliberately *not* this: its rulings need the source on the
@@ -1385,9 +1471,8 @@ object DamageUtils {
         targetCreatureId: EntityId
     ): GameState {
         if (targetCreatureId !in state.getBattlefield()) return state
-        val riders = state.grantedStaticAbilities
-            .filter { it.entityId == sourceId }
-            .mapNotNull { it.ability as? com.wingedsheep.sdk.scripting.CreaturesDamagedBySourceAreDoomed }
+        val riders = state.projectedState.liveStaticGrantsOn(sourceId)
+            .filterIsInstance<com.wingedsheep.sdk.scripting.CreaturesDamagedBySourceAreDoomed>()
         if (riders.isEmpty()) return state
 
         val controllerId = state.projectedState.getController(sourceId)
@@ -1578,210 +1663,6 @@ object DamageUtils {
     }
 
     /**
-     * Is damage from [sourceId] to [targetId] prevented by a recipient-group shield
-     * ([SerializableModification.PreventAllDamageToGroup] — "prevent all damage that would be dealt
-     * to creatures you control this turn", "… to you this turn by attacking creatures")?
-     *
-     * The recipient filter is re-evaluated now against projected state, with the shield's
-     * controller as the "you" reference, so permanents that came under control later this turn are
-     * protected too. Honours the combat-only variant, the "you and …" player recipient (a player
-     * never matches a permanent filter, so it is checked separately — and a null filter is the
-     * "to you" shield that names no permanent at all), and an optional source filter ("… by
-     * creatures") evaluated against the damage source the same way.
-     */
-    fun isPreventedByRecipientGroupShield(
-        state: GameState,
-        targetId: EntityId,
-        sourceId: EntityId?,
-        isCombatDamage: Boolean,
-        predicateEvaluator: PredicateEvaluator
-    ): Boolean {
-        val evaluator = predicateEvaluator
-        return state.floatingEffects.any { fe ->
-            val mod = fe.effect.modification
-            if (mod !is SerializableModification.PreventAllDamageToGroup) return@any false
-            if (mod.combatOnly && !isCombatDamage) return@any false
-            val predicateContext = PredicateContext(controllerId = fe.controllerId)
-            val recipientMatches = (mod.includesController && targetId == fe.controllerId) ||
-                (mod.filter != null && evaluator.matches(state, state.projectedState, targetId, mod.filter, predicateContext))
-            if (!recipientMatches) return@any false
-            // Fail closed on an unidentifiable source: a "by creatures" shield must not swallow
-            // damage it can't attribute to a creature.
-            mod.sourceFilter == null || (
-                sourceId != null &&
-                    evaluator.matches(state, state.projectedState, sourceId, mod.sourceFilter, predicateContext)
-                )
-        }
-    }
-
-    /**
-     * Apply damage prevention shields to reduce incoming damage.
-     *
-     * Finds all PreventNextDamage floating effects targeting the entity,
-     * consumes shield amounts, and returns the updated state and remaining damage.
-     *
-     * @param state The current game state
-     * @param targetId The entity receiving damage
-     * @param amount The incoming damage amount
-     * @return the state with consumed shields, the damage left after prevention, and the life each
-     *   life-gaining shield's controller is owed for what it prevented (see [PreventionShieldResult])
-     */
-    fun applyDamagePreventionShields(
-        state: GameState,
-        targetId: EntityId,
-        amount: Int,
-        isCombatDamage: Boolean = false,
-        sourceId: EntityId? = null,
-        predicateEvaluator: PredicateEvaluator
-    ): PreventionShieldResult {
-        // CR 615.12 — when damage can't be prevented, prevention shields aren't reduced and prevent
-        // nothing. When any battlefield "damage can't be prevented" (Spider-Punk) or the "this turn"
-        // one-shot (Fear, Fire, Foes!) is active, no shield applies and the damage passes through in full.
-        if (isDamagePreventionDisabled(state, targetId, sourceId, isCombatDamage, predicateEvaluator = predicateEvaluator)) {
-            val (riderState, _) = applyStaticDamageReduction(
-                state, targetId, amount, isCombatDamage, sourceId, predicateEvaluator, unpreventable = true
-            )
-            return PreventionShieldResult(riderState, amount)
-        }
-
-        var remainingDamage = amount
-        val updatedEffects = state.floatingEffects.toMutableList()
-        val toRemove = mutableListOf<Int>()
-
-        if (updatedEffects.any {
-                val mod = it.effect.modification
-                mod is SerializableModification.PreventAllDamageTo &&
-                    (!mod.combatOnly || isCombatDamage) &&
-                    targetId in it.effect.affectedEntities &&
-                    (!mod.onlyCausedByObjectTargetingIt || resolvingObjectTargets(state, targetId)) &&
-                    // Fail closed on an unidentifiable source, like the recipient-group shield.
-                    (mod.sourceFilter == null || sourceId != null && predicateEvaluator.matches(
-                        state, state.projectedState, sourceId, mod.sourceFilter,
-                        PredicateContext(controllerId = it.controllerId, sourceId = it.sourceId)))
-            }) {
-            return PreventionShieldResult(state, 0)
-        }
-
-        if (isPreventedByRecipientGroupShield(state, targetId, sourceId, isCombatDamage, predicateEvaluator = predicateEvaluator)) {
-            return PreventionShieldResult(state, 0)
-        }
-        val lifeGains = linkedMapOf<EntityId, Int>()
-
-        for (i in updatedEffects.indices) {
-            if (remainingDamage <= 0) break
-            val effect = updatedEffects[i]
-            val mod = effect.effect.modification
-            if (mod is SerializableModification.PreventNextDamage && targetId in effect.effect.affectedEntities) {
-                // Source-specific shields (from CR 615.7 prevention distribution) only match their source
-                if (mod.onlyFromSource != null && mod.onlyFromSource != sourceId) continue
-                // A combat-only shield neither prevents noncombat damage nor is spent by it.
-                if (mod.combatOnly && !isCombatDamage) continue
-                val prevented = minOf(mod.remainingAmount, remainingDamage)
-                remainingDamage -= prevented
-                if (mod.controllerGainsLife && prevented > 0) {
-                    lifeGains.merge(effect.controllerId, prevented, Int::plus)
-                }
-                val newRemaining = mod.remainingAmount - prevented
-                if (newRemaining <= 0) {
-                    toRemove.add(i)
-                } else {
-                    updatedEffects[i] = effect.copy(
-                        effect = effect.effect.copy(modification = mod.copy(remainingAmount = newRemaining))
-                    )
-                }
-            }
-        }
-
-        // Single-instance shields over sources matching a filter (Circle of Solace: "the next time a
-        // creature of the chosen type would deal damage to you"). The filter is judged against
-        // projected state now, with the shield's controller as "you"; the whole instance is
-        // prevented and the shield is spent.
-        if (remainingDamage > 0 && sourceId != null) {
-            val sourceEvaluator = predicateEvaluator
-            for (i in updatedEffects.indices) {
-                if (remainingDamage <= 0) break
-                if (i in toRemove) continue
-                val effect = updatedEffects[i]
-                val mod = effect.effect.modification
-                if (mod is SerializableModification.PreventNextDamageFromMatching &&
-                    targetId in effect.effect.affectedEntities &&
-                    sourceEvaluator.matches(
-                        state,
-                        state.projectedState,
-                        sourceId,
-                        mod.filter,
-                        PredicateContext(controllerId = effect.controllerId)
-                    )
-                ) {
-                    remainingDamage = 0
-                    toRemove.add(i)
-                }
-            }
-        }
-
-        // Check for single-instance chosen-source prevention shields (Circle of Protection family:
-        // "the next time a [quality] source of your choice would deal damage to you, prevent it").
-        // Prevents the entire next instance from the matching source, then is consumed.
-        if (remainingDamage > 0 && sourceId != null) {
-            for (i in updatedEffects.indices) {
-                if (remainingDamage <= 0) break
-                if (i in toRemove) continue
-                val effect = updatedEffects[i]
-                val mod = effect.effect.modification
-                if (mod is SerializableModification.PreventNextDamageInstanceFromSource &&
-                    targetId in effect.effect.affectedEntities &&
-                    mod.damageSourceId == sourceId
-                ) {
-                    // Dark Sphere prevents only half the instance, rounded down; the Circle of
-                    // Protection family prevents all of it. Either way this is a *next instance*
-                    // shield, so it is consumed even when it prevents nothing (a 1-damage hit
-                    // halves to 0 and still spends the Sphere).
-                    // Power Leak caps the instance's prevention at the mana paid; the surplus is
-                    // spent with the shield.
-                    remainingDamage = when {
-                        mod.halveRoundedDown -> remainingDamage - remainingDamage / 2
-                        mod.maxAmount != null -> remainingDamage - minOf(mod.maxAmount, remainingDamage)
-                        else -> 0
-                    }
-                    toRemove.add(i)
-                }
-            }
-        }
-
-        // A source's required properties are rechecked when damage occurs, not frozen at choice.
-        if (remainingDamage > 0 && sourceId != null) {
-            for (i in updatedEffects.indices) {
-                if (remainingDamage <= 0) break
-                if (i in toRemove) continue
-                val floating = updatedEffects[i]
-                val mod = floating.effect.modification as? SerializableModification.PreventNextDamageLeavingAmount ?: continue
-                if (targetId !in floating.effect.affectedEntities || mod.damageSourceId != sourceId) continue
-                if (mod.combatOnly && !isCombatDamage) continue
-                if (floating.referencedObjects.any { !state.isCurrentObject(it) }) continue
-                if (!predicateEvaluator.matches(state, state.projectedState, sourceId, mod.eligibleSource,
-                        PredicateContext(controllerId = floating.controllerId, sourceId = floating.sourceId))) continue
-                val reducedDamage = minOf(remainingDamage, mod.amountToLeave)
-                if (reducedDamage < remainingDamage) {
-                    remainingDamage = reducedDamage
-                    toRemove.add(i)
-                }
-            }
-        }
-
-        // Remove fully consumed shields in reverse order to maintain indices
-        for (idx in toRemove.sortedDescending()) {
-            updatedEffects.removeAt(idx)
-        }
-
-        var newState = state.copy(floatingEffects = updatedEffects)
-
-        // Apply static damage reduction from permanents with ReplacementEffectSourceComponent
-        val (reducedState, reducedDamage) =
-            applyStaticDamageReduction(newState, targetId, remainingDamage, isCombatDamage, sourceId, predicateEvaluator = predicateEvaluator)
-        return PreventionShieldResult(reducedState, reducedDamage, lifeGains)
-    }
-
-    /**
      * True when the innermost spell or ability now resolving — the cause of any damage dealt
      * during its resolution — has [recipientId] among its chosen targets, as the same object it
      * targeted (CR 400.7). Combat damage and other damage dealt outside a resolution have no such
@@ -1806,203 +1687,6 @@ object DamageUtils {
     }
 
     /**
-     * Check for damage redirection shields (Glarecaster, Zealous Inquisitor, Blood of the Martyr).
-     *
-     * Scans floating effects for RedirectNextDamage covering the entity.
-     * If found, consumes (or decrements) the shield and returns the redirect target ID
-     * and the amount to redirect.
-     *
-     * An **optional** shield ("you may have that damage dealt to you instead") only applies when its
-     * controller has already said yes to *this* damage instance — the answer is recorded by
-     * [OptionalDamageRedirect]'s pre-pass and consumed here. A declined or never-asked instance falls
-     * through to the next covering shield, so declining Blood of the Martyr doesn't shut off a
-     * mandatory Glarecaster underneath it.
-     *
-     * @param state The current game state
-     * @param targetId The entity about to receive damage
-     * @param damageAmount The amount of damage about to be dealt
-     * @param sourceId The source of the damage — identifies the instance an optional shield was
-     *   answered for; a null source can never match a recorded answer
-     * @param appliedShields shields that already redirected this damage event (or a modified event
-     *   that replaced it). A replacement effect gets only one opportunity to affect an event (CR 614.5),
-     *   so two "all damage to your creatures is dealt to X instead" shields pointing at different
-     *   permanents hand the damage on once each instead of bouncing it back and forth forever.
-     * @return the updated state with the consumed/decremented shield, the redirect target (null when
-     *   nothing redirects), the amount to redirect, and the shield that did it — callers add it to
-     *   [appliedShields] before the redirected damage looks for further shields.
-     */
-    fun checkDamageRedirection(
-        state: GameState,
-        targetId: EntityId,
-        damageAmount: Int,
-        inBatch: Boolean = false,
-        sourceId: EntityId? = null,
-        damageSourceRef: com.wingedsheep.engine.state.ObjectRef? = sourceId?.let(state::objectRef),
-        chosenSourcesOnly: Boolean = false,
-        appliedShields: Set<EntityId> = emptySet(),
-        predicateEvaluator: PredicateEvaluator
-    ): ShieldRedirection {
-        if (damageAmount <= 0) return ShieldRedirection(state, null, 0, null)
-        var workingState = state
-        var shieldIndex = -1
-        // A route the affected player chose in OptionalDamageRedirect's pre-pass (several mandatory
-        // shields that end the damage in different places, CR 616.1e) names the shield for this hop.
-        if (!chosenSourcesOnly && state.optionalDamageRedirectChoices.isNotEmpty()) {
-            for ((index, effect) in state.floatingEffects.withIndex()) {
-                val modification = effect.effect.modification
-                if (modification !is SerializableModification.RedirectNextDamage || modification.optional) continue
-                if (effect.id in appliedShields) continue
-                val key = OptionalDamageRedirect.choiceKey(effect.id, sourceId, targetId)
-                if (workingState.optionalDamageRedirectChoices[key] != true) continue
-                if (!OptionalDamageRedirect.redirectShieldCovers(workingState, effect, modification, targetId, predicateEvaluator)) continue
-                workingState = OptionalDamageRedirect.consume(workingState, key).first
-                shieldIndex = index
-                break
-            }
-        }
-        if (shieldIndex == -1) for ((index, effect) in state.floatingEffects.withIndex()) {
-            val modification = effect.effect.modification
-            if (modification !is SerializableModification.RedirectNextDamage) continue
-            if (effect.id in appliedShields) continue
-            if (chosenSourcesOnly && modification.chosenSource == null) continue
-            if (modification.chosenSource != null && modification.chosenSource.reference != damageSourceRef) continue
-            if (!OptionalDamageRedirect.redirectShieldCovers(workingState, effect, modification, targetId, predicateEvaluator)) continue
-            if (!modification.optional) {
-                shieldIndex = index
-                break
-            }
-            // "You may…" — this instance redirects only if its controller already said so. The
-            // answer is spent either way, so the same shield asks again for the next instance.
-            val (consumedState, choice) = OptionalDamageRedirect.consume(
-                workingState,
-                OptionalDamageRedirect.choiceKey(effect.id, sourceId, targetId)
-            )
-            workingState = consumedState
-            if (choice == true) {
-                shieldIndex = index
-                break
-            }
-        }
-        if (shieldIndex == -1) return ShieldRedirection(workingState, null, 0, null)
-
-        val shield = workingState.floatingEffects[shieldIndex]
-        val mod = shield.effect.modification as SerializableModification.RedirectNextDamage
-
-        val redirectAmount = if (mod.amount != null) minOf(mod.amount, damageAmount) else damageAmount
-
-        val updatedEffects = workingState.floatingEffects.toMutableList()
-        if (mod.amount != null) {
-            // Capacity shield (CR 615.7) — decrement; remove once the capacity is used up.
-            val remaining = mod.amount - redirectAmount
-            if (remaining <= 0) {
-                updatedEffects.removeAt(shieldIndex)
-            } else {
-                updatedEffects[shieldIndex] = shield.copy(
-                    effect = shield.effect.copy(modification = mod.copy(amount = remaining))
-                )
-            }
-        } else {
-            // Unlimited shield — when it is used up depends on its scope.
-            when (mod.scope) {
-                // One source's instance, then gone.
-                RedirectScope.NEXT_INSTANCE -> updatedEffects.removeAt(shieldIndex)
-                // All damage in one simultaneous moment (e.g. a whole combat damage step, CR 510.2).
-                // Inside such a batch the shield must survive so it redirects every instance; the
-                // caller consumes it once after the batch (see CombatDamageManager.consumeBatchRedirectShields).
-                // Outside a batch a single instance *is* the whole moment, so consume it now.
-                RedirectScope.NEXT_BATCH -> if (!inBatch) updatedEffects.removeAt(shieldIndex)
-                // "All damage this turn" — never self-consumed; expires only with its duration.
-                RedirectScope.CONTINUOUS -> { /* keep the shield */ }
-            }
-        }
-
-        return ShieldRedirection(workingState.copy(floatingEffects = updatedEffects), mod.redirectToId, redirectAmount, shield.id)
-    }
-
-    /** What [checkDamageRedirection] found: destructures as (state, redirectTo, amount, shield). */
-    data class ShieldRedirection(
-        val state: GameState,
-        val redirectTo: EntityId?,
-        val amount: Int,
-        val shieldId: EntityId?
-    )
-
-    /**
-     * Find a static [RedirectDamage] replacement effect that applies to the in-flight
-     * damage (Harsh Judgment). Scans battlefield permanents with a
-     * [ReplacementEffectSourceComponent]; the first matching effect whose source hasn't
-     * already applied this event ([appliedRedirects]) wins.
-     *
-     * Returns (redirectTargetId, redirectSourceEntityId) — the entity to redirect the
-     * full amount to, plus the replacement source's id (so the caller can mark it applied
-     * and prevent redirect loops). Returns (null, null) when nothing applies.
-     */
-    fun findStaticDamageRedirect(
-        state: GameState,
-        targetId: EntityId,
-        amount: Int,
-        sourceId: EntityId,
-        isCombatDamage: Boolean,
-        appliedRedirects: Set<EntityId>,
-        predicateEvaluator: PredicateEvaluator
-    ): Pair<EntityId?, EntityId?> {
-        val projected = state.projectedState
-
-        for (entityId in state.getBattlefield()) {
-            if (entityId in appliedRedirects) continue
-            val container = state.getEntity(entityId) ?: continue
-            val replacementComponent = state.activeReplacementSource(entityId) ?: continue
-            val sourceControllerId = replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementComponent.replacementEffects) {
-                if (effect !is RedirectDamage) continue
-
-                val damageEvent = effect.appliesTo
-                if (damageEvent !is com.wingedsheep.sdk.scripting.EventPattern.DamageEvent) continue
-
-                val damageTypeMatches = when (damageEvent.damageType) {
-                    is DamageType.Any -> true
-                    is DamageType.Combat -> isCombatDamage
-                    is DamageType.NonCombat -> !isCombatDamage
-                }
-                if (!damageTypeMatches) continue
-                if (!damageEvent.amount.matches(amount)) continue
-
-                val sourceMatches = damageSourceMatches(
-                    state, projected, damageEvent.source, sourceId,
-                    hostId = entityId, hostControllerId = sourceControllerId, recipientId = targetId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!sourceMatches) continue
-
-                val recipientMatches = damageRecipientMatches(
-                    state, projected, damageEvent.recipient, targetId,
-                    hostId = entityId, hostControllerId = sourceControllerId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!recipientMatches) continue
-
-                // Optional condition gate evaluated against the replacement *source* — e.g.
-                // Martyrs of Korlis only redirects "as long as this creature is untapped".
-                val gateCondition = effect.condition
-                if (gateCondition != null) {
-                    val gateContext = EffectContext(
-                        sourceId = entityId,
-                        controllerId = sourceControllerId,
-                    )
-                    if (!predicateEvaluator.conditions.evaluate(state, gateCondition, gateContext)) continue
-                }
-
-                val redirectTo = resolveRedirectTarget(state, effect.redirectTo, sourceId, entityId, targetId)
-                if (redirectTo != null && redirectTo != targetId) {
-                    return redirectTo to entityId
-                }
-            }
-        }
-        return null to null
-    }
-
-    /**
      * Resolve the [EffectTarget] of a static [RedirectDamage] to a concrete entity id.
      * [damageSourceId] is the source dealing the in-flight damage, [replacementOwnerId]
      * the permanent carrying the replacement, [originalTargetId] the original recipient.
@@ -2015,10 +1699,8 @@ object DamageUtils {
         originalTargetId: EntityId
     ): EntityId? = when (target) {
         is EffectTarget.ControllerOfDamageSource ->
-            state.getEntity(damageSourceId)?.get<ControllerComponent>()?.playerId
-                ?: state.getEntity(damageSourceId)?.get<CardComponent>()?.ownerId
-        is EffectTarget.Controller ->
-            state.getEntity(replacementOwnerId)?.get<ControllerComponent>()?.playerId
+            TargetResolutionUtils.controllerOf(state, damageSourceId)
+        is EffectTarget.Controller -> state.controllerOf(replacementOwnerId)
         is EffectTarget.TargetController ->
             state.projectedState.getController(originalTargetId)
                 ?: state.getEntity(originalTargetId)?.get<ControllerComponent>()?.playerId
@@ -2037,179 +1719,6 @@ object DamageUtils {
     }
 
     /**
-     * Check for single-instance chosen-source prevention shields (Deflecting Palm, New Way Forward).
-     *
-     * Scans floating effects for [SerializableModification.PreventNextDamageFromSourceShield]
-     * matching the damage source. If found, consumes the shield (one instance prevented) and emits a
-     * [DamagePreventedEvent] carrying the shield's `linkId`. That event fires the shield's linked
-     * "when damage is prevented this way, …" delayed triggered ability on the stack, which deals the
-     * prevented amount / draws cards through the normal stack — so it can be responded to (CR 603).
-     *
-     * @param state The current game state
-     * @param targetId The entity about to receive damage (the protected player — the shield's affected entity)
-     * @param damageAmount The amount of damage about to be dealt (and thus prevented)
-     * @param sourceId The entity dealing the damage
-     * @param isCombatDamage Whether this is combat damage — a combat-only shield ignores anything else
-     * @param isPlayerRecipient Whether [targetId] is a player — a players-only shield ignores permanents
-     * @return ExecutionResult if a shield matched (damage prevented, event emitted), null otherwise
-     */
-    fun checkDeflectDamageShield(
-        state: GameState,
-        targetId: EntityId,
-        damageAmount: Int,
-        sourceId: EntityId,
-        isCombatDamage: Boolean,
-        isPlayerRecipient: Boolean
-    ): DeflectOutcome? {
-        val sourceEntity = state.getEntity(sourceId)
-        val originatingSourceId = sourceEntity
-            ?.get<com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent>()?.sourceId
-            ?: sourceEntity?.get<com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent>()?.sourceId
-            ?: sourceEntity?.get<com.wingedsheep.engine.state.components.stack.AbilityOnStackComponent>()?.sourceId
-        val shieldIndex = state.floatingEffects.indexOfFirst { effect ->
-            val mod = effect.effect.modification
-            mod is SerializableModification.PreventNextDamageFromSourceShield &&
-                (mod.damageSourceId == sourceId || mod.damageSourceId == originatingSourceId) &&
-                (!mod.combatOnly || isCombatDamage) &&
-                (!mod.playersOnly || isPlayerRecipient) &&
-                (effect.effect.affectedEntities.isEmpty() || targetId in effect.effect.affectedEntities)
-        }
-        if (shieldIndex == -1) return null
-
-        val shield = state.floatingEffects[shieldIndex]
-        val mod = shield.effect.modification as SerializableModification.PreventNextDamageFromSourceShield
-
-        // Consume the shield (one damage instance) and announce it so the linked delayed triggered
-        // ability fires on the stack with the captured amount.
-        val updatedEffects = state.floatingEffects.toMutableList()
-        updatedEffects.removeAt(shieldIndex)
-        val newState = state.copy(floatingEffects = updatedEffects)
-        val sourceName = state.getEntity(sourceId)?.get<CardComponent>()?.name
-            ?.let { nameVisibleToAll(state, sourceId, it) }
-        // A resolving stack object's controller is carried by its stack component; a card's
-        // base controller can still describe its previous zone (for example, another player's hand).
-        val sourceControllerId = sourceEntity?.get<SpellOnStackComponent>()?.casterId
-            ?: sourceEntity?.get<com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent>()?.controllerId
-            ?: sourceEntity?.get<com.wingedsheep.engine.state.components.stack.TriggeredAbilityOnStackComponent>()?.controllerId
-            ?: sourceEntity?.get<com.wingedsheep.engine.state.components.stack.AbilityOnStackComponent>()?.controllerId
-            ?: state.projectedState.getController(sourceId)
-            ?: sourceEntity?.get<ControllerComponent>()?.playerId
-            ?: sourceEntity?.get<LastKnownPermanentComponent>()?.snapshot?.controllerId
-        val event = DamagePreventedEvent(
-            sourceId = sourceId,
-            recipientId = targetId,
-            amount = damageAmount,
-            linkId = mod.linkId,
-            sourceName = sourceName,
-            sourceControllerId = sourceControllerId
-        )
-        // preventDamage = true (Deflecting Palm): damage is prevented — short-circuit. preventDamage
-        // = false (Eye for an Eye): the reaction fires but the damage still proceeds.
-        return if (mod.preventDamage) {
-            DeflectOutcome.Prevented(EffectResult.success(newState, listOf(event)))
-        } else {
-            DeflectOutcome.Reflected(newState, listOf(event))
-        }
-    }
-
-    /**
-     * Check for "prevent all damage from a chosen source" shields (Samite Ministration).
-     *
-     * Scans floating effects for a [SerializableModification.PreventAllDamageFromSource] whose
-     * `damageSourceId` matches [sourceId] and whose affected entities include [targetId]. The shield
-     * is persistent (not consumed) — it prevents all damage from the chosen source for the turn.
-     *
-     * If the shield carries `gainLifeFromColors` and the source has one of those colors, the affected
-     * player gains life equal to the prevented amount.
-     *
-     * @return EffectResult (damage fully prevented) if a matching shield exists, null otherwise
-     */
-    fun checkPreventFromSourceShield(
-        state: GameState,
-        targetId: EntityId,
-        damageAmount: Int,
-        sourceId: EntityId,
-        predicateEvaluator: PredicateEvaluator
-    ): EffectResult? {
-        val shield = state.floatingEffects.firstOrNull { effect ->
-            val mod = effect.effect.modification
-            mod is SerializableModification.PreventAllDamageFromSource &&
-                mod.damageSourceId == sourceId &&
-                targetId in effect.effect.affectedEntities
-        } ?: return null
-
-        val mod = shield.effect.modification as SerializableModification.PreventAllDamageFromSource
-
-        // Damage is fully prevented. Optionally gain life when the source matches one of the colors.
-        if (damageAmount <= 0 || mod.gainLifeFromColors.isEmpty()) {
-            return EffectResult.success(state)
-        }
-
-        // Projected colors for a permanent source, the spell's own colors on the stack.
-        val sourceColors = state.projectedState.colorsOf(sourceId)
-        if (sourceColors.none { it in mod.gainLifeFromColors }) {
-            return EffectResult.success(state)
-        }
-
-        // Life gain goes to the affected player (the protected "you"). The amount is the fixed
-        // prevented damage, so the ModifyLifeGain pipeline must not touch it.
-        val (newState, event) = gainLife(state, targetId, damageAmount, applyLifeGainModification = false, predicateEvaluator = predicateEvaluator)
-        return EffectResult.success(newState, listOfNotNull(event))
-    }
-
-    /**
-     * The [SerializableModification.PreventAllDamageFromGroup] shield ("prevent all damage that
-     * would be dealt by creatures this turn") covering damage from [sourceId], as its controller
-     * paired with whether it gains that controller life — or null when none covers it. The group
-     * is evaluated against projected state now, with the shield's controller as "you". The first
-     * covering shield wins, since an instance is prevented once. Damage with no identifiable source
-     * is never covered: a "by creatures" shield must not swallow damage it can't attribute.
-     */
-    fun groupPreventionShieldController(
-        state: GameState,
-        sourceId: EntityId?,
-        isCombatDamage: Boolean,
-        predicateEvaluator: PredicateEvaluator
-    ): Pair<EntityId, Boolean>? {
-        if (sourceId == null) return null
-        val evaluator = predicateEvaluator
-        for (fe in state.floatingEffects) {
-            val mod = fe.effect.modification as? SerializableModification.PreventAllDamageFromGroup ?: continue
-            if (mod.combatOnly && !isCombatDamage) continue
-            if (!evaluator.matches(
-                    state, state.projectedState, sourceId, mod.filter,
-                    PredicateContext(controllerId = fe.controllerId)
-                )
-            ) continue
-            return fe.controllerId to mod.controllerGainsLife
-        }
-        return null
-    }
-
-    /**
-     * Noncombat half of the source-side group shield ([SerializableModification.PreventAllDamageFromGroup]):
-     * prevents the whole instance when [sourceId] matches a shield, and — for a life-gaining shield
-     * (Chant of Vitu-Ghazi) — gives the shield's controller life equal to [damageAmount], the amount
-     * this shield actually prevented. The combat half lives in the combat damage pipeline, which
-     * credits a whole simultaneous step as one gain.
-     *
-     * @return EffectResult (damage fully prevented) if a shield covers this damage, null otherwise
-     */
-    fun checkPreventFromGroupShield(
-        state: GameState,
-        damageAmount: Int,
-        sourceId: EntityId?,
-        isCombatDamage: Boolean,
-        predicateEvaluator: PredicateEvaluator
-    ): EffectResult? {
-        val (controllerId, gainsLife) = groupPreventionShieldController(state, sourceId, isCombatDamage, predicateEvaluator = predicateEvaluator)
-            ?: return null
-        if (!gainsLife || damageAmount <= 0) return EffectResult.success(state)
-        val (newState, event) = gainLife(state, controllerId, damageAmount, predicateEvaluator = predicateEvaluator)
-        return EffectResult.success(newState, listOfNotNull(event))
-    }
-
-    /**
      * Whether the source of a damage instance matches a damage replacement's source filter.
      *
      * Shared by every `EventPattern.DamageEvent`-scoped replacement scan below (prevention,
@@ -2222,23 +1731,34 @@ object DamageUtils {
      * @param hostControllerId that permanent's *current* controller — the "you" in "a source you
      *   control" (see [replacementHostController])
      * @param recipientId the entity being damaged, exposed to source-relative predicates
+     * @param hostRef the object the replacement was granted to, when it was granted: "that creature"
+     *   is that object only, not the card come back as a new one (CR 400.7). Null for a printed
+     *   replacement, whose host is whatever has it now
      */
     internal fun damageSourceMatches(
         state: GameState,
         projected: ProjectedState,
         filter: GameObjectFilter,
         sourceId: EntityId?,
-        hostId: EntityId,
+        hostId: EntityId?,
         hostControllerId: EntityId,
         recipientId: EntityId,
         predicateEvaluator: PredicateEvaluator,
-        sourceSnapshot: EntitySnapshot? = null
+        sourceSnapshot: EntitySnapshot? = null,
+        hostRef: ObjectRef? = null
     ): Boolean {
         if (filter == GameObjectFilter.Any) return true
         if (sourceId == null) return false
-        val context = PredicateContext(controllerId = hostControllerId, sourceId = hostId, recipientId = recipientId)
-        return if (sourceSnapshot != null) predicateEvaluator.matchesSnapshot(state, sourceSnapshot, filter, context, zone = com.wingedsheep.sdk.core.Zone.BATTLEFIELD)
-        else predicateEvaluator.matches(state, projected, sourceId, filter, context)
+        val context = PredicateContext(
+            controllerId = hostControllerId, sourceId = hostId, recipientId = recipientId, damageSourceId = sourceId,
+            objectReferences = hostReferences(hostRef)
+        )
+        if (sourceSnapshot == null) return predicateEvaluator.matches(state, projected, sourceId, filter, context)
+        val colors = sourceSnapshot.colors?.let(projected::damageColors)
+        val asDamageSource = if (colors == sourceSnapshot.colors) sourceSnapshot else sourceSnapshot.copy(colors = colors)
+        return predicateEvaluator.matchesSnapshot(
+            state, asDamageSource, filter, context, zone = com.wingedsheep.sdk.core.Zone.BATTLEFIELD
+        )
     }
 
     /**
@@ -2248,6 +1768,7 @@ object DamageUtils {
      * @param hostId the permanent hosting the replacement effect
      * @param hostControllerId that permanent's current controller — the "you" the filters are
      *   relative to
+     * @param hostRef the object a granted replacement was granted to; see [damageSourceMatches]
      */
     internal fun damageRecipientMatches(
         state: GameState,
@@ -2256,75 +1777,18 @@ object DamageUtils {
         targetId: EntityId,
         hostId: EntityId,
         hostControllerId: EntityId,
-        predicateEvaluator: PredicateEvaluator
+        predicateEvaluator: PredicateEvaluator,
+        hostRef: ObjectRef? = null
     ): Boolean = predicateEvaluator.matchesRecipient(
         state, projected, targetId, recipient,
         // sourceId is the permanent that owns the replacement (a Camel, an Aura), so
         // source-relative recipients — "this creature", "enchanted creature", "creatures banded
         // with it" — resolve against it.
-        PredicateContext(controllerId = hostControllerId, sourceId = hostId),
+        PredicateContext(controllerId = hostControllerId, sourceId = hostId, objectReferences = hostReferences(hostRef)),
     )
 
-    /**
-     * Counter-bounded, per-point prevention. Floating shields run first so a paid prevention
-     * shield can preserve counters. Each matching ability is applied once to the remaining
-     * damage; unpreventable damage still spends counters (CR 615.12).
-     */
-    fun applyPerPointCounterPrevention(
-        state: GameState,
-        targetId: EntityId,
-        damageAmount: Int,
-        sourceId: EntityId?,
-        isCombatDamage: Boolean,
-        predicateEvaluator: PredicateEvaluator,
-        cantBePrevented: Boolean = false,
-    ): CounterPreventionResult {
-        // Most damage recipients have no counters. Avoid a battlefield replacement scan (and
-        // prevention-shutoff scan) entirely in that common path.
-        if (damageAmount <= 0 ||
-            state.getEntity(targetId)?.get<CountersComponent>()?.counters?.values?.any { it > 0 } != true ||
-            targetId !in state.getBattlefield()
-        ) {
-            return CounterPreventionResult(state, damageAmount, emptyList())
-        }
-        var newState = state
-        var remaining = damageAmount
-        val events = mutableListOf<EngineGameEvent>()
-        var preventionDisabled: Boolean? = if (cantBePrevented) true else null
-        for (active in com.wingedsheep.engine.replacement.ActiveReplacements.all(state)) {
-            val effect = active.effect as? com.wingedsheep.sdk.scripting.PreventDamagePerCounter ?: continue
-            if (remaining <= 0) break
-            val projected = newState.projectedState
-            if (!active.granted && (projected.hasLostAllAbilities(active.sourceId) || projected.isFaceDown(active.sourceId))) continue
-            val pattern = effect.appliesTo
-            val damageTypeMatches = when (pattern.damageType) {
-                DamageType.Any -> true
-                DamageType.Combat -> isCombatDamage
-                DamageType.NonCombat -> !isCombatDamage
-            }
-            if (!damageTypeMatches || !pattern.amount.matches(remaining)) continue
-            if (!damageSourceMatches(newState, projected, pattern.source, sourceId,
-                    active.sourceId, active.controllerId, targetId, predicateEvaluator)) continue
-            if (!damageRecipientMatches(newState, projected, pattern.recipient, targetId,
-                    active.sourceId, active.controllerId, predicateEvaluator)) continue
-            val counters = newState.getEntity(targetId)?.get<CountersComponent>() ?: continue
-            val present = counters.getCount(effect.counterType)
-            val removed = minOf(present, remaining)
-            if (removed <= 0) continue
-            newState = newState.updateEntity(targetId) { it.with(counters.withRemoved(effect.counterType, removed)) }
-            events.add(com.wingedsheep.engine.core.CountersRemovedEvent(
-                targetId, effect.counterType, removed,
-                if (projected.isFaceDown(targetId)) "Face-down permanent"
-                else newState.getEntity(targetId)?.get<CardComponent>()?.name ?: "Permanent",
-                remainingCount = present - removed, byDamagePrevention = true
-            ))
-            val disabled = preventionDisabled ?: isDamagePreventionDisabled(
-                state, targetId, sourceId, isCombatDamage, predicateEvaluator = predicateEvaluator
-            ).also { preventionDisabled = it }
-            if (!disabled) remaining -= removed
-        }
-        return CounterPreventionResult(newState, remaining, events)
-    }
+    private fun hostReferences(hostRef: ObjectRef?): ObjectReferenceEnvironment =
+        if (hostRef == null) ObjectReferenceEnvironment() else ObjectReferenceEnvironment(captured = true, source = hostRef)
 
     /**
      * Whether a [DoubleDamage]'s source filter is attachment-scoped — "damage *equipped/enchanted
@@ -2363,13 +1827,13 @@ object DamageUtils {
         val projected = state.projectedState
         val doublers = mutableListOf<ActiveDamageDoubler>()
 
-        for (entityId in state.getBattlefield()) {
+        for (entityId in state.abilitySources()) {
             val container = state.getEntity(entityId) ?: continue
             val replacementComponent = state.activeReplacementSource(entityId) ?: continue
             val hostControllerId = replacementHostController(state, entityId) ?: continue
 
             for (effect in replacementComponent.replacementEffects) {
-                if (effect !is DoubleDamage) continue
+                if (effect !is DoubleDamage || effect.betweenChosenPlayers) continue
                 val damageEvent = effect.appliesTo
                 if (damageEvent !is EventPattern.DamageEvent) continue
                 if (isAttachmentScopedSource(damageEvent.source)) continue
@@ -2435,7 +1899,7 @@ object DamageUtils {
             if (container.get<AttachedToComponent>()?.targetId != sourceId) continue
 
             for (effect in replacementComponent.replacementEffects) {
-                if (effect !is DoubleDamage) continue
+                if (effect !is DoubleDamage || effect.betweenChosenPlayers) continue
                 val damageEvent = effect.appliesTo
                 if (damageEvent !is EventPattern.DamageEvent) continue
                 if (!isAttachmentScopedSource(damageEvent.source)) continue
@@ -2460,519 +1924,6 @@ object DamageUtils {
         return doublers
     }
 
-    /**
-     * Apply static damage reduction from permanents on the battlefield.
-     *
-     * Scans all battlefield entities for ReplacementEffectSourceComponent containing
-     * PreventDamage effects, and reduces damage if the target matches the effect's filter.
-     *
-     * @param state The current game state
-     * @param targetId The entity receiving damage
-     * @param amount The incoming damage amount
-     * @param isCombatDamage Whether this is combat damage (for DamageType filtering)
-     * @param sourceId The entity dealing damage (for source-based prevention like Sandskin)
-     * A [PreventDamage] with an [PreventDamage.onPrevented] result queues it on
-     * [GameState.pendingReplacementRiders] with the amount that application prevented; see
-     * [com.wingedsheep.engine.replacement.ReplacementRiders].
-     *
-     * @param unpreventable The damage can't be prevented (CR 615.12): every applicable effect still
-     *   applies once but prevents nothing, and its [PreventDamage.onPrevented] still runs with a
-     *   prevented amount of 0 — Nine Lives still gets its incarnation counter, Purity gains no life
-     * @return The state (with any owed prevention results queued) and the reduced damage amount
-     *   (minimum 0)
-     */
-    private fun applyStaticDamageReduction(
-        state: GameState,
-        targetId: EntityId,
-        amount: Int,
-        isCombatDamage: Boolean = false,
-        sourceId: EntityId? = null,
-        predicateEvaluator: PredicateEvaluator,
-        unpreventable: Boolean = false
-    ): Pair<GameState, Int> {
-        if (amount <= 0) return state to 0
-
-        var remainingDamage = amount
-        val riders = mutableListOf<PendingReplacementRider>()
-        val projected = state.projectedState
-
-        // The affected player orders prevention effects (CR 616.1); "prevent all but N" goes first,
-        // then "prevent half", then any fixed "prevent N" — the order that always leaves them the
-        // least damage.
-        for (pass in 0..2)
-        for (entityId in state.getBattlefield()) {
-            if (remainingDamage <= 0) break
-            val container = state.getEntity(entityId) ?: continue
-            val replacementComponent = state.activeReplacementSource(entityId) ?: continue
-            val sourceControllerId = replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementComponent.replacementEffects) {
-                if (remainingDamage <= 0) break
-                if (effect !is PreventDamage) continue
-                val effectPass = when {
-                    effect.allBut != null -> 0
-                    effect.half -> 1
-                    else -> 2
-                }
-                if (effectPass != pass) continue
-
-                val damageEvent = effect.appliesTo
-                if (damageEvent !is com.wingedsheep.sdk.scripting.EventPattern.DamageEvent) continue
-
-                // Check damage type filter (combat vs non-combat)
-                val damageTypeMatches = when (damageEvent.damageType) {
-                    is DamageType.Any -> true
-                    is DamageType.Combat -> isCombatDamage
-                    is DamageType.NonCombat -> !isCombatDamage
-                }
-                if (!damageTypeMatches) continue
-
-                // Amount threshold (Callous Giant: "3 or less"). Checked against the full
-                // incoming would-be amount, not the partially-prevented remainder.
-                if (!damageEvent.amount.matches(amount)) continue
-
-                // Additional gating conditions evaluated against the source's controller
-                // (Spirit of Resistance: "as long as you control a permanent of each color").
-                if (effect.restrictions.isNotEmpty()) {
-                    val context = EffectContext(
-                        sourceId = entityId,
-                        controllerId = sourceControllerId,
-                    )
-                    if (effect.restrictions.any { !predicateEvaluator.conditions.evaluate(state, it, context) }) continue
-                }
-
-                // Check if the damage source matches the source filter
-                val sourceMatches = damageSourceMatches(
-                    state, projected, damageEvent.source, sourceId,
-                    hostId = entityId, hostControllerId = sourceControllerId, recipientId = targetId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!sourceMatches) continue
-
-                // Check if the target matches the recipient filter
-                val recipientMatches = damageRecipientMatches(
-                    state, projected, damageEvent.recipient, targetId,
-                    hostId = entityId, hostControllerId = sourceControllerId,
-                    predicateEvaluator = predicateEvaluator
-                )
-
-                if (recipientMatches) {
-                    // "Prevent X of that damage" reads X now, as the damage would be dealt.
-                    val preventAmount = effect.amount?.let {
-                        predicateEvaluator.amounts.evaluate(
-                            state, it, EffectContext(sourceId = entityId, controllerId = sourceControllerId), projected
-                        ).coerceAtLeast(0)
-                    }
-                    val allBut = effect.allBut
-                    val prevented = when {
-                        unpreventable -> 0
-                        allBut != null -> (remainingDamage - allBut).coerceAtLeast(0)
-                        effect.half -> if (effect.roundUp) (remainingDamage + 1) / 2 else remainingDamage / 2
-                        preventAmount == null -> remainingDamage
-                        else -> minOf(preventAmount, remainingDamage)
-                    }
-                    val reached = remainingDamage
-                    remainingDamage -= prevented
-                    val onPrevented = effect.onPrevented
-                    if (onPrevented != null && (prevented > 0 || unpreventable)) {
-                        riders += PendingReplacementRider(
-                            effect = onPrevented,
-                            hostId = entityId,
-                            controllerId = sourceControllerId,
-                            subjectId = targetId,
-                            amount = prevented,
-                            wouldBeAmount = reached
-                        )
-                    }
-                }
-            }
-        }
-
-        val newState = if (riders.isEmpty()) state
-        else state.copy(pendingReplacementRiders = state.pendingReplacementRiders + riders)
-        return newState to remainingDamage.coerceAtLeast(0)
-    }
-
-    /**
-     * Apply static damage amplification from permanents on the battlefield.
-     *
-     * Scans all battlefield entities for ReplacementEffectSourceComponent containing
-     * DoubleDamage, HalveDamage and ModifyDamageAmount effects, and scales damage if the source and
-     * recipient match. This deterministic arithmetic helper is retained for estimates and direct
-     * helper tests; damage execution uses the player-ordered DamageReplacementChain.
-     *
-     * @param state The current game state
-     * @param targetId The entity receiving damage
-     * @param amount The incoming damage amount
-     * @param sourceId The entity dealing damage
-     * @return The amplified damage amount
-     */
-    fun applyStaticDamageAmplification(
-        cardRegistry: CardRegistry,
-        state: GameState,
-        targetId: EntityId,
-        amount: Int,
-        sourceId: EntityId?,
-        isCombatDamage: Boolean = false,
-        predicateEvaluator: PredicateEvaluator
-    ): Int {
-        if (amount <= 0) return 0
-
-        var amplifiedAmount = amount
-        val projected = state.projectedState
-
-        for (entityId in state.getBattlefield()) {
-            val container = state.getEntity(entityId) ?: continue
-            val replacementComponent = state.activeReplacementSource(entityId) ?: continue
-            val sourceControllerId = replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementComponent.replacementEffects) {
-                if (effect !is DoubleDamage) continue
-
-                val damageEvent = effect.appliesTo
-                if (damageEvent !is com.wingedsheep.sdk.scripting.EventPattern.DamageEvent) continue
-
-                // Check damage type filter (combat vs non-combat) — The Rollercrusher Ride
-                // only doubles noncombat damage.
-                val damageTypeMatches = when (damageEvent.damageType) {
-                    is DamageType.Any -> true
-                    is DamageType.Combat -> isCombatDamage
-                    is DamageType.NonCombat -> !isCombatDamage
-                }
-                if (!damageTypeMatches) continue
-
-                // Additional gating conditions evaluated against the source's controller
-                // (The Rollercrusher Ride: delirium — "four or more card types … in your graveyard").
-                if (effect.restrictions.isNotEmpty()) {
-                    val context = EffectContext(
-                        sourceId = entityId,
-                        controllerId = sourceControllerId,
-                    )
-                    if (effect.restrictions.any { !predicateEvaluator.conditions.evaluate(state, it, context) }) continue
-                }
-
-                // Check if the damage source matches the source filter
-                val sourceMatches = damageSourceMatches(
-                    state, projected, damageEvent.source, sourceId,
-                    hostId = entityId, hostControllerId = sourceControllerId, recipientId = targetId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!sourceMatches) continue
-
-                // Check if the target matches the recipient filter
-                val recipientMatches = damageRecipientMatches(
-                    state, projected, damageEvent.recipient, targetId,
-                    hostId = entityId, hostControllerId = sourceControllerId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!recipientMatches) continue
-
-                // Each DoubleDamage source is its own replacement effect and applies once
-                // (CR 616.1), so two Twinflame Tyrants quadruple rather than double. City on Fire
-                // scales by its own multiplier (3).
-                amplifiedAmount *= effect.multiplier
-            }
-        }
-
-        // Halving (Ghosts of the Innocent) — the dividing mirror of the loop above, run after it so
-        // an odd amount is doubled before it is halved. CR 616.1 lets the affected player order the
-        // two, and this fixed order is the one their rulings call out as the usual choice; each
-        // HalveDamage applies once, so three of them turn 14 into 1. Integer division is the
-        // "rounded down" half of the wording, and it is what takes a 1-damage source to 0.
-        for (entityId in state.getBattlefield()) {
-            val container = state.getEntity(entityId) ?: continue
-            val replacementComponent = state.activeReplacementSource(entityId) ?: continue
-            val sourceControllerId = replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementComponent.replacementEffects) {
-                if (effect !is com.wingedsheep.sdk.scripting.HalveDamage) continue
-
-                val damageEvent = effect.appliesTo
-                if (damageEvent !is com.wingedsheep.sdk.scripting.EventPattern.DamageEvent) continue
-
-                val damageTypeMatches = when (damageEvent.damageType) {
-                    is DamageType.Any -> true
-                    is DamageType.Combat -> isCombatDamage
-                    is DamageType.NonCombat -> !isCombatDamage
-                }
-                if (!damageTypeMatches) continue
-
-                if (effect.restrictions.isNotEmpty()) {
-                    val context = EffectContext(
-                        sourceId = entityId,
-                        controllerId = sourceControllerId,
-                    )
-                    if (effect.restrictions.any { !predicateEvaluator.conditions.evaluate(state, it, context) }) continue
-                }
-
-                val sourceMatches = damageSourceMatches(
-                    state, projected, damageEvent.source, sourceId,
-                    hostId = entityId, hostControllerId = sourceControllerId, recipientId = targetId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!sourceMatches) continue
-
-                val recipientMatches = damageRecipientMatches(
-                    state, projected, damageEvent.recipient, targetId,
-                    hostId = entityId, hostControllerId = sourceControllerId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!recipientMatches) continue
-
-                amplifiedAmount /= 2
-            }
-        }
-
-        // Floating player-scoped damage-doubling (Lightning, Army of One's "Stagger"): a
-        // duration-bounded [SerializableModification.DoubleDamageToPlayer] doubles all damage — combat
-        // or noncombat, any source — dealt to the scoped player or to any permanent that player
-        // controls. Each install is a separate replacement, so two of them on the same player quadruple
-        // (each doubles once, CR 616). Independent of the source that created it (which may have left).
-        for (floating in state.floatingEffects) {
-            val mod = floating.effect.modification
-            if (mod !is com.wingedsheep.engine.mechanics.layers.SerializableModification.DoubleDamageToPlayer) continue
-            val recipientMatches = targetId == mod.playerId ||
-                projected.getController(targetId) == mod.playerId
-            if (!recipientMatches) continue
-            amplifiedAmount *= 2
-        }
-
-        // Check for ModifyDamageAmount replacement effects (Valley Flamecaller)
-        for (entityId in state.getBattlefield()) {
-            val container = state.getEntity(entityId) ?: continue
-            val replacementComponent = state.activeReplacementSource(entityId) ?: continue
-            val sourceControllerId = replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementComponent.replacementEffects) {
-                if (effect !is ModifyDamageAmount) continue
-
-                val damageEvent = effect.appliesTo
-                if (damageEvent !is com.wingedsheep.sdk.scripting.EventPattern.DamageEvent) continue
-
-                // Check damage type filter (combat vs non-combat), exactly as the DoubleDamage loop
-                // above does — combat damage reaches both loops through the same
-                // applyStaticDamageAmplification(isCombatDamage = true). Without this, Hawkeye, Young
-                // Avenger's "+X to *noncombat* damage" also pumped your creatures' combat damage.
-                val damageTypeMatches = when (damageEvent.damageType) {
-                    is DamageType.Any -> true
-                    is DamageType.Combat -> isCombatDamage
-                    is DamageType.NonCombat -> !isCombatDamage
-                }
-                if (!damageTypeMatches) continue
-
-                // Additional gating conditions, evaluated against the *replacement source's*
-                // controller like the PreventDamage / DoubleDamage sites above — so Far Fortune,
-                // End Boss's "Max speed — …" rider reads Far Fortune's controller's speed, not the
-                // damaged opponent's.
-                if (effect.restrictions.isNotEmpty()) {
-                    val context = EffectContext(
-                        sourceId = entityId,
-                        controllerId = sourceControllerId,
-                    )
-                    if (effect.restrictions.any { !predicateEvaluator.conditions.evaluate(state, it, context) }) continue
-                }
-
-                // Check if the damage source matches the source filter
-                val sourceMatches = damageSourceMatches(
-                    state, projected, damageEvent.source, sourceId,
-                    hostId = entityId, hostControllerId = sourceControllerId, recipientId = targetId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!sourceMatches) continue
-
-                // Check if the target matches the recipient filter
-                val recipientMatches = damageRecipientMatches(
-                    state, projected, damageEvent.recipient, targetId,
-                    hostId = entityId, hostControllerId = sourceControllerId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!recipientMatches) continue
-
-                // Additive bonus: a dynamic amount (evaluated against the replacement's source
-                // permanent — e.g. Fated Firepower's fire-counter count) when present, else the
-                // flat modifier (Valley Flamecaller).
-                amplifiedAmount += effect.dynamicModifier?.let { dyn ->
-                    predicateEvaluator.amounts.evaluate(
-                        state,
-                        dyn,
-                        EffectContext(sourceId = entityId, controllerId = sourceControllerId),
-                        projected
-                    )
-                } ?: effect.modifier
-            }
-        }
-
-        // Check player-level damage bonus components (e.g., The Flame of Keld Chapter III)
-        if (sourceId != null) {
-            for (playerId in state.turnOrder) {
-                val playerContainer = state.getEntity(playerId) ?: continue
-                val damageBonusComponent = playerContainer.get<DamageBonusComponent>() ?: continue
-
-                // Check that the source is controlled by this player
-                val sourceController = damageSourceController(state, projected, sourceId)
-                if (sourceController != playerId) continue
-
-                // Check if the source matches the source filter
-                val sourceMatches = predicateEvaluator.matches(
-                    state, projected, sourceId, damageBonusComponent.sourceFilter, PredicateContext(controllerId = playerId)
-                )
-                if (!sourceMatches) continue
-
-                amplifiedAmount += damageBonusComponent.bonusAmount
-            }
-        }
-
-        // Check battlefield permanents for NoncombatDamageBonus static abilities (Artist's Talent Level 3)
-        if (sourceId != null && !isCombatDamage) {
-            val sourceController = damageSourceController(state, projected, sourceId)
-            if (sourceController != null) {
-                for (entityId in state.controlledBattlefield(sourceController)) {
-                    val container = state.getEntity(entityId) ?: continue
-                    val permanentDef = container.faceUpCardDefinition(cardRegistry) ?: continue
-                    val classLevel = container.get<ClassLevelComponent>()?.currentLevel
-
-                    for (ability in permanentDef.script.effectiveStaticAbilities(classLevel)) {
-                        if (ability !is NoncombatDamageBonus) continue
-
-                        // Check target is an opponent or a permanent an opponent controls
-                        val targetIsOpponent = targetId in state.turnOrder && targetId != sourceController
-                        val targetController = state.getEntity(targetId)?.get<ControllerComponent>()?.playerId
-                        val targetIsOpponentPermanent = targetController != null && targetController != sourceController
-
-                        if (targetIsOpponent || targetIsOpponentPermanent) {
-                            amplifiedAmount += ability.bonusAmount
-                        }
-                    }
-                }
-            }
-        }
-
-        // Turn-duration damage amplification (Taii Wakeen, Perfect Shot; Rankle and Torbran; Insult): a
-        // floating +bonus or ×multiplier replacement scoped by its own DamageEvent pattern, "you" being
-        // the effect's controller. It outlives the source that installed it, which still answers "this
-        // permanent" when the pattern names it. Each install applies once: bonuses add up, multipliers
-        // compound (two Insults quadruple).
-        for (floating in state.floatingEffects) {
-            val mod = floating.effect.modification
-            if (mod !is com.wingedsheep.engine.mechanics.layers.SerializableModification.AmplifyDamage) continue
-            val damageEvent = mod.appliesTo
-            val damageTypeMatches = when (damageEvent.damageType) {
-                is DamageType.Any -> true
-                is DamageType.Combat -> isCombatDamage
-                is DamageType.NonCombat -> !isCombatDamage
-            }
-            if (!damageTypeMatches) continue
-            if (!damageEvent.amount.matches(amplifiedAmount)) continue
-            val hostId = floating.sourceId ?: floating.controllerId
-            if (!damageSourceMatches(
-                    state, projected, damageEvent.source, sourceId,
-                    hostId = hostId, hostControllerId = floating.controllerId, recipientId = targetId,
-                    predicateEvaluator = predicateEvaluator
-                )
-            ) continue
-            if (!damageRecipientMatches(
-                    state, projected, damageEvent.recipient, targetId,
-                    hostId = hostId, hostControllerId = floating.controllerId,
-                    predicateEvaluator = predicateEvaluator
-                )
-            ) continue
-            amplifiedAmount = mod.apply(amplifiedAmount)
-        }
-
-        // Cap damage replacements (Divine Presence): clamp the would-be amount to a maximum.
-        // Applied last so it caps the fully-amplified amount. Capping is a replacement, so
-        // prevention shields still apply afterward to the capped amount.
-        for (entityId in state.getBattlefield()) {
-            val container = state.getEntity(entityId) ?: continue
-            val replacementComponent = state.activeReplacementSource(entityId) ?: continue
-            val sourceControllerId = replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementComponent.replacementEffects) {
-                if (effect !is CapDamage) continue
-                if (amplifiedAmount <= effect.maxAmount) continue
-
-                val damageEvent = effect.appliesTo
-                if (damageEvent !is com.wingedsheep.sdk.scripting.EventPattern.DamageEvent) continue
-
-                val damageTypeMatches = when (damageEvent.damageType) {
-                    is DamageType.Any -> true
-                    is DamageType.Combat -> isCombatDamage
-                    is DamageType.NonCombat -> !isCombatDamage
-                }
-                if (!damageTypeMatches) continue
-                if (!damageEvent.amount.matches(amplifiedAmount)) continue
-
-                val sourceMatches = damageSourceMatches(
-                    state, projected, damageEvent.source, sourceId,
-                    hostId = entityId, hostControllerId = sourceControllerId, recipientId = targetId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!sourceMatches) continue
-
-                val recipientMatches = damageRecipientMatches(
-                    state, projected, damageEvent.recipient, targetId,
-                    hostId = entityId, hostControllerId = sourceControllerId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!recipientMatches) continue
-
-                amplifiedAmount = effect.maxAmount
-            }
-        }
-
-        // Minimum-damage replacements (Ojer Axonil, Deepest Might): raise the would-be amount to
-        // a floor. The floor mirror of CapDamage — applied last, only to a positive would-be
-        // amount (a source dealing 0 isn't dealing damage, so it isn't raised).
-        for (entityId in state.getBattlefield()) {
-            val container = state.getEntity(entityId) ?: continue
-            val replacementComponent = state.activeReplacementSource(entityId) ?: continue
-            val sourceControllerId = replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementComponent.replacementEffects) {
-                if (effect !is com.wingedsheep.sdk.scripting.SetMinimumDamage) continue
-                if (amplifiedAmount <= 0) continue
-
-                val floor = effect.dynamicMinimum?.let { dyn ->
-                    predicateEvaluator.amounts.evaluate(
-                        state, dyn,
-                        EffectContext(sourceId = entityId, controllerId = sourceControllerId),
-                        projected
-                    )
-                } ?: effect.minAmount
-                if (amplifiedAmount >= floor) continue
-
-                val damageEvent = effect.appliesTo
-                if (damageEvent !is com.wingedsheep.sdk.scripting.EventPattern.DamageEvent) continue
-
-                val damageTypeMatches = when (damageEvent.damageType) {
-                    is DamageType.Any -> true
-                    is DamageType.Combat -> isCombatDamage
-                    is DamageType.NonCombat -> !isCombatDamage
-                }
-                if (!damageTypeMatches) continue
-                if (!damageEvent.amount.matches(amplifiedAmount)) continue
-
-                val sourceMatches = damageSourceMatches(
-                    state, projected, damageEvent.source, sourceId,
-                    hostId = entityId, hostControllerId = sourceControllerId, recipientId = targetId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!sourceMatches) continue
-
-                val recipientMatches = damageRecipientMatches(
-                    state, projected, damageEvent.recipient, targetId,
-                    hostId = entityId, hostControllerId = sourceControllerId,
-                    predicateEvaluator = predicateEvaluator
-                )
-                if (!recipientMatches) continue
-
-                amplifiedAmount = floor
-            }
-        }
-
-        return amplifiedAmount
-    }
-
     /** Whether a matching life-loss lock forbids any loss, independent of the amount exchanged.
      * A zero multiplier with no positive modifier is the existing life-loss prohibition shape.
      * Amount reductions that merely happen to reduce this particular loss to zero are replacements,
@@ -2985,8 +1936,8 @@ object DamageUtils {
     ): Boolean {
         if (state.isLifeLossLocked(playerId)) return true
         var prevented = false
-        forEachLifeLossReplacement<ModifyLifeLoss>(state, playerId, predicateEvaluator, { it.restrictions }) {
-            if (it.multiplier == 0 && it.modifier <= 0) prevented = true
+        forEachLifeLossReplacement<ModifyLifeLoss>(state, playerId, predicateEvaluator, { it.restrictions }) { effect, _ ->
+            if (effect.multiplier == 0 && effect.modifier <= 0) prevented = true
         }
         return prevented
     }
@@ -3015,34 +1966,33 @@ object DamageUtils {
         if (state.isLifeLossLocked(losingPlayerId)) return 0
 
         var modifiedAmount = amount
-        forEachLifeLossReplacement<ModifyLifeLoss>(state, losingPlayerId, predicateEvaluator, { it.restrictions }) { effect ->
-            modifiedAmount = (modifiedAmount * effect.multiplier) + effect.modifier
-            if (modifiedAmount < 0) modifiedAmount = 0
+        forEachLifeLossReplacement<ModifyLifeLoss>(state, losingPlayerId, predicateEvaluator, { it.restrictions }) { effect, _ ->
+            modifiedAmount = GameLimits.scaleClamped(modifiedAmount, effect.multiplier, effect.modifier).coerceAtLeast(0)
         }
         return modifiedAmount
     }
 
     /**
-     * Whether a [GainLifeInsteadOfLosingLife] turns [playerId]'s non-damage life loss, tagged
-     * [reason], into life gain. The effect's origin is read off the reason: `RADIATION` for the
+     * The controller of a [GainLifeInsteadOfLosingLife] that turns [playerId]'s non-damage life loss,
+     * tagged [reason], into life gain; null when none does. The effect's origin is read off the reason: `RADIATION` for the
      * inherent radiation trigger, `LIFE_LOSS` for every other `LoseLife` effect.
      */
-    private fun lifeLossBecomesGain(
+    private fun lifeLossConverter(
         state: GameState,
         playerId: EntityId,
         reason: LifeChangeReason,
         predicateEvaluator: PredicateEvaluator
-    ): Boolean {
+    ): EntityId? {
         val origin = when (reason) {
             LifeChangeReason.RADIATION -> LifeLossOrigin.RADIATION
             LifeChangeReason.LIFE_LOSS -> LifeLossOrigin.EFFECT
-            else -> return false
+            else -> return null
         }
-        var converts = false
-        forEachLifeLossReplacement<GainLifeInsteadOfLosingLife>(state, playerId, predicateEvaluator, { it.restrictions }) {
-            if (it.origin == origin) converts = true
+        var converter: EntityId? = null
+        forEachLifeLossReplacement<GainLifeInsteadOfLosingLife>(state, playerId, predicateEvaluator, { it.restrictions }) { effect, controllerId ->
+            if (effect.origin == origin) converter = controllerId
         }
-        return converts
+        return converter
     }
 
     /**
@@ -3074,9 +2024,12 @@ object DamageUtils {
         var modifiedAmount = amount
         forEachLifeLossReplacement<LifeLossFloor>(
             state, losingPlayerId, predicateEvaluator, { it.restrictions }, youIncludesSharedLife = true
-        ) { effect ->
-            if (currentLife < effect.floor) return@forEachLifeLossReplacement
-            val maxLossAllowed = currentLife - effect.floor
+        ) { effect, _ ->
+            val floor = effect.dynamicFloor?.let {
+                predicateEvaluator.amounts.evaluate(state, it, EffectContext(sourceId = null, controllerId = losingPlayerId))
+            } ?: effect.floor
+            if (currentLife < floor) return@forEachLifeLossReplacement
+            val maxLossAllowed = currentLife - floor
             if (modifiedAmount > maxLossAllowed) modifiedAmount = maxLossAllowed
         }
         return modifiedAmount
@@ -3198,7 +2151,7 @@ object DamageUtils {
         predicateEvaluator: PredicateEvaluator,
         restrictionsOf: (T) -> List<Condition>,
         youIncludesSharedLife: Boolean = false,
-        action: (T) -> Unit
+        action: (effect: T, controllerId: EntityId) -> Unit
     ) {
         for (active in com.wingedsheep.engine.replacement.ActiveReplacements.all(state) { it is T }) {
             val effect = active.effect as T
@@ -3213,6 +2166,8 @@ object DamageUtils {
                     (youIncludesSharedLife && state.teamLifeOwnerOf(losingPlayerId) == state.teamLifeOwnerOf(sourceControllerId))
                 // Not `!= sourceControllerId`: a teammate is not an opponent (CR 102.3).
                 Player.EachOpponent -> state.isOpponentOf(losingPlayerId, sourceControllerId)
+                Player.EnchantedPlayer -> state.getEntity(active.sourceId)
+                    ?.get<com.wingedsheep.engine.state.components.battlefield.AttachedToComponent>()?.targetId == losingPlayerId
                 else -> false
             }
             if (!playerMatches) continue
@@ -3226,7 +2181,7 @@ object DamageUtils {
                 if (restrictions.any { !predicateEvaluator.conditions.evaluate(state, it, context) }) continue
             }
 
-            action(effect)
+            action(effect, sourceControllerId)
         }
     }
 
@@ -3241,7 +2196,7 @@ object DamageUtils {
      * -1/-1 counters from a wither/infect source are NOT marked damage (CR 120.3d) and are untouched.
      *
      * This is the single home of the action: regeneration (CR 701.19a), the Pyramids destruction
-     * replacement, the cleanup step (CR 514.2) and [applyHealOtherDamage] all route through it. The
+     * replacement, the cleanup step (CR 514.2) and "heal other damage" replacements all route through it. The
      * battlefield-exit component strip in `ZoneMovementUtils` deliberately does *not* — that is a
      * whole-object reset (CR 400.7), not a heal.
      */
@@ -3249,396 +2204,6 @@ object DamageUtils {
         val container = state.getEntity(entityId) ?: return state
         if (container.get<DamageComponent>() == null) return state
         return state.updateEntity(entityId) { it.without<DamageComponent>() }
-    }
-
-    /**
-     * Apply [HealOtherDamage] — "instead that damage is dealt, but all other damage already dealt to
-     * it is healed" (Wolverine, Fierce Fighter). The damage amount is untouched; the replacement's
-     * only job is to wipe the damage marked *before* this event, so the recipient never accumulates
-     * damage across separate damage events.
-     *
-     * **Caller contract:** call this immediately before the damage is marked, and at most once per
-     * damage *event* — not once per instance. `CombatDamageManager.applyCombatDamage` documents why
-     * and enforces it with a per-step set; the noncombat path deals one instance at a time and needs
-     * no bookkeeping.
-     *
-     * Players, planeswalkers and battles never have marked damage, so this is a no-op on them.
-     *
-     * @return the state with marked damage healed if a matching replacement exists, else [state]
-     */
-    fun applyHealOtherDamage(
-        state: GameState,
-        targetId: EntityId,
-        amount: Int,
-        sourceId: EntityId?,
-        isCombatDamage: Boolean,
-        predicateEvaluator: PredicateEvaluator
-    ): GameState {
-        if (amount <= 0) return state
-        // Fast path: nothing marked, nothing to heal — skip the battlefield scan. Not a correctness
-        // guard; `healMarkedDamage` re-checks before touching the entity.
-        if (state.getEntity(targetId)?.get<DamageComponent>() == null) return state
-        val projected = state.projectedState
-
-        for (entityId in state.getBattlefield()) {
-            val container = state.getEntity(entityId) ?: continue
-            val replacementComponent = state.activeReplacementSource(entityId) ?: continue
-            val hostControllerId = replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementComponent.replacementEffects) {
-                if (effect !is HealOtherDamage) continue
-
-                val damageEvent = effect.appliesTo as? EventPattern.DamageEvent ?: continue
-
-                val damageTypeMatches = when (damageEvent.damageType) {
-                    is DamageType.Any -> true
-                    is DamageType.Combat -> isCombatDamage
-                    is DamageType.NonCombat -> !isCombatDamage
-                }
-                if (!damageTypeMatches) continue
-                if (!damageEvent.amount.matches(amount)) continue
-
-                if (!damageRecipientMatches(
-                        state, projected, damageEvent.recipient, targetId, entityId, hostControllerId,
-                        predicateEvaluator = predicateEvaluator
-                    )
-                ) continue
-                if (!damageSourceMatches(
-                        state, projected, damageEvent.source, sourceId, entityId, hostControllerId, targetId,
-                        predicateEvaluator = predicateEvaluator
-                    )
-                ) continue
-
-                return healMarkedDamage(state, targetId)
-            }
-        }
-        return state
-    }
-
-    /**
-     * Check for [ReplaceDamageWithCounters] replacement effects (Force Bubble, Anti-Venom,
-     * Soul-Scar Mage).
-     *
-     * Scans the battlefield for permanents carrying a [ReplaceDamageWithCounters] whose
-     * [com.wingedsheep.sdk.scripting.EventPattern.DamageEvent] matches this damage event —
-     * recipient, source and damage type all have to agree — and, on the first match, replaces the
-     * damage outright (CR 614.1a: the damage is never dealt) with counters on the permanent named
-     * by [ReplaceDamageWithCounters.counterRecipient]. The first match wins because a replacement
-     * gets one shot at an event (CR 614.5) and, after this one applies, the event is no longer a
-     * damage event for any other to see.
-     *
-     * This is a *replacement*, not a prevention effect, so it deliberately runs even when the
-     * damage can't be prevented (Soul-Scar Mage's own ruling says exactly that).
-     *
-     * @param state The current game state
-     * @param targetId The entity receiving damage — a player or a permanent
-     * @param amount The damage amount to replace
-     * @param sourceId The entity dealing damage (matched against the pattern's source filter)
-     * @param isCombatDamage Whether this is combat damage, matched against the pattern's damage
-     *        type. Combat-damage callers must pass `true`, or a noncombat-only replacement
-     *        (Soul-Scar Mage) would swallow combat damage as well.
-     * @return ExecutionResult if replacement was applied, null if no replacement found
-     */
-    fun applyReplaceDamageWithCounters(
-        zones: ZoneTransitionService,
-        state: GameState,
-        targetId: EntityId,
-        amount: Int,
-        sourceId: EntityId?,
-        isCombatDamage: Boolean = false,
-        selectedHost: EntityId? = null,
-        selectedEffect: ReplaceDamageWithCounters? = null,
-        selectedController: EntityId? = null
-    ): EffectResult? {
-        if (amount <= 0) return null
-
-        for (entityId in selectedHost?.let(::listOf) ?: state.getBattlefield()) {
-            val replacementEffects = if (selectedHost != null) listOfNotNull(selectedEffect)
-                else state.activeReplacementSource(entityId)?.replacementEffects ?: continue
-            val sourceControllerId = selectedController ?: replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementEffects) {
-                if (effect !is ReplaceDamageWithCounters) continue
-                if (selectedHost != null && (entityId != selectedHost || effect != selectedEffect)) continue
-
-                if (selectedHost == null) {
-                    val damageEvent = effect.appliesTo
-                    if (damageEvent !is com.wingedsheep.sdk.scripting.EventPattern.DamageEvent) continue
-
-                    // Combat vs noncombat. Soul-Scar Mage only replaces noncombat damage, so a
-                    // replacement that names a type is skipped when this event is the other one.
-                    val damageTypeMatches = when (damageEvent.damageType) {
-                        is DamageType.Any -> true
-                        is DamageType.Combat -> isCombatDamage
-                        is DamageType.NonCombat -> !isCombatDamage
-                    }
-                    if (!damageTypeMatches) continue
-
-                    // "a source you control" (Soul-Scar Mage) / "this permanent" — shared with every
-                    // other damage-replacement scan so the supported filters cannot drift apart.
-                    val sourceMatches = damageSourceMatches(
-                        state = state,
-                        projected = state.projectedState,
-                        filter = damageEvent.source,
-                        sourceId = sourceId,
-                        hostId = entityId,
-                        hostControllerId = sourceControllerId,
-                        recipientId = targetId,
-                        predicateEvaluator = zones.predicateEvaluator
-                    )
-                    if (!sourceMatches) continue
-
-                    // Recipient filter — the shared matcher every damage-replacement scan uses, so
-                    // "to you" (Force Bubble), "to <this creature>" (Anti-Venom), "to a creature an
-                    // opponent controls" (Soul-Scar Mage, read off projected control and type) and "to a
-                    // player" (Szadek) all agree with the prevention and doubling scans.
-                    val recipientMatches = damageRecipientMatches(
-                        state = state,
-                        projected = state.projectedState,
-                        recipient = damageEvent.recipient,
-                        targetId = targetId,
-                        hostId = entityId,
-                        hostControllerId = sourceControllerId,
-                        predicateEvaluator = zones.predicateEvaluator
-                    )
-                    if (!recipientMatches) continue
-
-                }
-
-                // Which permanent the counters land on. "That creature" (Soul-Scar Mage) is the
-                // damaged permanent; every "this permanent" printing is the replacement's host.
-                // A player has nowhere to put counters, so a DamagedPermanent replacement declines
-                // rather than dropping the damage on the floor.
-                val counterHolderId = when (effect.counterRecipient) {
-                    DamageCounterRecipient.ReplacementHost -> entityId
-                    DamageCounterRecipient.DamagedPermanent -> targetId
-                }
-                val counterHolder = state.getEntity(counterHolderId) ?: continue
-                if (effect.counterRecipient == DamageCounterRecipient.DamagedPermanent &&
-                    counterHolder.get<LifeTotalComponent>() != null
-                ) continue
-
-                // Match found — replace damage with counters
-                val events = mutableListOf<EngineGameEvent>()
-                var newState = state
-
-                val counterType = effect.counterType
-
-                // The damage is replaced by a counter placement, which the placement replacements
-                // see like any other (Hardened Scales with Phytohydra's +1/+1 counters).
-                val entityName = counterHolder.get<CardComponent>()?.name ?: ""
-                val placed = ReplacementEffectUtils.applyCounterPlacementModifiers(
-                    state, counterHolderId, counterType, amount,
-                    placerId = sourceControllerId, predicateEvaluator = zones.predicateEvaluator, byEffect = true
-                )
-                val currentCounters = counterHolder.get<CountersComponent>() ?: CountersComponent()
-                val updatedCounters = if (placed > 0) currentCounters.withAdded(counterType, placed) else currentCounters
-                if (placed > 0) {
-                    newState = newState.updateEntity(counterHolderId) { c ->
-                        c.with(updatedCounters)
-                    }
-                    val (afterMark, firstThisTurn, firstOfTypeThisTurn) =
-                        recordCounterPlacement(newState, counterHolderId, counterType, placerId = sourceControllerId)
-                    newState = afterMark
-
-                    events.add(CountersAddedEvent(counterHolderId, effect.counterType, placed, entityName, firstThisTurn, firstOfTypeThisTurn = firstOfTypeThisTurn, placedBy = sourceControllerId))
-                }
-
-                // Check sacrifice threshold (state-triggered ability approximation)
-                val totalCounters = updatedCounters.getCount(counterType)
-                val threshold = effect.sacrificeThreshold
-                if (threshold != null && totalCounters >= threshold) {
-                    newState = ZoneTransitionService.trackPermanentSacrifice(
-                        newState, listOf(entityId), sourceControllerId
-                    )
-                    // Delegate zone movement to ZoneTransitionService for full cleanup
-                    val transitionResult = zones.moveToZone(
-                        newState, entityId, Zone.GRAVEYARD
-                    )
-                    newState = transitionResult.state
-                    events.add(
-                        PermanentsSacrificedEvent(
-                            sourceControllerId,
-                            listOf(entityId),
-                            listOf(entityName)
-                        )
-                    )
-                    events.addAll(transitionResult.events)
-                }
-
-                // "…and that player mills that many cards" (Szadek, Lord of Secrets) — the same
-                // replacement's second result, so it only happens when the damage was headed for a
-                // player. The count goes through the mill-amount replacements like any other mill,
-                // and the top cards are snapshotted before moving so a shrinking library isn't
-                // re-read.
-                if (effect.damagedPlayerMills && targetId in state.turnOrder) {
-                    val (milledState, millEvents) = millAsReplacementResult(
-                        zones, newState, listOf(targetId), amount, Player.TriggeringPlayer,
-                        hostId = entityId, controllerId = sourceControllerId, subjectId = targetId
-                    )
-                    newState = milledState
-                    events.addAll(millEvents)
-                }
-
-                return EffectResult.success(newState, events)
-            }
-        }
-
-        return null
-    }
-
-    /**
-     * "…and [millers] mill [count] cards" as the rest of a damage replacement (Szadek, The
-     * Mindskinner). Each miller's count goes through their mill-amount replacements
-     * ([KeywordActionAmountModifier]) like any other mill, and the top cards are snapshotted before
-     * moving so a shrinking library isn't re-read; all millers' cards move as one mill.
-     *
-     * Damage arithmetic can't pause for a question, so when the order of some miller's mill
-     * replacements changes their count (a doubler next to a "+4", CR 616.1) the mill is queued as a
-     * [PendingReplacementRider] instead — an ordinary mill of [count] by [millerRef] (read relative to
-     * [controllerId], with [subjectId] as the triggering player) that asks each such miller and runs
-     * before the next instruction, state-based actions and triggers, as the rest of the same
-     * replacement.
-     */
-    private fun millAsReplacementResult(
-        zones: ZoneTransitionService,
-        state: GameState,
-        millers: List<EntityId>,
-        count: Int,
-        millerRef: Player,
-        hostId: EntityId,
-        controllerId: EntityId,
-        subjectId: EntityId,
-    ): Pair<GameState, List<EngineGameEvent>> {
-        val counts = millers.associateWith {
-            KeywordActionAmountModifier.millIfUnambiguous(state, it, count, zones.predicateEvaluator)
-        }
-        if (counts.values.any { it == null }) {
-            val rider = PendingReplacementRider(
-                effect = com.wingedsheep.sdk.dsl.Patterns.Library.mill(
-                    com.wingedsheep.sdk.scripting.values.DynamicAmount.Fixed(count), EffectTarget.PlayerRef(millerRef)
-                ),
-                hostId = hostId, controllerId = controllerId, subjectId = subjectId,
-                replacementChain = state.activeReplacementChain,
-            )
-            return state.copy(pendingReplacementRiders = state.pendingReplacementRiders + rider) to emptyList()
-        }
-        var newState = state
-        val events = mutableListOf<EngineGameEvent>()
-        val milledCards = mutableListOf<EntityId>()
-        for (millerId in millers) {
-            val topCards = newState.getLibrary(millerId).take(counts.getValue(millerId)!!)
-            milledCards += topCards
-            for (cardId in topCards) {
-                val result = zones.moveToZone(newState, cardId, Zone.GRAVEYARD)
-                newState = result.state
-                events.addAll(result.events)
-            }
-        }
-        val (trackedState, milledEvent) = ZoneTransitionService.trackMill(newState, events, milledCards)
-        milledEvent?.let(events::add)
-        return trackedState to events
-    }
-
-    /**
-     * The outcome of [applyReplaceDamageWithMill]: the state after the mill, its events, and whether
-     * the damage was prevented. Unpreventable damage still mills but is not prevented — the caller
-     * then keeps dealing it.
-     */
-    data class MillReplacement(
-        val state: GameState,
-        val events: List<EngineGameEvent>,
-        val damagePrevented: Boolean
-    )
-
-    /**
-     * Check for [ReplaceDamageWithMill] replacement effects (The Mindskinner, Angel of Suffering).
-     *
-     * Scans the battlefield for permanents whose replacement effect matches the damage
-     * ([ReplaceDamageWithMill.appliesTo]); a match prevents the damage and has
-     * [ReplaceDamageWithMill.miller] mill [ReplaceDamageWithMill.multiplier] times [amount] cards.
-     * [targetId] is the damage recipient (a player), [sourceId] the damage source. Returns null when
-     * none matches.
-     *
-     * Preventable damage is replaced once: the first match prevents it, leaving nothing for a second
-     * copy to replace (The Mindskinner's ruling). Damage that [cantBePrevented] is still dealt, so the
-     * event survives every application — each matching effect mills, and the caller deals the damage.
-     * An "instead" effect ([ReplaceDamageWithMill.prevents] = false, Undead Alchemist) replaces even
-     * unpreventable damage.
-     *
-     * Mirrors [applyReplaceDamageWithCounters]; like it, damage-type filtering is not applied
-     * (the modelled cards replace damage of any type).
-     */
-    fun applyReplaceDamageWithMill(
-        zones: ZoneTransitionService,
-        state: GameState,
-        targetId: EntityId,
-        amount: Int,
-        sourceId: EntityId?,
-        cantBePrevented: Boolean = isDamagePreventionDisabled(state, targetId, sourceId, predicateEvaluator = zones.predicateEvaluator),
-        selectedHost: EntityId? = null,
-        selectedEffect: ReplaceDamageWithMill? = null,
-        selectedController: EntityId? = null
-    ): MillReplacement? {
-        if (amount <= 0) return null
-        val projected = state.projectedState
-        var newState = state
-        val events = mutableListOf<EngineGameEvent>()
-        var applied = false
-
-        for (entityId in selectedHost?.let(::listOf) ?: state.getBattlefield()) {
-            val replacementEffects = if (selectedHost != null) listOfNotNull(selectedEffect)
-                else state.activeReplacementSource(entityId)?.replacementEffects ?: continue
-            val sourceControllerId = selectedController ?: replacementHostController(state, entityId) ?: continue
-
-            for (effect in replacementEffects) {
-                if (effect !is ReplaceDamageWithMill) continue
-                if (selectedHost != null && (entityId != selectedHost || effect != selectedEffect)) continue
-
-                if (selectedHost == null) {
-                    val damageEvent = effect.appliesTo
-                    if (damageEvent !is EventPattern.DamageEvent) continue
-                    if (!damageEvent.amount.matches(amount)) continue
-
-                    val sourceMatches = damageSourceMatches(
-                        state, projected, damageEvent.source, sourceId,
-                        hostId = entityId, hostControllerId = sourceControllerId, recipientId = targetId,
-                        predicateEvaluator = zones.predicateEvaluator
-                    )
-                    if (!sourceMatches) continue
-
-                    val recipientMatches = damageRecipientMatches(
-                        state, projected, damageEvent.recipient, targetId,
-                        hostId = entityId, hostControllerId = sourceControllerId,
-                        predicateEvaluator = zones.predicateEvaluator
-                    )
-                    if (!recipientMatches) continue
-
-                }
-
-                val millers = when (effect.miller) {
-                    Player.You -> listOf(sourceControllerId)
-                    // "that player mills" — the damaged player; damage to a permanent has no one to mill.
-                    Player.TriggeringPlayer -> if (targetId in state.turnOrder) listOf(targetId) else continue
-                    else -> state.getOpponents(sourceControllerId)
-                }
-                // One mill instruction for every miller (CR 603.2c: a single milled event), its
-                // count resized by each miller's mill replacements (Bruvac) like any other mill.
-                val (milledState, millEvents) = millAsReplacementResult(
-                    zones, newState, millers, amount * effect.multiplier, effect.miller,
-                    hostId = entityId, controllerId = sourceControllerId, subjectId = targetId
-                )
-                newState = milledState
-                events += millEvents
-                applied = true
-                // An "instead" replacement (prevents = false) isn't prevention, so it replaces even
-                // damage that can't be prevented.
-                if (!cantBePrevented || !effect.prevents) return MillReplacement(newState, events, damagePrevented = true)
-                break
-            }
-        }
-
-        return if (applied) MillReplacement(newState, events, damagePrevented = false) else null
     }
 
 }

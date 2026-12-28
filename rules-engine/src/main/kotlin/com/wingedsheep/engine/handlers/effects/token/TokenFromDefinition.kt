@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.handlers.effects.token
 
+import com.wingedsheep.engine.state.components.identity.entryReplacements
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.engine.state.components.battlefield.DevouredComponent
 import com.wingedsheep.engine.core.suspendForDecision
@@ -61,6 +62,9 @@ import com.wingedsheep.sdk.scripting.EntersWithDevour
  *    for the controller to pick what to sacrifice — see [mint]'s `devourCounters` parameter for
  *    why that pause happens *before* the token is placed.
  *
+ * Its generic "as this enters, …" ([com.wingedsheep.sdk.scripting.OnEnterRun]) is run by the caller,
+ * like every other created token's ([TokenEntryGroups.finishEntries]).
+ *
  * "When ~ enters" *triggered* abilities fire off the emitted [ZoneChangeEvent] (when there is no
  * choice) or from the [EntersWithChoiceOnBattlefieldContinuation] resumer (when a choice paused —
  * we deliberately omit the [ZoneChangeEvent] in that case so the triggers aren't detected twice).
@@ -81,6 +85,8 @@ object TokenFromDefinition {
      *   therefore pauses on [DevourMintedTokenContinuation], and its resumer calls back in with
      *   the sacrificed permanents' snapshots — placed alongside the token's printed enters-with counters, before
      *   its ETB triggers can see it. A definition with no devour never pauses and this stays null.
+     * @param entryGroup the creation event the token belongs to ([TokenEntryGroups]); tokens that
+     *   already entered in it don't modify how this one enters.
      */
     fun mint(
         state: GameState,
@@ -89,17 +95,19 @@ object TokenFromDefinition {
         cardRegistry: CardRegistry,
         staticAbilityHandler: StaticAbilityHandler? = null,
         devoured: List<com.wingedsheep.engine.state.components.stack.EntitySnapshot>? = null,
-        predicateEvaluator: PredicateEvaluator
+        predicateEvaluator: PredicateEvaluator,
+        entryGroup: String? = null,
     ): EffectResult {
+        val board = TokenEntryGroups.boardBefore(state, entryGroup)
         // A battlefield-entry replacement sends the token elsewhere instead (Hallowed Moonlight).
         // Judged first, on the token as it would enter: a token that never enters asks no
         // as-enters question (devour) and fires no ETB trigger. Skipped on the devour resume,
         // which was only reached because the token wasn't diverted.
         val unplaced = if (devoured == null) {
-            buildUnplaced(state, cardDef, controllerId, cardRegistry, staticAbilityHandler, predicateEvaluator)
+            buildUnplaced(state, cardDef, controllerId, cardRegistry, staticAbilityHandler, predicateEvaluator, board)
         } else null
         if (unplaced != null) {
-            TokenEntryRedirect.divert(unplaced.second, unplaced.first, state, predicateEvaluator, cardRegistry)?.let { diverted ->
+            TokenEntryRedirect.divert(unplaced.second, unplaced.first, board, predicateEvaluator, cardRegistry)?.let { diverted ->
                 return EffectResult.success(diverted.state, listOf(diverted.event))
             }
         }
@@ -107,10 +115,10 @@ object TokenFromDefinition {
         // As-enters: Devour (CR 702.82) and its variants, raised before the token is minted — see
         // [devoured]. Skipped when the controller has nothing to sacrifice; devour then just
         // adds no counters, which is also what choosing zero permanents does (CR 702.82a).
-        val devour = cardDef.script.replacementEffects.filterIsInstance<EntersWithDevour>().firstOrNull()
+        val devour = cardDef.entryReplacements(state, entrantId = null).filterIsInstance<EntersWithDevour>().firstOrNull()
         if (devoured == null && devour != null) {
             val candidates = PermanentEntryReplacements.devourSacrificeCandidates(
-                state, controllerId, devour, enteringId = null,
+                TokenEntryGroups.withoutEntrants(state, entryGroup), controllerId, devour, enteringId = null,
                 predicateEvaluator = predicateEvaluator
             )
             if (candidates.isNotEmpty()) {
@@ -133,7 +141,8 @@ object TokenFromDefinition {
                     cardDefinitionId = cardDef.name,
                     controllerId = controllerId,
                     multiplier = devour.multiplier,
-                    counterType = devour.counterType
+                    counterType = devour.counterType,
+                    entryGroup = entryGroup
                 )
 
                 return EffectResult.from(state.suspendForDecision(decision, continuation, emptyList()))
@@ -142,19 +151,19 @@ object TokenFromDefinition {
 
         // The devour question didn't pause, so state is unchanged and the token built above stands.
         val (tokenId, built) = unplaced
-            ?: buildUnplaced(state, cardDef, controllerId, cardRegistry, staticAbilityHandler, predicateEvaluator)
+            ?: buildUnplaced(state, cardDef, controllerId, cardRegistry, staticAbilityHandler, predicateEvaluator, board)
         var newState = BattlefieldEntry.place(built, controllerId, tokenId)
 
         // As-enters: enters tapped (CR 614). The payLifeCost (shock-land) form is land-only. Read from
         // the identity the token entered with — a granted entry copy replaced the minted definition.
         val enteringDef = newState.getEntity(tokenId)?.get<CardComponent>()
             ?.let { cardRegistry.getCard(it.cardDefinitionId) } ?: cardDef
-        val entersTapped = enteringDef.script.replacementEffects.filterIsInstance<EntersTapped>().firstOrNull()
+        val entersTapped = enteringDef.entryReplacements(newState, tokenId).filterIsInstance<EntersTapped>().firstOrNull()
         var enteredTapped = false
         if (entersTapped != null && entersTapped.payLifeCost == null) {
             val shouldEnterTapped = entersTapped.unlessCondition?.let { condition ->
                 !predicateEvaluator.conditions.evaluate(
-                    newState, condition, EffectContext(sourceId = tokenId, controllerId = controllerId)
+                    EntersWithReplacements.prospectiveEntryView(newState, tokenId, board), condition, EffectContext(sourceId = tokenId, controllerId = controllerId)
                 )
             } ?: true
             if (shouldEnterTapped) {
@@ -167,14 +176,14 @@ object TokenFromDefinition {
         // (Authority of the Consuls taps an opponent's minted creature token). Passing the self
         // enters-tapped result lets an "enters untapped" replacement override it per CR 614.
         newState = EnterTappedReplacements.applyCreatedTokenEntryTap(
-            newState, tokenId, controllerId, definedTapped = enteredTapped,
+            newState, tokenId, controllerId, beforeEntry = board, definedTapped = enteredTapped,
             predicateEvaluator = predicateEvaluator
         )
 
         // As-enters: the token's own + global "enters with counters" (CR 614).
         val (stateWithCounters, entersWithEvents) = EntersWithReplacements.applyOnEntry(
             newState, tokenId, controllerId, cardRegistry,
-            predicateEvaluator = predicateEvaluator
+            predicateEvaluator = predicateEvaluator, replacementSourceState = board
         )
         newState = stateWithCounters
         val counterEvents = entersWithEvents.toMutableList()
@@ -185,8 +194,8 @@ object TokenFromDefinition {
         if (devour != null && !devoured.isNullOrEmpty()) {
             newState = newState.updateEntity(tokenId) { it.with(DevouredComponent(devoured)) }
             val (devourState, devourEvents) = EntersWithReplacements.placeEntryCounters(
-                newState, tokenId, devour.counterType, devoured.size * devour.multiplier, controllerId, cardDef.name,
-                predicateEvaluator = predicateEvaluator
+                newState, tokenId, devour.counterType, devour.counterCount(devoured.size), controllerId, cardDef.name,
+                predicateEvaluator = predicateEvaluator, replacementSourceState = board
             )
             newState = devourState
             counterEvents.addAll(devourEvents)
@@ -201,7 +210,7 @@ object TokenFromDefinition {
         // you control have riot" — CR 702.136b, each granted instance is a separate choice). Computed
         // by the shared helper so a minted token and a token copy resolve as-enters choices the same
         // way.
-        val choicePlan = TokenEntryReplacements.firstEntersWithChoice(newState, tokenId, cardRegistry, predicateEvaluator = predicateEvaluator)
+        val choicePlan = TokenEntryReplacements.firstEntersWithChoice(newState, tokenId, board, cardRegistry, predicateEvaluator = predicateEvaluator)
         if (choicePlan != null) {
             val cardComponent = newState.getEntity(tokenId)?.get<CardComponent>()
             if (cardComponent != null) {
@@ -215,6 +224,7 @@ object TokenFromDefinition {
                     carryEvents = counterEvents,
                     syntheticRiot = choicePlan.syntheticRiot,
                     syntheticRiotRemaining = choicePlan.syntheticRiotRemaining,
+                    entryGroup = entryGroup,
                 )
                 if (paused != null) return EffectResult.from(paused)
             }
@@ -223,14 +233,14 @@ object TokenFromDefinition {
         // counter (chapter I then triggers). BattlefieldEntry.place is the ad-hoc insertion path
         // and intentionally skips enters-with-counters setup, so apply the shared Saga-entry
         // helper here — the same one the standard moveToZone pipeline uses. No-op for non-Sagas.
-        val (sagaState, sagaEvents) = ZoneMovementUtils.applySagaEntryIfNeeded(newState, tokenId, predicateEvaluator)
+        val (sagaState, sagaEvents) = ZoneMovementUtils.applySagaEntryIfNeeded(newState, tokenId, predicateEvaluator, replacementSourceState = board)
         newState = sagaState
 
         // CR 306.5b: same for a minted planeswalker — it enters with its printed loyalty counters,
         // or state-based actions (CR 704.5i) bin it on arrival. No-op for non-planeswalkers.
         val (entryCounterState, entryCounterEvents) = ZoneMovementUtils.applyIntrinsicEntryCountersIfNeeded(
             newState, tokenId, controllerId, cardRegistry,
-            predicateEvaluator = predicateEvaluator
+            predicateEvaluator = predicateEvaluator, replacementSourceState = board
         )
         newState = entryCounterState
 
@@ -259,7 +269,8 @@ object TokenFromDefinition {
         controllerId: EntityId,
         cardRegistry: CardRegistry,
         staticAbilityHandler: StaticAbilityHandler?,
-        predicateEvaluator: PredicateEvaluator
+        predicateEvaluator: PredicateEvaluator,
+        board: GameState
     ): Pair<EntityId, GameState> {
         val (tokenId, stateWithId) = state.newEntity()
 
@@ -286,6 +297,6 @@ object TokenFromDefinition {
 
         val withEntity = stateWithId.withEntity(tokenId, container)
         return tokenId to com.wingedsheep.engine.handlers.effects.copy.GrantedEntryCopy
-            .applyBeforeEntry(withEntity, tokenId, cardRegistry, predicateEvaluator)
+            .applyBeforeEntry(withEntity, tokenId, cardRegistry, predicateEvaluator, board)
     }
 }

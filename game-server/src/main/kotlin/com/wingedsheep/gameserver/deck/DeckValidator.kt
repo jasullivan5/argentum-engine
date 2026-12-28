@@ -239,6 +239,12 @@ class DeckValidator @Autowired constructor(
                     cardName = cardName
                 )
             }
+            if (card.script.conspiracy != null) {
+                errors += DeckValidationIssue(
+                    code = "CONSPIRACY_IN_DECK", message = "$cardName cannot be in a deck", cardName = cardName,
+                )
+                continue
+            }
             // Ante cards (CR 407.3) belong only in a game played for ante. In one, their format
             // legality is moot: every format bans them solely for being ante cards.
             if (card.requiresAnte) {
@@ -257,6 +263,17 @@ class DeckValidator @Autowired constructor(
             }
         }
 
+        for (name in countsByBaseName.keys + sideboard + commanders) {
+            val card = cardRegistry.getCard(name) ?: continue
+            if (card.typeLine.cardTypes.any { it.isSupplementary }) {
+                errors += DeckValidationIssue(
+                    code = "SUPPLEMENTARY_CARD",
+                    message = "${card.name} belongs in a planar or scheme deck",
+                    cardName = name,
+                )
+            }
+        }
+
         // CR 407.3 covers the sideboard too. Skip names already reported from the deck itself.
         if (!playingForAnte) {
             sideboard
@@ -267,8 +284,11 @@ class DeckValidator @Autowired constructor(
                 .forEach { errors += requiresAnteIssue(it) }
         }
 
+        val unlimitedSize = format?.isCommanderShape == true && commanderAware &&
+            commanders.any { cardRegistry.getCard(it)?.script?.commanderDeckRule?.noMaximumSize == true }
         when {
-            profile.exactSize != null && totalCards != profile.exactSize -> {
+            profile.exactSize != null && totalCards != profile.exactSize &&
+                !(unlimitedSize && totalCards > profile.exactSize) -> {
                 errors += DeckValidationIssue(
                     code = if (totalCards < profile.exactSize) "TOO_FEW_CARDS" else "TOO_MANY_CARDS",
                     message = "${profile.formatLabel ?: "Deck"} requires exactly ${profile.exactSize} cards (have $totalCards)",
@@ -603,16 +623,27 @@ class DeckValidator @Autowired constructor(
         }
 
         val commanderNames = commanderCards.map { it.name }.toSet()
-        val allowed: Set<Color> = CommanderEligibility.identityOf(commanderCards)
+        val allowed = allowedCommanderColors(commanderCards, countsByBaseName.keys)
+        val rules = commanderCards.mapNotNull { it.script.commanderDeckRule }
+        // One shared choice for the entire deck, never one choice per spell.
+        val extraColors = rules.sumOf { it.additionalInstantSorceryColors }
+        val spellColors = if (extraColors == 0) allowed else {
+            val needed = countsByBaseName.keys.mapNotNull { cardRegistry.getCard(it) }
+                .filter { it.typeLine.isInstant || it.typeLine.isSorcery }
+                .flatMapTo(mutableSetOf()) { it.colorIdentity } - allowed
+            allowed + needed.take(extraColors)
+        }
         val commanderLabel = commanderCards.joinToString(" and ") { it.name }
         for ((cardName, _) in countsByBaseName) {
             if (cardName in commanderNames) continue
             val card = cardRegistry.getCard(cardName) ?: continue
-            val violating = card.colorIdentity - allowed
+            if (rules.any { it.ignoresIdentity(card) }) continue
+            val legalColors = if (card.typeLine.isInstant || card.typeLine.isSorcery) spellColors else allowed
+            val violating = card.colorIdentity - legalColors
             if (violating.isNotEmpty()) {
                 errors += DeckValidationIssue(
                     code = "COLOR_IDENTITY_VIOLATION",
-                    message = colorIdentityMessage(cardName, violating, commanderLabel, allowed),
+                    message = colorIdentityMessage(cardName, violating, commanderLabel, legalColors),
                     cardName = cardName,
                 )
             }
@@ -678,7 +709,7 @@ class DeckValidator @Autowired constructor(
             }
             val commanderCards = commanders.mapNotNull { cardRegistry.getCard(it) }
             if (commanderCards.isNotEmpty()) {
-                val allowed = CommanderEligibility.identityOf(commanderCards)
+                val allowed = allowedCommanderColors(commanderCards, countsByBaseName.keys + companion)
                 val violating = card.colorIdentity - allowed
                 if (violating.isNotEmpty()) {
                     errors += DeckValidationIssue(
@@ -704,6 +735,14 @@ class DeckValidator @Autowired constructor(
                 )
             }
         }
+    }
+
+    private fun allowedCommanderColors(commanders: List<CardDefinition>, cards: Collection<String>): Set<Color> {
+        val fixed = CommanderEligibility.identityOf(commanders)
+        val choices = commanders.count { it.script.chooseCommanderColor }
+        if (choices == 0) return fixed
+        val needed = cards.flatMap { cardRegistry.getCard(it)?.colorIdentity.orEmpty() }.toSet() - fixed
+        return fixed + needed.take(choices)
     }
 
     private fun colorIdentityMessage(

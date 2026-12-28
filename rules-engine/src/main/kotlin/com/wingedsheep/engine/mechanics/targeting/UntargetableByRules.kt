@@ -1,5 +1,6 @@
 package com.wingedsheep.engine.mechanics.targeting
 
+import com.wingedsheep.sdk.scripting.effects.TargetingKind
 import com.wingedsheep.engine.handlers.TargetingSourceType
 import com.wingedsheep.engine.state.GameState
 import com.wingedsheep.engine.state.components.identity.CardComponent
@@ -7,7 +8,6 @@ import com.wingedsheep.sdk.core.Color
 import com.wingedsheep.sdk.core.Subtype
 import com.wingedsheep.engine.handlers.PredicateContext
 import com.wingedsheep.engine.mechanics.ControllerGrants
-import com.wingedsheep.engine.mechanics.durations.GrantDurationGate
 import com.wingedsheep.engine.handlers.PredicateEvaluator
 import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.CardsInZonesCantBeTargeted
@@ -19,6 +19,7 @@ import com.wingedsheep.sdk.scripting.predicates.CardPredicate
 import com.wingedsheep.sdk.scripting.targets.TargetObject
 import com.wingedsheep.sdk.scripting.targets.TargetOther
 import com.wingedsheep.sdk.scripting.targets.TargetRequirement
+import com.wingedsheep.sdk.scripting.text.TextReplacer
 
 /**
  * The one reading of [com.wingedsheep.sdk.scripting.CantBeTargetedBy] — "can't be the target of
@@ -41,19 +42,51 @@ import com.wingedsheep.sdk.scripting.targets.TargetRequirement
  * lock's controller rather than each permanent's.
  */
 object UntargetableByRules {
+    /**
+     * Whether [source] may not target players or permanents right now (Peace Talks). Cards in other
+     * zones and spells or abilities on the stack remain legal targets. A caller that doesn't know
+     * what kind of object is targeting passes [TargetingSourceType.ANY]; [sourceId] then says
+     * whether it is a spell.
+     */
+    fun targetingProhibited(state: GameState, source: TargetingSourceType, sourceId: EntityId?): Boolean {
+        val prohibited = state.untargetableThroughTurn
+        if (prohibited.isEmpty()) return false
+        return when (source) {
+            TargetingSourceType.SPELL -> TargetingKind.SPELLS in prohibited
+            TargetingSourceType.ACTIVATED_ABILITY -> TargetingKind.ACTIVATED_ABILITIES in prohibited
+            TargetingSourceType.ANY -> TargetingKind.SPELLS in prohibited && sourceId != null &&
+                SourceKindProtection.isSpell(state, sourceId)
+            else -> false
+        }
+    }
 
     /** The projected keyword a permanent carries for [quality]. */
     fun keyword(quality: UntargetableBy): String = when (quality) {
-        is UntargetableBy.SpellsWithSubtype ->
-            "CANT_BE_TARGETED_BY_SUBTYPE_SPELLS_${quality.subtype.value.uppercase()}"
-        is UntargetableBy.TargetingOnly ->
-            "CANT_BE_TARGETED_BY_TARGETING_ONLY_${quality.subtype.value.uppercase()}"
+        UntargetableBy.Spells -> "CANT_BE_TARGETED_BY_SPELLS"
+        is UntargetableBy.SpellsWithSubtype -> SUBTYPE_SPELLS + quality.subtype.value.uppercase()
+        is UntargetableBy.TargetingOnly -> TARGETING_ONLY + quality.subtype.value.uppercase()
         is UntargetableBy.SourcesOfColor -> when (val scope = quality.scope) {
             is ProtectionScope.Color -> colorKeywords.getValue(scope.color)
             is ProtectionScope.NonColor -> nonColorKeywords.getValue(scope.color)
             else -> error("UntargetableBy.SourcesOfColor rejects $scope at construction")
         }
     }
+
+    /** [keyword] with the color or subtype it names changed (CR 612.1), or null when it isn't one of these. */
+    fun replaceWords(keyword: String, replacer: TextReplacer): String? {
+        if (!keyword.startsWith("CANT_BE_TARGETED_BY_")) return null
+        for (prefix in listOf(SUBTYPE_SPELLS, TARGETING_ONLY)) {
+            if (keyword.startsWith(prefix)) return prefix + replacer.replaceCreatureType(keyword.removePrefix(prefix)).uppercase()
+        }
+        for (keywords in listOf(colorKeywords, nonColorKeywords)) {
+            val color = keywords.entries.firstOrNull { it.value == keyword }?.key ?: continue
+            return keywords.getValue(replacer.replaceColor(color))
+        }
+        return null
+    }
+
+    private const val SUBTYPE_SPELLS = "CANT_BE_TARGETED_BY_SUBTYPE_SPELLS_"
+    private const val TARGETING_ONLY = "CANT_BE_TARGETED_BY_TARGETING_ONLY_"
 
     private val colorKeywords: Map<Color, String> =
         Color.entries.associateWith { "CANT_BE_TARGETED_BY_COLOR_${it.name}_SOURCES" }
@@ -130,8 +163,9 @@ object UntargetableByRules {
             sourceId != null -> sourceSubtypes(state, sourceId)
             else -> emptySet()
         }
-        if (required.isEmpty() && subtypes.isEmpty()) return colorKeywords
-        return colorKeywords + subtypes.map { keyword(UntargetableBy.SpellsWithSubtype(Subtype(it))) } +
+        val general = if (isSpell) colorKeywords + keyword(UntargetableBy.Spells) else colorKeywords
+        if (required.isEmpty() && subtypes.isEmpty()) return general
+        return general + subtypes.map { keyword(UntargetableBy.SpellsWithSubtype(Subtype(it))) } +
             required.map { keyword(UntargetableBy.TargetingOnly(it)) }
     }
 
@@ -193,11 +227,9 @@ object UntargetableByRules {
                 }
             }
         }
-        for (grant in state.grantedStaticAbilities) {
+        for (grant in projected.liveStaticGrants) {
             val ability = grant.ability
-            if (ability is CardsInZonesCantBeTargeted && grant.entityId in state.turnOrder &&
-                GrantDurationGate.holds(state, grant.entityId, grant.sourceId, grant.duration)
-            ) {
+            if (ability is CardsInZonesCantBeTargeted && grant.entityId in state.turnOrder) {
                 (locks ?: mutableListOf<ZoneLock>().also { locks = it })
                     .add(ZoneLock(grant.entityId, grant.entityId, ability))
             }

@@ -4,6 +4,7 @@ import com.wingedsheep.sdk.model.EntityId
 import com.wingedsheep.sdk.scripting.GameObjectFilter
 import com.wingedsheep.sdk.scripting.conditions.Condition
 import com.wingedsheep.sdk.scripting.filters.unified.TargetFilter
+import com.wingedsheep.sdk.scripting.predicates.ControllerPredicate
 import com.wingedsheep.sdk.scripting.text.TextReplaceable
 import com.wingedsheep.sdk.scripting.text.TextReplacer
 import com.wingedsheep.sdk.scripting.values.CardNumericProperty
@@ -13,31 +14,6 @@ import com.wingedsheep.sdk.scripting.util.pluralNounPhrase
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/**
- * Who chooses the target(s) for a [TargetRequirement].
- *
- * Defaults to [Controller] — the player casting the spell or activating the ability picks the
- * target, as in the overwhelming majority of cards. [Opponent] models the rare "… of an
- * opponent's choice" wording (Cuombajj Witches): the target is still a real target of the
- * controller's spell/ability — announced at the same time, equally respondable, and its legality
- * (hexproof/protection/shroud) is evaluated relative to the *controller*, per CR 115 — but it is
- * an opponent who selects which legal object/player it is. In a multiplayer game the controller
- * first chooses which opponent makes the selection (CR 601.6a / 602.3a), and that selection happens
- * after the controller's own choices (CR 601.6b / 602.3b: the controller goes first, then the other
- * player).
- *
- * [TriggeringPlayer] and [ControllerOfTriggeringEntity] are the triggered-ability cases: a trigger
- * whose printed text hands the choice to somebody other than the ability's controller. They are two
- * cases rather than one because a trigger names its player in two different ways, exactly as
- * [com.wingedsheep.sdk.scripting.targets.EffectTarget] already splits `TriggeringEntity` from
- * `ControllerOfTriggeringEntity`: a step trigger's "that player" *is* the triggering entity, while
- * an enters trigger's "its controller" has to be read off the permanent that entered. Collapsing
- * them would make the right answer depend on the trigger's event shape rather than on the card.
- *
- * The chooser is orthogonal to legality: target-finding and validation ignore it (they always run
- * relative to the controller). Only the announcement layer reads it, to route the selection
- * decision to the right player.
- */
 /**
  * An aggregate cap on a multi-target choice: the chosen targets' summed [property] may not exceed
  * [amount] — "… with total mana value 6 or less" (Kairi, the Swirling Sky), "… with total power 10
@@ -54,9 +30,14 @@ import kotlinx.serialization.Serializable
  * over the same [CardNumericProperty] axis.
  */
 @Serializable
-data class TotalCap(val property: CardNumericProperty, val amount: DynamicAmount) {
+data class TotalCap(val property: CardNumericProperty, val amount: DynamicAmount) : TextReplaceable<TotalCap> {
     /** "total power 10 or less". */
     val description: String get() = "total ${property.description} ${amount.description} or less"
+
+    override fun applyTextReplacement(replacer: TextReplacer): TotalCap {
+        val newAmount = amount.applyTextReplacement(replacer)
+        return if (newAmount !== amount) copy(amount = newAmount) else this
+    }
 
     companion object {
         /** "… with total mana value [amount] or less". */
@@ -67,10 +48,54 @@ data class TotalCap(val property: CardNumericProperty, val amount: DynamicAmount
     }
 }
 
+/**
+ * Who chooses the target(s) for a [TargetRequirement].
+ *
+ * Defaults to [Controller] — the player casting the spell or activating the ability picks the
+ * target, as in the overwhelming majority of cards. [Opponent] models the rare "… of an
+ * opponent's choice" wording (Cuombajj Witches): the target is still a real target of the
+ * controller's spell/ability — announced at the same time, equally respondable, and its legality
+ * (hexproof/protection/shroud) is evaluated relative to the *controller*, per CR 115 — but it is
+ * an opponent who selects which legal object/player it is. In a multiplayer game the controller
+ * first chooses which opponent makes the selection (CR 601.7a / 602.3a), and that selection happens
+ * after the controller's own choices (CR 601.7b / 602.3b: the controller goes first, then the other
+ * player).
+ *
+ * [TriggeringPlayer], [DefendingPlayer] and [ControllerOfTriggeringEntity] hand a triggered
+ * ability's choice to the player named by the event, the defender of the attacking creature,
+ * or the controller of the object that triggered the ability, respectively.
+ *
+ * The chooser is orthogonal to legality: target-finding and validation ignore it (they always run
+ * relative to the controller) — except [ControllingOpponent], which binds the filter to the chosen
+ * opponent. Only the announcement layer reads it, to route the selection
+ * decision to the right player.
+ */
 @Serializable
 enum class TargetChooser {
     Controller,
     Opponent,
+
+    /**
+     * "Target creature an opponent controls, and that opponent chooses target creature"
+     * (Mogg Assassin). The first target fixes the opponent, but places no restriction on
+     * which legal creature they may choose, including the one already chosen.
+     */
+    OpponentControllingFirstTarget,
+
+    /**
+     * "Target creature **of an opponent's choice they control**" (Magus of the Arena, Preacher): the
+     * ability's controller picks an opponent, and that opponent picks among what *they* control.
+     * [Opponent] lets the chosen opponent pick anything the filter allows, so with three or more
+     * players it would let one opponent point at another's creature.
+     *
+     * The one case that also narrows legality: only an opponent controlling a legal target can be
+     * the one to choose, and the target has to stay under that opponent's control — at resolution,
+     * and for any new target an effect gives it. Only a [TargetObject] with a single mandatory
+     * target and an `opponentControls()` filter takes it, and only a non-modal spell's
+     * own targets and the activated- and triggered-ability announcement paths honor it: at most one
+     * on a spell or an activated ability, the only target of a triggered one, never on a mode.
+     */
+    ControllingOpponent,
 
     /**
      * The player the trigger names decides — "that player … of their choice" (Quicksilver
@@ -79,6 +104,9 @@ enum class TargetChooser {
      * trigger that names a distinct player both land on the same case.
      */
     TriggeringPlayer,
+
+    /** "Target creature of defending player's choice" (Erithizon). The attacker determines the defender. */
+    DefendingPlayer,
 
     /**
      * The controller of the permanent that caused the trigger decides — "its controller chooses
@@ -127,8 +155,8 @@ sealed interface TargetRequirement : TextReplaceable<TargetRequirement> {
     /**
      * Who selects this requirement's target(s). Defaults to [TargetChooser.Controller]; set to
      * [TargetChooser.Opponent] for "… of an opponent's choice" wording. See [TargetChooser].
-     * Honored at announcement by the activated-ability path (Cuombajj Witches) and the
-     * triggered-ability path (Mausoleum Turnkey); a requirement whose chooser is an opponent should
+     * Honored at announcement by the activated-ability path (Cuombajj Witches), the triggered-ability
+     * path (Mausoleum Turnkey) and a non-modal spell's own targets (Evangelize); a requirement whose chooser is an opponent should
      * appear after the controller-chosen requirements in a script.
      */
     val chooser: TargetChooser get() = TargetChooser.Controller
@@ -195,8 +223,12 @@ data class TargetPlayer(
     override val unlimited: Boolean = false,
     override val id: String? = null,
     val restriction: Condition? = null,
-    private val descriptionOverride: String? = null
+    private val descriptionOverride: String? = null,
+    override val chooser: TargetChooser = TargetChooser.Controller
 ) : TargetRequirement {
+    init {
+        require(chooser == TargetChooser.Controller || chooser == TargetChooser.TriggeringPlayer)
+    }
     override val description: String = descriptionOverride
         ?: when {
             unlimited -> "any number of target players"
@@ -215,6 +247,11 @@ data class TargetPlayer(
  *
  * See [TargetPlayer.restriction] — [restriction] applies the same per-candidate gate, scoped to
  * opponents of the controller.
+ *
+ * [restriction] is a gate every candidate must pass, checked as the target is chosen and again on
+ * resolution (CR 608.2b). With [restrictionOnlyWhenChosen] it is checked only as the target is
+ * chosen: "target opponent who has more life than you do **as you activate this ability**" (Keeper
+ * of the Flame) stays a legal target when the comparison stops holding.
  */
 @SerialName("TargetOpponent")
 @Serializable
@@ -224,10 +261,21 @@ data class TargetOpponent(
     override val unlimited: Boolean = false,
     override val id: String? = null,
     val restriction: Condition? = null,
-    private val descriptionOverride: String? = null
+    private val descriptionOverride: String? = null,
+    override val chooser: TargetChooser = TargetChooser.Controller,
+    val restrictionOnlyWhenChosen: Boolean = false
 ) : TargetRequirement {
+    init {
+        require(chooser == TargetChooser.Controller || chooser == TargetChooser.Random)
+        require(chooser != TargetChooser.Random || isSingleMandatoryTarget(count, minCount, optional, unlimited, null)) {
+            RANDOM_CHOOSER_SHAPE
+        }
+        require(!restrictionOnlyWhenChosen || restriction != null) { "restrictionOnlyWhenChosen needs a restriction" }
+    }
+
     override val description: String = descriptionOverride
         ?: when {
+            chooser == TargetChooser.Random -> "target opponent chosen at random"
             unlimited -> "any number of target opponents"
             count == 1 -> "target opponent"
             else -> "target $count opponents"
@@ -274,7 +322,12 @@ data class AnyTarget(
 ) : TargetRequirement {
     override fun applyTextReplacement(replacer: TextReplacer): TargetRequirement {
         val replaced = filter.applyTextReplacement(replacer)
-        return if (replaced !== filter) copy(filter = replaced) else this
+        val newDynamicMaxCount = dynamicMaxCount?.applyTextReplacement(replacer)
+        val newDynamicMinCount = dynamicMinCount?.applyTextReplacement(replacer)
+        return if (replaced !== filter || newDynamicMaxCount !== dynamicMaxCount ||
+            newDynamicMinCount !== dynamicMinCount)
+            copy(filter = replaced, dynamicMaxCount = newDynamicMaxCount,
+                dynamicMinCount = newDynamicMinCount) else this
     }
 
     /** A [dynamicMinCount] is unknown until read and may resolve to 0, so the static floor is 0. */
@@ -302,6 +355,9 @@ data class AnyTarget(
         require(chooser != TargetChooser.Random ||
             (isSingleMandatoryTarget(count, minCount, optional, unlimited, dynamicMaxCount) && dynamicMinCount == null)) {
             RANDOM_CHOOSER_SHAPE
+        }
+        require(chooser != TargetChooser.ControllingOpponent) {
+            "TargetChooser.ControllingOpponent needs a TargetObject: a player is nobody's to control"
         }
     }
 }
@@ -556,6 +612,11 @@ data class TargetObject(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val ownerDistribution: OwnerDistribution? = null,
+    /** Include the caster's owner group and those opponents who meet this condition when the
+     * spell is cast. This controls the number of targets, not their legality at resolution. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val otherOwnerCondition: Condition? = null,
     /**
      * With [ownerDistribution], group the candidates by their *projected controller* instead of their
      * owner — "for each opponent, destroy target noncreature permanent that player controls" (Sylvan
@@ -595,6 +656,20 @@ data class TargetObject(
      * single-target requirements. Defaults to false.
      */
     val sameCreatureType: Boolean = false,
+    /**
+     * When true and more than one target is chosen for this requirement, **no two** chosen targets
+     * may share a creature type — "two target creatures that share no creature types" (Rivals'
+     * Duel). The pairwise inverse of [sameCreatureType], read the same way: a permanent's
+     * *projected* creature subtypes, a card's printed creature types (a changeling has all of
+     * them, CR 702.73a, so it shares a type with every creature that has one). A target with no
+     * creature type shares none. Enforced cross-target by `TargetValidator` (authoritative); a
+     * targeting pause offers the candidates as server-computed `exclusiveGroups`, one per creature
+     * type held by two or more of them; at resolution two targets that now share a type are both
+     * illegal. A no-op for single-target requirements. Defaults to false.
+     */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val noSharedCreatureType: Boolean = false,
     /**
      * When true and more than one target is chosen for this requirement, the chosen permanent
      * targets must all share at least one **card type** (CR 205.2a — artifact, creature,
@@ -662,14 +737,19 @@ data class TargetObject(
     /**
      * Who picks which legal object this requirement lands on. See [TargetChooser] — the target
      * stays the *controller's* target either way (legality, respondability and CR 115 all still
-     * run relative to the controller); only the selection decision is routed elsewhere.
-     * [TargetChooser.TriggeringPlayer] and [TargetChooser.ControllerOfTriggeringEntity] are honored
-     * on triggered abilities, [TargetChooser.Opponent] on activated ones; `CardLinter` fails a card
-     * that puts one in a context the engine doesn't route.
+     * run relative to the controller); only the selection decision is routed elsewhere
+     * (and [TargetChooser.ControllingOpponent] also binds [filter] to the chosen opponent).
+     * [TargetChooser.TriggeringPlayer], [TargetChooser.DefendingPlayer] and [TargetChooser.ControllerOfTriggeringEntity] are honored
+     * on triggered abilities, [TargetChooser.Opponent] and [TargetChooser.ControllingOpponent] on
+     * triggered and activated ones and on a non-modal spell's own targets; `CardLinter` fails a card that puts one in a context the engine
+     * doesn't route.
      */
     override val chooser: TargetChooser = TargetChooser.Controller
 ) : TargetRequirement {
     init {
+        require(otherOwnerCondition == null || (ownerDistribution != null && !distributeByController)) {
+            "An opposing owner's condition requires per-owner targets"
+        }
         require(!distributeByController || ownerDistribution != null) {
             "distributeByController only regroups an ownerDistribution requirement"
         }
@@ -683,6 +763,12 @@ data class TargetObject(
             (isSingleMandatoryTarget(count, minCount, optional, unlimited, dynamicMaxCount) && dynamicMinCount == null &&
                 ownerDistribution == null && !onePerCardType && !onePerColor)) {
             RANDOM_CHOOSER_SHAPE
+        }
+        require(chooser != TargetChooser.ControllingOpponent ||
+            (isSingleMandatoryTarget(count, minCount, optional, unlimited, dynamicMaxCount) && dynamicMinCount == null &&
+                ownerDistribution == null && !filter.isUnion &&
+                filter.baseFilter.controllerPredicate == ControllerPredicate.ControlledByOpponent)) {
+            "TargetChooser.ControllingOpponent takes exactly one mandatory target with an opponentControls() filter"
         }
     }
 
@@ -732,8 +818,11 @@ data class TargetObject(
         val qualified = when {
             sameController -> "$base controlled by the same player"
             differentControllers && !perOpponent -> "$base controlled by different players"
-            sameOwner -> "${base.replace(" in a graveyard", "")} from a single graveyard"
+            sameOwner && base.endsWith(" in an opponent's graveyard") ->
+                base.removeSuffix(" in an opponent's graveyard") + " from one opponent's graveyard"
+            sameOwner -> "${base.removeSuffix(" in a graveyard")} from a single graveyard"
             sameCreatureType -> "$base that share a creature type"
+            noSharedCreatureType -> "$base that share no creature types"
             sameCardType -> "$base that share a card type"
             else -> base
         }
@@ -745,7 +834,15 @@ data class TargetObject(
 
     override fun applyTextReplacement(replacer: TextReplacer): TargetRequirement {
         val newFilter = filter.applyTextReplacement(replacer)
-        return if (newFilter !== filter) copy(filter = newFilter) else this
+        val newOwnerCondition = otherOwnerCondition?.applyTextReplacement(replacer)
+        val newDynamicMaxCount = dynamicMaxCount?.applyTextReplacement(replacer)
+        val newDynamicMinCount = dynamicMinCount?.applyTextReplacement(replacer)
+        val newTotalAtMost = totalAtMost?.applyTextReplacement(replacer)
+        return if (newFilter === filter && newOwnerCondition === otherOwnerCondition &&
+            newDynamicMaxCount === dynamicMaxCount && newDynamicMinCount === dynamicMinCount &&
+            newTotalAtMost === totalAtMost) this
+        else copy(filter = newFilter, otherOwnerCondition = newOwnerCondition, dynamicMaxCount = newDynamicMaxCount,
+            dynamicMinCount = newDynamicMinCount, totalAtMost = newTotalAtMost)
     }
 }
 
