@@ -33,4 +33,12 @@ val LeyWeaver = card("Ley Weaver") {
         ruling("2018-06-08", "“Partner with [name]” represents two abilities. The first is a triggered ability: “When this permanent enters the battlefield, target player may search their library for a card named [name], reveal it, put it into their hand, then shuffle their library.”")
         ruling("2018-06-08", "A nonlegendary creature can’t be your commander, even if it has a “partner with” ability.")
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "24f1f0e9-8c9b-4f32-95ec-7af883bbeef4",
+        metadata = definition.metadata.copy(
+            scryfallId = "2c7e9d68-d419-4ec5-97e9-2478ecb7007f",
+            releaseDate = "2018-06-08",
+        ),
+    )
 }

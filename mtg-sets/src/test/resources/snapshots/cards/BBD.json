@@ -4277,11 +4277,14 @@
             }
         ]
     },
+    "oracleId": "24f1f0e9-8c9b-4f32-95ec-7af883bbeef4",
     "metadata": {
         "collectorNumber": "21",
         "rarity": "UNCOMMON",
         "artist": "Livia Prima",
         "imageUri": "https://cards.scryfall.io/normal/front/2/c/2c7e9d68-d419-4ec5-97e9-2478ecb7007f.jpg?1783934871",
+        "scryfallId": "2c7e9d68-d419-4ec5-97e9-2478ecb7007f",
+        "releaseDate": "2018-06-08",
         "rulings": [
             {
                 "date": "2018-06-08",

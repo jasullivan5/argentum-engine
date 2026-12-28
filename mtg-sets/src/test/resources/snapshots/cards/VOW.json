@@ -19589,7 +19589,8 @@
         ]
     },
     "colorIdentityOverride": [
-        "BLACK"
+        "BLACK",
+        "BLUE"
     ]
 }
 

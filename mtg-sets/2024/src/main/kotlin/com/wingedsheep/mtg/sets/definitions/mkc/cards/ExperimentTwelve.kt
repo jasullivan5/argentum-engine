@@ -49,4 +49,12 @@ val ExperimentTwelve = card("Experiment Twelve") {
         ruling("2024-02-02", "Because the permanent is on the battlefield both before and after it’s turned face up, turning a permanent face up doesn’t cause any enters-the-battlefield abilities to trigger.")
         ruling("2024-02-02", "You must ensure that your face-down spells and permanents can be easily differentiated from each other. You’re not allowed to mix up the cards that represent them on the battlefield to confuse other players. The order in which they entered the battlefield should remain clear, as well as what ability caused them to be face down. (This includes disguise, cloak, and in games involving older cards, morph and manifest, as well as a few other effects that turn cards face down.) Common methods for doing this include using markers or dice, or simply placing them in order on the battlefield.")
     }
+}.let { definition ->
+    definition.copy(
+        oracleId = "67a10da3-76f2-4f4a-90d1-e77abb5842fe",
+        metadata = definition.metadata.copy(
+            scryfallId = "7d76089e-b21a-4d89-9562-957c18474967",
+            releaseDate = "2024-02-09",
+        ),
+    )
 }

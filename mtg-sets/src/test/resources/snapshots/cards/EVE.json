@@ -9343,12 +9343,15 @@
             }
         ]
     },
+    "oracleId": "494050f4-0a55-415d-9ae9-feb17e61c4e1",
     "metadata": {
         "collectorNumber": "75",
         "rarity": "UNCOMMON",
         "artist": "William O'Connor",
         "flavorText": "Some beasts are born not of a mother, but of magic.",
         "imageUri": "https://cards.scryfall.io/normal/front/b/8/b88ab58b-918b-478a-8c6b-a213e2bc87ab.jpg?1783942679",
+        "scryfallId": "b88ab58b-918b-478a-8c6b-a213e2bc87ab",
+        "releaseDate": "2008-07-25",
         "rulings": [
             {
                 "date": "2008-08-01",
