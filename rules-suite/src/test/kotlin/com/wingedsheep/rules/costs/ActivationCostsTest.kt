@@ -1,6 +1,7 @@
 package com.wingedsheep.rules.costs
 
 import com.wingedsheep.engine.core.*
+import com.wingedsheep.engine.state.components.stack.ActivatedAbilityOnStackComponent
 import com.wingedsheep.rules.support.*
 import com.wingedsheep.sdk.core.*
 import com.wingedsheep.sdk.dsl.*
@@ -34,6 +35,46 @@ class ActivationCostsTest : RulesTest({
     fun Game.gained(life: Int = 1) {
         resolve()
         you.life shouldBe 20 + life
+    }
+
+    section("Mana expenditure receipt") {
+        for (method in listOf("automatic", "explicit sources", "floating pool")) fact("records $method payment once") {
+            val source = you.controls(engine(Costs.Mana("{3}{G}{G}")))
+            val lands = if (method == "floating pool") emptyList() else
+                List(2) { you.controls(land("Basic Land — Forest")) } +
+                    List(3) { you.controls(land("Basic Land — Mountain")) }
+            val payment = when (method) {
+                "automatic" -> PaymentStrategy.AutoPay
+                "explicit sources" -> PaymentStrategy.Explicit(lands.map { it.id })
+                else -> {
+                    driver.giveMana(you.id, Color.GREEN, 2)
+                    driver.giveMana(you.id, Color.RED, 3)
+                    PaymentStrategy.FromPool
+                }
+            }
+            val result = driver.submitSuccess(ActivateAbility(you.id, source.id, source.printedAbilities.single().id,
+                paymentStrategy = payment))
+            val receipt = result.events.filterIsInstance<ManaSpentEvent>().single()
+            receipt.playerId shouldBe you.id
+            receipt.green shouldBe 2
+            receipt.red shouldBe 3
+            receipt.total shouldBe 5
+            you.floatingMana shouldBe 0
+            lands.all { it.isTapped } shouldBe true
+            val stack = state.getEntity(state.stack.single())!!.get<ActivatedAbilityOnStackComponent>()!!
+            stack.manaSpent.total shouldBe 5
+            gained()
+        }
+
+        fact("an unpaid activation leaves the pool and stack unchanged") {
+            val source = you.controls(engine(Costs.Mana("{3}{G}{G}")))
+            driver.giveMana(you.id, Color.GREEN, 4)
+            val rejected = driver.submitExpectFailure(ActivateAbility(you.id, source.id, source.printedAbilities.single().id,
+                paymentStrategy = PaymentStrategy.FromPool))
+            rejected.events.filterIsInstance<ManaSpentEvent>() shouldBe emptyList()
+            you.floatingMana shouldBe 4
+            stackSize shouldBe 0
+        }
     }
 
     section("Its own state") {

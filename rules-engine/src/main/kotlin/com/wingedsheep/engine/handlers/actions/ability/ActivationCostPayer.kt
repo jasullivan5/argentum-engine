@@ -334,6 +334,12 @@ internal class ActivationCostPayer(
         }
 
         currentState = writeBackPool(currentState, action.playerId, spentBaseline, manaPool)
+        val manaSpent = SpentMana.between(spentBaseline, manaPool)
+        if (!scopedDirect && manaCost != null && manaSpent.total > 0) {
+            events.add(ManaSpentEvent(playerId = action.playerId, reason = "Activate ${activation.sourceName}",
+                white = manaSpent.white, blue = manaSpent.blue, black = manaSpent.black,
+                red = manaSpent.red, green = manaSpent.green, colorless = manaSpent.colorless))
+        }
 
         // Emit events for cost types. Tap/TapAttachedCreature/TapXPermanents taps are emitted by
         // the tap atom inside costHandler.payAbilityCost (folded in via costResult.events above), so
@@ -407,7 +413,7 @@ internal class ActivationCostPayer(
                 countersRemovedAsCost = costResult.events.filterIsInstance<CountersRemovedEvent>().sumOf { it.amount },
                 lifePaid = phyrexianLife + costResult.events.lifePaidBy(action.playerId),
                 snapshots = snapshots,
-                manaSpent = SpentMana.between(spentBaseline, manaPool),
+                manaSpent = manaSpent,
                 manaTriggers = if (spentBaseline.restrictedMana.isEmpty()) emptyList() else {
                     val unspent = manaPool.restrictedMana.toMutableList()
                     spentBaseline.restrictedMana.filterNot { unspent.remove(it) }
